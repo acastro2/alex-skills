@@ -2,7 +2,7 @@
 // Each test enters through decide() or startJobs(), the same entry the adapters and `harness serve` use.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { closeCore, decide } from "../src/core.ts"
@@ -18,7 +18,7 @@ let db: Database
 let home: string | undefined
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "harness-int-"))
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "harness-int-"))) // macOS: /var is a link to /private/var
   process.env.HARNESS_STATE_DIR = join(dir, "state")
   process.env.HARNESS_JUDGE = "fallback"
   delete process.env.HARNESS_DISABLE

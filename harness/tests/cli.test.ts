@@ -33,8 +33,12 @@ const env = () => ({ ...process.env, HARNESS_STATE_DIR: dir, HARNESS_TOUCHID: "s
 const grants = () => db.query("select count(*) n from tokens where request_id = ? and used_at is null").get(requestId) as { n: number }
 
 // Run with a real pseudo-terminal, the way Alex types in his own terminal. `script` gives the child a tty.
+// BSD script (macOS) takes the command last and rejects a socket on stdin, which Bun's pipe is: feed it through sh.
+// It sends ^D as soon as its stdin ends, so hold the input open until the CLI waits at the prompt.
 const withTty = (args: string, typed: string) =>
-  Bun.spawnSync(["script", "-qec", `${process.execPath} ${CLI} ${args}`, "/dev/null"], { stdin: Buffer.from(typed), env: env(), stdout: "pipe", stderr: "pipe" })
+  process.platform === "darwin"
+    ? Bun.spawnSync(["sh", "-c", `(sleep 1; printf '%s' "$TYPED"; sleep 1) | script -q /dev/null ${process.execPath} ${CLI} ${args}`], { env: { ...env(), TYPED: typed }, stdout: "pipe", stderr: "pipe" })
+    : Bun.spawnSync(["script", "-qec", `${process.execPath} ${CLI} ${args}`, "/dev/null"], { stdin: Buffer.from(typed), env: env(), stdout: "pipe", stderr: "pipe" })
 
 test("`requests` lists the open request with the line to type", () => {
   const p = Bun.spawnSync([process.execPath, CLI, "requests"], { env: env(), stdout: "pipe", stderr: "pipe" })

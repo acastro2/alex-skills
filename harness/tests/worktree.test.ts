@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { command } from "../src/ledger/authority.ts"
@@ -24,7 +24,7 @@ const branches = () => git(main, "branch", "--format=%(refname:short)").split("\
 
 // A repo whose origin is a bare repo, as on a real host.
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "harness-worktree-"))
+  root = realpathSync(mkdtempSync(join(tmpdir(), "harness-worktree-"))) // macOS: /var is a link to /private/var
   process.env.HOME = join(root, "home")
   process.env.HARNESS_STATE_DIR = join(root, "state")
   for (const k of ["AUTHOR", "COMMITTER"]) {
