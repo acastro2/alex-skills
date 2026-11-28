@@ -47,8 +47,10 @@ export function startTimeMs(pid: number): number | null {
       const uptime = Number(readFileSync("/proc/uptime", "utf8").split(" ")[0])
       return Number.isFinite(ticks) && Number.isFinite(uptime) ? Math.round(Date.now() - uptime * 1000 + ticks * 10) : null
     }
-    const r = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore" })
-    const t = Date.parse(r.stdout.toString().trim())
+    // lstart prints local time with no zone. Ask for UTC and say so, or a TZ mismatch between this process and
+    // ps (bun test runs in UTC) shifts every start by the UTC offset and the process looks hours old.
+    const r = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore", env: { ...process.env, TZ: "UTC" } })
+    const t = Date.parse(`${r.stdout.toString().trim()} UTC`)
     return Number.isNaN(t) ? null : t
   } catch {
     return null
