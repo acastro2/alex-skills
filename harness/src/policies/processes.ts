@@ -6,12 +6,12 @@ import { readFileSync, readlinkSync, realpathSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { basename, sep } from "node:path"
 import { append, scrub } from "../ledger/journal.ts"
-import { agentPid, descendants, keptPids, sampleProcesses, selfAndAncestors } from "./resources.ts"
+import { agentPid, descendants, keptPids, sampleProcesses, selfAndAncestors, type Sample } from "./resources.ts"
 import { git, q1, shortArg, type Env } from "./util.ts"
 
 const RECENT_MS = 120_000 // a registered process must have started this close to the tool call
 const WINDOW_MARGIN_MS = 1000 // a silent background process may start this long before the call's time stamp
-const START_TOL_MS = 1500 // two reads of one process's start time differ by clock jitter and, on macOS, whole seconds
+export const START_TOL_MS = 1500 // two reads of one process's start time differ by clock jitter and, on macOS, whole seconds
 export const KILL_GRACE_MS = 1500 // spec says 2 s; the adapters time the core out at 2.5 s, so SIGKILL must come earlier
 
 const SWEEP_GRACE_MS = 500
@@ -238,15 +238,15 @@ function same(db: Database, session: string, row: ProcRow, cur: Proc): boolean {
 }
 
 // This session's unended processes. A dead one gets its ended_at here; a pid with another command is left alone.
-function liveRows(db: Database, session: string, now: number): { row: ProcRow; mine: boolean }[] {
+function liveRows(db: Database, session: string, now: number): { row: ProcRow; mine: boolean; cur: Proc }[] {
   const rows = db
     .query("select id, pid, command, port, keep from processes where session_id = ? and ended_at is null order by id")
     .all(session) as ProcRow[]
-  const out: { row: ProcRow; mine: boolean }[] = []
+  const out: { row: ProcRow; mine: boolean; cur: Proc }[] = []
   for (const row of rows) {
     const cur = procInfo(row.pid)
     if (!cur) db.query("update processes set ended_at = ? where id = ?").run(now, row.id)
-    else out.push({ row, mine: same(db, session, row, cur) })
+    else out.push({ row, mine: same(db, session, row, cur), cur })
   }
   return out
 }
@@ -279,39 +279,98 @@ export function processCheck(env: Env, reply: string): { id: string; message: st
   }
 }
 
+const commName = (c: string | undefined) => (c ?? "").split("/").pop() ?? ""
+
+// [pid, comm] of every parent of pid, nearest first, up to pid 1. The pid itself is not in it.
+function ancestry(all: Sample[], pid: number): [number, string][] {
+  const by = new Map(all.map((s) => [s.pid, s]))
+  const out: [number, string][] = []
+  const seen = new Set([pid])
+  for (let p = by.get(pid)?.ppid; p !== undefined && p > 0 && !seen.has(p); p = by.get(p)?.ppid) {
+    seen.add(p)
+    out.push([p, commName(by.get(p)?.comm)])
+    if (p === 1) break
+  }
+  return out
+}
+
+// Journal one kill BEFORE its signal (postmortem 2026-11-28): a kill that takes the hook down is still on record,
+// and src/ledger/killaudit.ts can check it. False means no row was written, and the caller must not signal.
+function journalKill(
+  db: Database,
+  a: { session: string; time: number; all: Sample[]; agent: number; via: string; pid: number; cur: Proc; signal: string; extra?: Record<string, unknown> },
+): boolean {
+  try {
+    append(db, {
+      session_id: a.session,
+      time: a.time,
+      event: "process.killed",
+      data: {
+        pid: a.pid,
+        comm: commName(a.all.find((s) => s.pid === a.pid)?.comm) || basename(a.cur.cmd.split(/\s+/)[0] ?? ""),
+        cmdHash: hash(a.cur.cmd),
+        startMs: a.cur.startMs,
+        ancestry: ancestry(a.all, a.pid),
+        session: a.session,
+        agent: a.agent,
+        via: a.via,
+        signal: a.signal,
+        ...a.extra,
+      },
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+// What a kill needs to be journaled and sent: the processes (with the identity read just now) and who they hang below.
+interface Victim {
+  pid: number
+  cur: Proc
+  id?: number // processes.id of a registered one
+  extra?: Record<string, unknown>
+}
+
+// SIGTERM each victim, SIGKILL what is left after the grace time. Each signal is journaled first. Returns the victims signalled.
+async function terminate(db: Database, session: string, time: number, all: Sample[], agent: number, via: string, grace: number, victims: Victim[]): Promise<Victim[]> {
+  const sent: Victim[] = []
+  for (const v of victims) {
+    if (!journalKill(db, { session, time, all, agent, via, pid: v.pid, cur: v.cur, signal: "SIGTERM", extra: v.extra })) continue
+    sent.push(v)
+    try {
+      process.kill(v.pid, "SIGTERM")
+    } catch {}
+  }
+  const deadline = Date.now() + grace
+  while (sent.some((v) => procInfo(v.pid)) && Date.now() < deadline) await Bun.sleep(50)
+  for (const v of sent) {
+    const left = procInfo(v.pid)
+    if (!left || !journalKill(db, { session, time, all, agent, via, pid: v.pid, cur: left, signal: "SIGKILL", extra: v.extra })) continue
+    try {
+      process.kill(v.pid, "SIGKILL")
+    } catch {}
+  }
+  return sent
+}
+
 // session.end: SIGTERM each unkept process of the session, SIGKILL what is left after the grace time. Then sweep the
 // agent's leftover children; a caller that ends a session from outside its agent (the waker) passes sweep = false.
-export async function endSessionProcesses(db: Database, session: string, time: number, sweep = true): Promise<number[]> {
+export async function endSessionProcesses(db: Database, session: string, time: number, sweep = true, via = "session.end"): Promise<number[]> {
   const todo = liveRows(db, session, time)
-  const kill: ProcRow[] = []
-  for (const { row, mine } of todo) {
+  const kill: Victim[] = []
+  for (const { row, mine, cur } of todo) {
     if (row.keep) continue
     if (!mine) {
       append(db, { session_id: session, time, event: "process.skipped", data: { pid: row.pid, reason: "pid now runs another command" } })
       continue
     }
-    kill.push(row)
+    kill.push({ pid: row.pid, cur, id: row.id, extra: { port: row.port } })
   }
-  for (const r of kill) {
-    try {
-      process.kill(r.pid, "SIGTERM")
-    } catch {}
-  }
-  const deadline = Date.now() + KILL_GRACE_MS
-  while (kill.some((r) => procInfo(r.pid)) && Date.now() < deadline) await Bun.sleep(50)
-  const killed: number[] = []
-  for (const r of kill) {
-    let signal = "SIGTERM"
-    if (procInfo(r.pid)) {
-      signal = "SIGKILL"
-      try {
-        process.kill(r.pid, "SIGKILL")
-      } catch {}
-    }
-    db.query("update processes set ended_at = ? where id = ?").run(time, r.id)
-    append(db, { session_id: session, time, event: "process.killed", data: { pid: r.pid, port: r.port, signal } })
-    killed.push(r.pid)
-  }
+  const all = kill.length ? sampleProcesses() : []
+  const sent = await terminate(db, session, time, all, kill.length ? agentPid(all) : 0, via, KILL_GRACE_MS, kill)
+  for (const v of sent) db.query("update processes set ended_at = ? where id = ?").run(time, v.id)
+  const killed = sent.map((v) => v.pid)
   if (sweep) killed.push(...(await sweepAgentChildren(db, session, time)))
   return killed
 }
@@ -323,28 +382,12 @@ async function sweepAgentChildren(db: Database, session: string, time: number): 
   const agent = agentPid(all)
   if (agent <= 1) return []
   const skip = new Set([...selfAndAncestors(all), ...keptPids(db, all), agent])
-  const targets = [...descendants(all, agent)].filter((p) => !skip.has(p))
-  for (const pid of targets) {
-    try {
-      process.kill(pid, "SIGTERM")
-    } catch {}
+  const victims: Victim[] = []
+  for (const pid of [...descendants(all, agent)].filter((p) => !skip.has(p))) {
+    const cur = procInfo(pid)
+    if (cur) victims.push({ pid, cur })
   }
-  const deadline = Date.now() + SWEEP_GRACE_MS
-  while (targets.some((p) => procInfo(p)) && Date.now() < deadline) await Bun.sleep(50)
-  const killed: number[] = []
-  for (const pid of targets) {
-    let signal = "SIGTERM"
-    if (procInfo(pid)) {
-      signal = "SIGKILL"
-      try {
-        process.kill(pid, "SIGKILL")
-      } catch {}
-    }
-    const comm = all.find((s) => s.pid === pid)?.comm ?? null
-    append(db, { session_id: session, time, event: "process.killed", data: { pid, comm, signal, via: "sweep", agent } })
-    killed.push(pid)
-  }
-  return killed
+  return (await terminate(db, session, time, all, agent, "sweep", SWEEP_GRACE_MS, victims)).map((v) => v.pid)
 }
 
 // session.start: one line for the kept processes still running in this repo. Each is reported once.

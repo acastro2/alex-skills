@@ -1,10 +1,12 @@
 import type { Database } from "bun:sqlite"
 import { recompute } from "../proof/bundle.ts"
+import { auditKills, type KillViolation } from "./killaudit.ts"
 
 export interface Integrity {
   ok: boolean
   unmatchedTokens: string[]
   tamperedBundles: string[]
+  killViolations: KillViolation[] // a process.killed row outside the session's agent tree (T4)
 }
 
 // What verifyChain cannot see: a tokens or bundles row written without its journal row (D70).
@@ -24,5 +26,6 @@ export function integrity(db: Database): Integrity {
   const tamperedBundles = (db.query("select id from bundles order by id").all() as { id: string }[])
     .map((r) => r.id)
     .filter((id) => !recompute(db, id))
-  return { ok: unmatchedTokens.length === 0 && tamperedBundles.length === 0, unmatchedTokens, tamperedBundles }
+  const killViolations = auditKills(db).violations
+  return { ok: unmatchedTokens.length === 0 && tamperedBundles.length === 0 && killViolations.length === 0, unmatchedTokens, tamperedBundles, killViolations }
 }
