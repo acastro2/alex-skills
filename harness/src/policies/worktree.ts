@@ -1,5 +1,5 @@
 // tool.before: lazy worktree registration (D37) and the main-checkout-write rule (Phase 5).
-import { existsSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, resolve, sep } from "node:path"
 import { mode } from "../ledger/registry.ts"
@@ -24,7 +24,15 @@ function scratch(dir: string): boolean {
   const home = process.env.HOME ?? ""
   // Claude Code's own folders: its scratchpad under /tmp/claude-<uid>/ and its memory under ~/.claude/projects/.
   if (/^\/tmp\/claude-\d+(\/|$)/.test(dir) || (home && (dir === `${home}/.claude/projects` || dir.startsWith(`${home}/.claude/projects/`)))) return true
-  const roots = (process.env.HARNESS_SCRATCH_ROOTS?.split(":") ?? [tmpdir(), "/tmp", process.env.TMPDIR, `${home}/.agents/skill-workspace`]).filter(Boolean) as string[]
+  const given = (process.env.HARNESS_SCRATCH_ROOTS?.split(":") ?? [tmpdir(), "/tmp", process.env.TMPDIR, `${home}/.agents/skill-workspace`]).filter(Boolean) as string[]
+  // macOS: tmpdir() is /var/folders/..., but git reports /private/var/...; match both forms.
+  const roots = given.flatMap((r) => {
+    try {
+      return [r, realpathSync(r)]
+    } catch {
+      return [r]
+    }
+  })
   return roots.some((r) => dir === r || dir.startsWith(r.endsWith("/") ? r : `${r}/`))
 }
 
