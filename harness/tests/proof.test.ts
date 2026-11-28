@@ -2,7 +2,7 @@
 // push gate. These are the checks that decide whether work may land.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { openLedger } from "../src/ledger/db.ts"
@@ -32,7 +32,7 @@ function commit(files: Record<string, string>, msg = "c"): string {
 const ver = (o: Partial<Parameters<typeof verify>[1]> & { commands: string[] }) => verify(db, { session: "s1", cwd: repo, ...o })
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "harness-proof-"))
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "harness-proof-"))) // macOS: /var is a link to /private/var
   process.env.HARNESS_STATE_DIR = join(dir, "state")
   db = openLedger()
   repo = join(dir, "repo")
