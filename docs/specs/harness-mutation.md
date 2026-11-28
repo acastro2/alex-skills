@@ -1,0 +1,752 @@
+# Harness shell guard: mutation and fuzz results
+
+Date 2026-11-28. Question: are the guard's tests real?
+
+Answer: **partly**. 63.6% of mutants die. 227 survive. Fuzzing found one real bypass class.
+
+## Method
+
+- Command under test: `bun test tests/shell.test.ts tests/guard-lite.test.ts tests/canary` (219 tests, all green on the base).
+- Files mutated: `src/shell/rules.ts`, `src/shell/parse.ts`.
+- Tool: `harness/scripts/mutate.ts`, not the ub-mode `mutator`. Why: `mutator` is not importable in the ub-mode venv on this host (`No module named mutator`). The driver applies one mutant at a time to a temp copy in `/tmp/opencode`, runs the test command, and restores the file. A mutant that does not parse is discarded. A timeout counts as killed.
+- Operators: flip `==`/`!=`/`===`/`!==`, boundary `<`/`<=`/`>`/`>=`, `&&`/`||`, `true`/`false`, drop a return value, negate a regex `.test(`, empty a non-empty array literal.
+- Not mutated: strings, comments, regex literals, template literals.
+- Run: `cd harness && bun scripts/mutate.ts --json` (about 25 min). `--scan` only counts.
+
+## Score
+
+| | |
+| --- | --- |
+| Mutants | **624** (7 discarded as invalid syntax) |
+| Killed | **397** |
+| Survived | **227** |
+| Mutation score | **63.6%** |
+
+| Operator | Killed / total |
+| --- | --- |
+| flip-bool | 52 / 77 |
+| boundary | 5 / 45 |
+| flip-eq | 123 / 181 |
+| flip-logic | 100 / 156 |
+| drop-return | 76 / 108 |
+| negate-regex | 33 / 44 |
+| empty-array | 8 / 13 |
+
+| File | Survivors |
+| --- | --- |
+| `src/shell/rules.ts` | 74 |
+| `src/shell/parse.ts` | 153 |
+
+Read with care. Some survivors are equivalent mutants (no visible change), for example a `<` to `<=` whose extra case is unreachable. The driver cannot tell. Weakest area: boundary mutants (5 of 45 killed). The tests check whole command lines, so loop and index edges in the scanners go unchecked. Treat each survivor as a hole until shown equivalent.
+
+## Survivors
+
+Format: `file:line:col`, operator, diff.
+
+- `src/shell/rules.ts:42:31` flip-bool
+  - `-else if (a === "--") dd = true`
+  - `+else if (a === "--") dd = false`
+- `src/shell/rules.ts:44:46` boundary
+  - `-else if (!(a.startsWith("-") && a.length > 1)) out.push(a)`
+  - `+else if (!(a.startsWith("-") && a.length >= 1)) out.push(a)`
+- `src/shell/rules.ts:51:12` boundary
+  - `-return i < 0 ? args : args.slice(0, i)`
+  - `+return i <= 0 ? args : args.slice(0, i)`
+- `src/shell/rules.ts:64:12` boundary
+  - `-return i < 0 ? p : p.slice(0, i)`
+  - `+return i <= 0 ? p : p.slice(0, i)`
+- `src/shell/rules.ts:72:20` flip-logic
+  - `-if (e === null || e.includes("$") || e.includes("'") || (cwd === null && !e.startsWith("/"))) cwd = null`
+  - `+if (e === null && e.includes("$") || e.includes("'") || (cwd === null && !e.startsWith("/"))) cwd = null`
+- `src/shell/rules.ts:72:39` flip-logic
+  - `-if (e === null || e.includes("$") || e.includes("'") || (cwd === null && !e.startsWith("/"))) cwd = null`
+  - `+if (e === null || e.includes("$") && e.includes("'") || (cwd === null && !e.startsWith("/"))) cwd = null`
+- `src/shell/rules.ts:72:58` flip-logic
+  - `-if (e === null || e.includes("$") || e.includes("'") || (cwd === null && !e.startsWith("/"))) cwd = null`
+  - `+if (e === null || e.includes("$") || e.includes("'") && (cwd === null && !e.startsWith("/"))) cwd = null`
+- `src/shell/rules.ts:72:66` flip-eq
+  - `-if (e === null || e.includes("$") || e.includes("'") || (cwd === null && !e.startsWith("/"))) cwd = null`
+  - `+if (e === null || e.includes("$") || e.includes("'") || (cwd !== null && !e.startsWith("/"))) cwd = null`
+- `src/shell/rules.ts:72:75` flip-logic
+  - `-if (e === null || e.includes("$") || e.includes("'") || (cwd === null && !e.startsWith("/"))) cwd = null`
+  - `+if (e === null || e.includes("$") || e.includes("'") || (cwd === null || !e.startsWith("/"))) cwd = null`
+- `src/shell/rules.ts:95:101` drop-return
+  - `-if (ctx.allowRoots.some((r) => inside(p, path.resolve(r)) && (globbed || p !== path.resolve(r)))) return false`
+  - `+if (ctx.allowRoots.some((r) => inside(p, path.resolve(r)) && (globbed || p !== path.resolve(r)))) return`
+- `src/shell/rules.ts:96:63` drop-return
+  - `-if (repo && inside(p, repo) && ctx.isTrackedOrIgnored?.(p)) return false`
+  - `+if (repo && inside(p, repo) && ctx.isTrackedOrIgnored?.(p)) return`
+- `src/shell/rules.ts:110:76` flip-logic
+  - `-args.some((a, k) => ["-exec", "-execdir", "-ok", "-okdir"].includes(a) && args[k + 1]?.replace(/^.*\//, "") === "rm")`
+  - `+args.some((a, k) => ["-exec", "-execdir", "-ok", "-okdir"].includes(a) || args[k + 1]?.replace(/^.*\//, "") === "rm")`
+- `src/shell/rules.ts:111:13` drop-return
+  - `-if (!del) return null`
+  - `+if (!del) return`
+- `src/shell/rules.ts:113:12` boundary
+  - `-while (i < args.length && (["-H", "-L", "-P"].includes(args[i]) || args[i].startsWith("-O"))) i++`
+  - `+while (i <= args.length && (["-H", "-L", "-P"].includes(args[i]) || args[i].startsWith("-O"))) i++`
+- `src/shell/rules.ts:113:67` flip-logic
+  - `-while (i < args.length && (["-H", "-L", "-P"].includes(args[i]) || args[i].startsWith("-O"))) i++`
+  - `+while (i < args.length && (["-H", "-L", "-P"].includes(args[i]) && args[i].startsWith("-O"))) i++`
+- `src/shell/rules.ts:115:12` boundary
+  - `-for (; i < args.length && !args[i].startsWith("-") && !["(", ")", "!"].includes(args[i]); i++) starts.push(args[i])`
+  - `+for (; i <= args.length && !args[i].startsWith("-") && !["(", ")", "!"].includes(args[i]); i++) starts.push(args[i])`
+- `src/shell/rules.ts:116:35` empty-array
+  - `-return starts.length ? starts : ["."]`
+  - `+return starts.length ? starts : []`
+- `src/shell/rules.ts:122:27` flip-eq
+  - `-if (!args.some((a) => a === "--del" || a.startsWith("--delete"))) return null`
+  - `+if (!args.some((a) => a !== "--del" || a.startsWith("--delete"))) return null`
+- `src/shell/rules.ts:122:69` drop-return
+  - `-if (!args.some((a) => a === "--del" || a.startsWith("--delete"))) return null`
+  - `+if (!args.some((a) => a === "--del" || a.startsWith("--delete"))) return`
+- `src/shell/rules.ts:124:23` drop-return
+  - `-if (pos.length < 2) return null`
+  - `+if (pos.length < 2) return`
+- `src/shell/rules.ts:127:10` empty-array
+  - `-return [dest]`
+  - `+return []`
+- `src/shell/rules.ts:139:24` boundary
+  - `-for (let j = from; j < code.length; j++) {`
+  - `+for (let j = from; j <= code.length; j++) {`
+- `src/shell/rules.ts:140:17` flip-eq
+  - `-if (code[j] === "(") depth++`
+  - `+if (code[j] !== "(") depth++`
+- `src/shell/rules.ts:141:41` flip-eq
+  - `-else if (code[j] === ")" && --depth === 0) return code.slice(from, j)`
+  - `+else if (code[j] === ")" && --depth !== 0) return code.slice(from, j)`
+- `src/shell/rules.ts:143:3` drop-return
+  - `-return code.slice(from)`
+  - `+return`
+- `src/shell/rules.ts:155:3` drop-return
+  - `-return false`
+  - `+return`
+- `src/shell/rules.ts:162:52` negate-regex
+  - `-if (INTERP_CODE.test(c[0]) && args.some((a) => INLINE_FLAG.test(a)) && codeDeletes(args.join("\n"), ctx, cwd)) return true`
+  - `+if (INTERP_CODE.test(c[0]) && args.some((a) => !INLINE_FLAG.test(a)) && codeDeletes(args.join("\n"), ctx, cwd)) return true`
+- `src/shell/rules.ts:179:12` boundary
+  - `-while (i < argv.length && argv[i].startsWith("-")) {`
+  - `+while (i <= argv.length && argv[i].startsWith("-")) {`
+- `src/shell/rules.ts:181:11` flip-eq
+  - `-if (a === "-C" || a.startsWith("--git-dir") || a.startsWith("--work-tree")) dirChanged = true`
+  - `+if (a !== "-C" || a.startsWith("--git-dir") || a.startsWith("--work-tree")) dirChanged = true`
+- `src/shell/rules.ts:181:20` flip-logic
+  - `-if (a === "-C" || a.startsWith("--git-dir") || a.startsWith("--work-tree")) dirChanged = true`
+  - `+if (a === "-C" && a.startsWith("--git-dir") || a.startsWith("--work-tree")) dirChanged = true`
+- `src/shell/rules.ts:181:49` flip-logic
+  - `-if (a === "-C" || a.startsWith("--git-dir") || a.startsWith("--work-tree")) dirChanged = true`
+  - `+if (a === "-C" || a.startsWith("--git-dir") && a.startsWith("--work-tree")) dirChanged = true`
+- `src/shell/rules.ts:181:94` flip-bool
+  - `-if (a === "-C" || a.startsWith("--git-dir") || a.startsWith("--work-tree")) dirChanged = true`
+  - `+if (a === "-C" || a.startsWith("--git-dir") || a.startsWith("--work-tree")) dirChanged = false`
+- `src/shell/rules.ts:204:37` boundary
+  - `-rest.some((a) => a.length > 1 && (a[0] === "+" || a[0] === ":"))`
+  - `+rest.some((a) => a.length >= 1 && (a[0] === "+" || a[0] === ":"))`
+- `src/shell/rules.ts:212:34` flip-eq
+  - `-if (before.some((a) => a === "--force" || a === "--discard-changes") || hasShort(before, "f")) return true`
+  - `+if (before.some((a) => a !== "--force" || a === "--discard-changes") || hasShort(before, "f")) return true`
+- `src/shell/rules.ts:212:48` flip-logic
+  - `-if (before.some((a) => a === "--force" || a === "--discard-changes") || hasShort(before, "f")) return true`
+  - `+if (before.some((a) => a === "--force" && a === "--discard-changes") || hasShort(before, "f")) return true`
+- `src/shell/rules.ts:212:53` flip-eq
+  - `-if (before.some((a) => a === "--force" || a === "--discard-changes") || hasShort(before, "f")) return true`
+  - `+if (before.some((a) => a === "--force" || a !== "--discard-changes") || hasShort(before, "f")) return true`
+- `src/shell/rules.ts:212:78` flip-logic
+  - `-if (before.some((a) => a === "--force" || a === "--discard-changes") || hasShort(before, "f")) return true`
+  - `+if (before.some((a) => a === "--force" || a === "--discard-changes") && hasShort(before, "f")) return true`
+- `src/shell/rules.ts:212:104` drop-return
+  - `-if (before.some((a) => a === "--force" || a === "--discard-changes") || hasShort(before, "f")) return true`
+  - `+if (before.some((a) => a === "--force" || a === "--discard-changes") || hasShort(before, "f")) return`
+- `src/shell/rules.ts:212:111` flip-bool
+  - `-if (before.some((a) => a === "--force" || a === "--discard-changes") || hasShort(before, "f")) return true`
+  - `+if (before.some((a) => a === "--force" || a === "--discard-changes") || hasShort(before, "f")) return false`
+- `src/shell/rules.ts:220:54` flip-logic
+  - `-const worktree = rest.includes("--worktree") || hasShort(rest, "W")`
+  - `+const worktree = rest.includes("--worktree") && hasShort(rest, "W")`
+- `src/shell/rules.ts:233:3` drop-return
+  - `-return false`
+  - `+return`
+- `src/shell/rules.ts:244:28` flip-logic
+  - `-if (pos[0] === "api" && args.some((a) => a.includes("/merge") || a.includes("mergePullRequest"))) return true`
+  - `+if (pos[0] === "api" || args.some((a) => a.includes("/merge") || a.includes("mergePullRequest"))) return true`
+- `src/shell/rules.ts:253:3` drop-return
+  - `-return false`
+  - `+return`
+- `src/shell/rules.ts:265:18` flip-bool
+  - `-let agentCli = false`
+  - `+let agentCli = true`
+- `src/shell/rules.ts:268:37` flip-logic
+  - `-if (/(^|\/)harness$/.test(prog) && SELF_VERBS.has(args[0])) return true // also the bin path`
+  - `+if (/(^|\/)harness$/.test(prog) || SELF_VERBS.has(args[0])) return true // also the bin path`
+- `src/shell/rules.ts:274:30` flip-eq
+  - `-if (args.some((a) => a === "install.ts") && path.basename(ctx.cwd) === "harness") return true`
+  - `+if (args.some((a) => a !== "install.ts") && path.basename(ctx.cwd) === "harness") return true`
+- `src/shell/rules.ts:274:48` flip-logic
+  - `-if (args.some((a) => a === "install.ts") && path.basename(ctx.cwd) === "harness") return true`
+  - `+if (args.some((a) => a === "install.ts") || path.basename(ctx.cwd) === "harness") return true`
+- `src/shell/rules.ts:274:74` flip-eq
+  - `-if (args.some((a) => a === "install.ts") && path.basename(ctx.cwd) === "harness") return true`
+  - `+if (args.some((a) => a === "install.ts") && path.basename(ctx.cwd) !== "harness") return true`
+- `src/shell/rules.ts:274:89` drop-return
+  - `-if (args.some((a) => a === "install.ts") && path.basename(ctx.cwd) === "harness") return true`
+  - `+if (args.some((a) => a === "install.ts") && path.basename(ctx.cwd) === "harness") return`
+- `src/shell/rules.ts:274:96` flip-bool
+  - `-if (args.some((a) => a === "install.ts") && path.basename(ctx.cwd) === "harness") return true`
+  - `+if (args.some((a) => a === "install.ts") && path.basename(ctx.cwd) === "harness") return false`
+- `src/shell/rules.ts:276:27` flip-logic
+  - `-if (prog === "docker" && (args.includes("run") || args.includes("exec"))) {`
+  - `+if (prog === "docker" || (args.includes("run") || args.includes("exec"))) {`
+- `src/shell/rules.ts:279:26` negate-regex
+  - `-args.some((a) => /^(--volume|--mount|--privileged)(=|$)/.test(a) || /^-v./.test(a))`
+  - `+args.some((a) => !/^(--volume|--mount|--privileged)(=|$)/.test(a) || /^-v./.test(a))`
+- `src/shell/rules.ts:279:77` negate-regex
+  - `-args.some((a) => /^(--volume|--mount|--privileged)(=|$)/.test(a) || /^-v./.test(a))`
+  - `+args.some((a) => /^(--volume|--mount|--privileged)(=|$)/.test(a) || !/^-v./.test(a))`
+- `src/shell/rules.ts:283:29` flip-logic
+  - `-if (prog === "opencode" && (args[0] === "run" || args[0] === "api")) agentCli = true`
+  - `+if (prog === "opencode" || (args[0] === "run" || args[0] === "api")) agentCli = true`
+- `src/shell/rules.ts:283:62` flip-eq
+  - `-if (prog === "opencode" && (args[0] === "run" || args[0] === "api")) agentCli = true`
+  - `+if (prog === "opencode" && (args[0] === "run" || args[0] !== "api")) agentCli = true`
+- `src/shell/rules.ts:284:56` flip-logic
+  - `-if ((prog === "claude" || prog === "cursor-agent") && (args.includes("--print") || hasShort(args, "p"))) agentCli = true`
+  - `+if ((prog === "claude" || prog === "cursor-agent") || (args.includes("--print") || hasShort(args, "p"))) agentCli = true`
+- `src/shell/rules.ts:285:14` flip-eq
+  - `-if (prog === "codex" && args.includes("exec")) agentCli = true`
+  - `+if (prog !== "codex" && args.includes("exec")) agentCli = true`
+- `src/shell/rules.ts:285:26` flip-logic
+  - `-if (prog === "codex" && args.includes("exec")) agentCli = true`
+  - `+if (prog === "codex" || args.includes("exec")) agentCli = true`
+- `src/shell/rules.ts:285:63` flip-bool
+  - `-if (prog === "codex" && args.includes("exec")) agentCli = true`
+  - `+if (prog === "codex" && args.includes("exec")) agentCli = false`
+- `src/shell/rules.ts:319:41` flip-eq
+  - `-const t = args.findIndex((a) => a === "-t" || a === "--target-directory")`
+  - `+const t = args.findIndex((a) => a !== "-t" || a === "--target-directory")`
+- `src/shell/rules.ts:319:50` flip-logic
+  - `-const t = args.findIndex((a) => a === "-t" || a === "--target-directory")`
+  - `+const t = args.findIndex((a) => a === "-t" && a === "--target-directory")`
+- `src/shell/rules.ts:319:55` flip-eq
+  - `-const t = args.findIndex((a) => a === "-t" || a === "--target-directory")`
+  - `+const t = args.findIndex((a) => a === "-t" || a !== "--target-directory")`
+- `src/shell/rules.ts:321:13` boundary
+  - `-if (t >= 0 && args[t + 1] !== undefined) targets.push(args[t + 1])`
+  - `+if (t > 0 && args[t + 1] !== undefined) targets.push(args[t + 1])`
+- `src/shell/rules.ts:321:33` flip-eq
+  - `-if (t >= 0 && args[t + 1] !== undefined) targets.push(args[t + 1])`
+  - `+if (t >= 0 && args[t + 1] === undefined) targets.push(args[t + 1])`
+- `src/shell/rules.ts:328:46` flip-eq
+  - `-targets.push(...positionals(args, prog === "truncate" ? set("-s", "-r", "--size", "--reference") : set()))`
+  - `+targets.push(...positionals(args, prog !== "truncate" ? set("-s", "-r", "--size", "--reference") : set()))`
+- `src/shell/rules.ts:331:32` flip-logic
+  - `-} else if ((prog === "sed" && args.some((a) => /^-[A-Za-z]*i/.test(a) || a.startsWith("--in-place"))) ||`
+  - `+} else if ((prog === "sed" || args.some((a) => /^-[A-Za-z]*i/.test(a) || a.startsWith("--in-place"))) ||`
+- `src/shell/rules.ts:331:52` negate-regex
+  - `-} else if ((prog === "sed" && args.some((a) => /^-[A-Za-z]*i/.test(a) || a.startsWith("--in-place"))) ||`
+  - `+} else if ((prog === "sed" && args.some((a) => !/^-[A-Za-z]*i/.test(a) || a.startsWith("--in-place"))) ||`
+- `src/shell/rules.ts:332:13` flip-eq
+  - `-(prog === "perl" && args.some((a) => /^-[A-Za-z]*i/.test(a)))) {`
+  - `+(prog !== "perl" && args.some((a) => /^-[A-Za-z]*i/.test(a)))) {`
+- `src/shell/rules.ts:332:24` flip-logic
+  - `-(prog === "perl" && args.some((a) => /^-[A-Za-z]*i/.test(a)))) {`
+  - `+(prog === "perl" || args.some((a) => /^-[A-Za-z]*i/.test(a)))) {`
+- `src/shell/rules.ts:332:44` negate-regex
+  - `-(prog === "perl" && args.some((a) => /^-[A-Za-z]*i/.test(a)))) {`
+  - `+(prog === "perl" && args.some((a) => !/^-[A-Za-z]*i/.test(a)))) {`
+- `src/shell/rules.ts:334:39` flip-logic
+  - `-} else if (INTERP_CODE.test(prog) && args.some((a) => CODE_FLAGS.has(a))) {`
+  - `+} else if (INTERP_CODE.test(prog) || args.some((a) => CODE_FLAGS.has(a))) {`
+- `src/shell/rules.ts:337:100` flip-eq
+  - `-targets.forEach((t, k) => all.push({ path: t, dirs: P.dirs[n], db: (prog === "sqlite3" || prog === "sqlite") && k === 0 }))`
+  - `+targets.forEach((t, k) => all.push({ path: t, dirs: P.dirs[n], db: (prog === "sqlite3" || prog !== "sqlite") && k === 0 }))`
+- `src/shell/rules.ts:337:114` flip-logic
+  - `-targets.forEach((t, k) => all.push({ path: t, dirs: P.dirs[n], db: (prog === "sqlite3" || prog === "sqlite") && k === 0 }))`
+  - `+targets.forEach((t, k) => all.push({ path: t, dirs: P.dirs[n], db: (prog === "sqlite3" || prog === "sqlite") || k === 0 }))`
+- `src/shell/rules.ts:360:35` flip-logic
+  - `-if (p === null) return !!t.db && /harness|ledger\.db/.test(t.path)`
+  - `+if (p === null) return !!t.db || /harness|ledger\.db/.test(t.path)`
+- `src/shell/parse.ts:28:26` empty-array
+  - `-const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "esac"])`
+  - `+const RESERVED = new Set([])`
+- `src/shell/parse.ts:43:31` negate-regex
+  - `-return args.some((a) => /^-[a-zA-Z]*r[a-zA-Z]*$/.test(a))`
+  - `+return args.some((a) => !/^-[a-zA-Z]*r[a-zA-Z]*$/.test(a))`
+- `src/shell/parse.ts:47:3` drop-return
+  - `-return false`
+  - `+return`
+- `src/shell/parse.ts:53:13` boundary
+  - `-return (i >= 0 ? t.slice(i + 1) : t) || p`
+  - `+return (i > 0 ? t.slice(i + 1) : t) || p`
+- `src/shell/parse.ts:57:24` boundary
+  - `-for (let j = from; j < line.length; j++) {`
+  - `+for (let j = from; j <= line.length; j++) {`
+- `src/shell/parse.ts:58:17` flip-eq
+  - `-if (line[j] === "\\") j++`
+  - `+if (line[j] !== "\\") j++`
+- `src/shell/parse.ts:59:31` drop-return
+  - `-else if (line[j] === "'") return j`
+  - `+else if (line[j] === "'") return`
+- `src/shell/parse.ts:61:3` drop-return
+  - `-return line.length`
+  - `+return`
+- `src/shell/parse.ts:67:24` boundary
+  - `-for (let j = open; j < line.length; j++) {`
+  - `+for (let j = open; j <= line.length; j++) {`
+- `src/shell/parse.ts:69:11` flip-eq
+  - `-if (c === "\\") j++`
+  - `+if (c !== "\\") j++`
+- `src/shell/parse.ts:70:16` flip-eq
+  - `-else if (c === "'") {`
+  - `+else if (c !== "'") {`
+- `src/shell/parse.ts:72:13` boundary
+  - `-if (j < 0) return line.length`
+  - `+if (j <= 0) return line.length`
+- `src/shell/parse.ts:72:18` drop-return
+  - `-if (j < 0) return line.length`
+  - `+if (j < 0) return`
+- `src/shell/parse.ts:73:18` flip-eq
+  - `-} else if (c === '"') {`
+  - `+} else if (c !== '"') {`
+- `src/shell/parse.ts:74:19` boundary
+  - `-for (j++; j < line.length && line[j] !== '"'; j++) if (line[j] === "\\") j++`
+  - `+for (j++; j <= line.length && line[j] !== '"'; j++) if (line[j] === "\\") j++`
+- `src/shell/parse.ts:74:33` flip-logic
+  - `-for (j++; j < line.length && line[j] !== '"'; j++) if (line[j] === "\\") j++`
+  - `+for (j++; j < line.length || line[j] !== '"'; j++) if (line[j] === "\\") j++`
+- `src/shell/parse.ts:74:44` flip-eq
+  - `-for (j++; j < line.length && line[j] !== '"'; j++) if (line[j] === "\\") j++`
+  - `+for (j++; j < line.length && line[j] === '"'; j++) if (line[j] === "\\") j++`
+- `src/shell/parse.ts:74:70` flip-eq
+  - `-for (j++; j < line.length && line[j] !== '"'; j++) if (line[j] === "\\") j++`
+  - `+for (j++; j < line.length && line[j] !== '"'; j++) if (line[j] !== "\\") j++`
+- `src/shell/parse.ts:75:18` flip-eq
+  - `-} else if (c === "(") depth++`
+  - `+} else if (c !== "(") depth++`
+- `src/shell/parse.ts:76:35` flip-eq
+  - `-else if (c === ")" && --depth === 0) return j`
+  - `+else if (c === ")" && --depth !== 0) return j`
+- `src/shell/parse.ts:78:3` drop-return
+  - `-return line.length`
+  - `+return`
+- `src/shell/parse.ts:86:5` drop-return
+  - `-return Math.min(end + 1, line.length)`
+  - `+return`
+- `src/shell/parse.ts:91:3` drop-return
+  - `-return Math.min(end + 1, line.length)`
+  - `+return`
+- `src/shell/parse.ts:109:12` boundary
+  - `-while (i < code.length && /\s/.test(code[i])) i++`
+  - `+while (i <= code.length && /\s/.test(code[i])) i++`
+- `src/shell/parse.ts:117:13` flip-bool
+  - `-let fmt = false`
+  - `+let fmt = true`
+- `src/shell/parse.ts:120:11` negate-regex
+  - `-raw = /r/i.test(pre[0])`
+  - `+raw = !/r/i.test(pre[0])`
+- `src/shell/parse.ts:121:11` negate-regex
+  - `-fmt = /f/i.test(pre[0])`
+  - `+fmt = !/f/i.test(pre[0])`
+- `src/shell/parse.ts:125:56` drop-return
+  - `-if (quote !== "'" && quote !== '"' && quote !== "'") return null`
+  - `+if (quote !== "'" && quote !== '"' && quote !== "'") return`
+- `src/shell/parse.ts:126:23` flip-eq
+  - `-const close = quote !== "'" && code.startsWith(quote.repeat(3), j) ? quote.repeat(3) : quote`
+  - `+const close = quote === "'" && code.startsWith(quote.repeat(3), j) ? quote.repeat(3) : quote`
+- `src/shell/parse.ts:129:12` boundary
+  - `-while (j < code.length && !code.startsWith(close, j)) {`
+  - `+while (j <= code.length && !code.startsWith(close, j)) {`
+- `src/shell/parse.ts:136:22` flip-logic
+  - `-} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+  - `+} else if (((fmt && quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+- `src/shell/parse.ts:136:31` flip-eq
+  - `-} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+  - `+} else if (((fmt || quote !== "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+- `src/shell/parse.ts:136:54` flip-logic
+  - `-} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+  - `+} else if (((fmt || quote === "'") && c === "{") && (c === "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+- `src/shell/parse.ts:136:60` flip-eq
+  - `-} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+  - `+} else if (((fmt || quote === "'") && c === "{") || (c !== "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+- `src/shell/parse.ts:136:68` flip-logic
+  - `-} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+  - `+} else if (((fmt || quote === "'") && c === "{") || (c === "$" || e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+- `src/shell/parse.ts:136:73` flip-eq
+  - `-} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+  - `+} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e !== "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+- `src/shell/parse.ts:136:90` flip-eq
+  - `-} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+  - `+} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote === "'") || (c === "#" && e === "{" && quote === '"')) {`
+- `src/shell/parse.ts:136:99` flip-logic
+  - `-} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+  - `+} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") && (c === "#" && e === "{" && quote === '"')) {`
+- `src/shell/parse.ts:136:105` flip-eq
+  - `-} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+  - `+} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c !== "#" && e === "{" && quote === '"')) {`
+- `src/shell/parse.ts:136:113` flip-logic
+  - `-} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+  - `+} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" || e === "{" && quote === '"')) {`
+- `src/shell/parse.ts:136:118` flip-eq
+  - `-} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+  - `+} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" && e !== "{" && quote === '"')) {`
+- `src/shell/parse.ts:136:135` flip-eq
+  - `-} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote === '"')) {`
+  - `+} else if (((fmt || quote === "'") && c === "{") || (c === "$" && e === "{" && quote !== "'") || (c === "#" && e === "{" && quote !== '"')) {`
+- `src/shell/parse.ts:137:22` flip-eq
+  - `-const open = c === "{" ? j : j + 1`
+  - `+const open = c !== "{" ? j : j + 1`
+- `src/shell/parse.ts:140:13` boundary
+  - `-j = k < 0 ? code.length : k + 1`
+  - `+j = k <= 0 ? code.length : k + 1`
+- `src/shell/parse.ts:152:12` boundary
+  - `-while (i < code.length) {`
+  - `+while (i <= code.length) {`
+- `src/shell/parse.ts:160:17` flip-eq
+  - `-if (depth === 0) return i`
+  - `+if (depth !== 0) return i`
+- `src/shell/parse.ts:160:24` drop-return
+  - `-if (depth === 0) return i`
+  - `+if (depth === 0) return`
+- `src/shell/parse.ts:163:32` flip-eq
+  - `-} else if ((c === "," || c === ";") && depth === 0) return i`
+  - `+} else if ((c === "," || c !== ";") && depth === 0) return i`
+- `src/shell/parse.ts:163:41` flip-logic
+  - `-} else if ((c === "," || c === ";") && depth === 0) return i`
+  - `+} else if ((c === "," || c === ";") || depth === 0) return i`
+- `src/shell/parse.ts:166:3` drop-return
+  - `-return i`
+  - `+return`
+- `src/shell/parse.ts:179:21` boundary
+  - `-for (let n = 0; n < 64; n++) {`
+  - `+for (let n = 0; n <= 64; n++) {`
+- `src/shell/parse.ts:181:11` boundary
+  - `-if (i >= code.length || code[i] === "]") break`
+  - `+if (i > code.length || code[i] === "]") break`
+- `src/shell/parse.ts:181:26` flip-logic
+  - `-if (i >= code.length || code[i] === "]") break`
+  - `+if (i >= code.length && code[i] === "]") break`
+- `src/shell/parse.ts:190:53` flip-bool
+  - `-return { item: { k: "l", raw: "", words, partial: false }, end: code[i] === "]" ? i + 1 : i }`
+  - `+return { item: { k: "l", raw: "", words, partial: true }, end: code[i] === "]" ? i + 1 : i }`
+- `src/shell/parse.ts:190:75` flip-eq
+  - `-return { item: { k: "l", raw: "", words, partial: false }, end: code[i] === "]" ? i + 1 : i }`
+  - `+return { item: { k: "l", raw: "", words, partial: false }, end: code[i] !== "]" ? i + 1 : i }`
+- `src/shell/parse.ts:196:21` boundary
+  - `-for (let n = 0; n < 16; n++) {`
+  - `+for (let n = 0; n <= 16; n++) {`
+- `src/shell/parse.ts:199:25` flip-logic
+  - `-if (c === undefined || c === ")" || c === ";") break`
+  - `+if (c === undefined && c === ")" || c === ";") break`
+- `src/shell/parse.ts:199:38` flip-logic
+  - `-if (c === undefined || c === ")" || c === ";") break`
+  - `+if (c === undefined || c === ")" && c === ";") break`
+- `src/shell/parse.ts:208:93` flip-bool
+  - `-item = { k: "l", raw: "", words: qw[1].split(/\s+/).filter(Boolean).map(q1), partial: false }`
+  - `+item = { k: "l", raw: "", words: qw[1].split(/\s+/).filter(Boolean).map(q1), partial: true }`
+- `src/shell/parse.ts:217:24` flip-eq
+  - `-const stop = c === "{" || /^[A-Za-z_]\w*\s*=(?!=)/.test(code.slice(i, i + 80))`
+  - `+const stop = c !== "{" || /^[A-Za-z_]\w*\s*=(?!=)/.test(code.slice(i, i + 80))`
+- `src/shell/parse.ts:217:32` flip-logic
+  - `-const stop = c === "{" || /^[A-Za-z_]\w*\s*=(?!=)/.test(code.slice(i, i + 80))`
+  - `+const stop = c === "{" && /^[A-Za-z_]\w*\s*=(?!=)/.test(code.slice(i, i + 80))`
+- `src/shell/parse.ts:217:35` negate-regex
+  - `-const stop = c === "{" || /^[A-Za-z_]\w*\s*=(?!=)/.test(code.slice(i, i + 80))`
+  - `+const stop = c === "{" || !/^[A-Za-z_]\w*\s*=(?!=)/.test(code.slice(i, i + 80))`
+- `src/shell/parse.ts:218:58` empty-array
+  - `-item = { k: stop ? "stop" : "u", raw: "", words: [UNKNOWN], partial: false }`
+  - `+item = { k: stop ? "stop" : "u", raw: "", words: [], partial: false }`
+- `src/shell/parse.ts:218:78` flip-bool
+  - `-item = { k: stop ? "stop" : "u", raw: "", words: [UNKNOWN], partial: false }`
+  - `+item = { k: stop ? "stop" : "u", raw: "", words: [UNKNOWN], partial: true }`
+- `src/shell/parse.ts:234:14` flip-logic
+  - `-if (!first || first.k === "u") return null`
+  - `+if (!first && first.k === "u") return null`
+- `src/shell/parse.ts:234:34` drop-return
+  - `-if (!first || first.k === "u") return null`
+  - `+if (!first || first.k === "u") return`
+- `src/shell/parse.ts:251:39` boundary
+  - `-for (let i = code.indexOf("'"); i >= 0; i = code.indexOf("'", i)) {`
+  - `+for (let i = code.indexOf("'"); i > 0; i = code.indexOf("'", i)) {`
+- `src/shell/parse.ts:263:16` boundary
+  - `-if (out.nest >= MAX_NEST) return`
+  - `+if (out.nest > MAX_NEST) return`
+- `src/shell/parse.ts:273:13` boundary
+  - `-if (depth > MAX_DEPTH) return`
+  - `+if (depth >= MAX_DEPTH) return`
+- `src/shell/parse.ts:278:16` flip-bool
+  - `-let inWord = false`
+  - `+let inWord = true`
+- `src/shell/parse.ts:298:12` negate-regex
+  - `-if (!/^(\d+|-)$/.test(w)) addRedirect(w)`
+  - `+if (!!/^(\d+|-)$/.test(w)) addRedirect(w)`
+- `src/shell/parse.ts:337:16` flip-logic
+  - `-if (inWord && /^\d+$/.test(cur)) {`
+  - `+if (inWord || /^\d+$/.test(cur)) {`
+- `src/shell/parse.ts:339:16` flip-bool
+  - `-inWord = false`
+  - `+inWord = true`
+- `src/shell/parse.ts:347:22` boundary
+  - `-else if (i + 1 < n) {`
+  - `+else if (i + 1 <= n) {`
+- `src/shell/parse.ts:349:18` flip-bool
+  - `-inWord = true`
+  - `+inWord = false`
+- `src/shell/parse.ts:354:21` boundary
+  - `-const end = j < 0 ? n : j`
+  - `+const end = j <= 0 ? n : j`
+- `src/shell/parse.ts:361:16` boundary
+  - `-while (i < n && line[i] !== '"') {`
+  - `+while (i <= n && line[i] !== '"') {`
+- `src/shell/parse.ts:363:33` boundary
+  - `-if (d === "\\" && i + 1 < n) {`
+  - `+if (d === "\\" && i + 1 <= n) {`
+- `src/shell/parse.ts:365:17` flip-eq
+  - `-if (e === "\n") {`
+  - `+if (e !== "\n") {`
+- `src/shell/parse.ts:370:22` flip-eq
+  - `-} else if (d === "'" || (d === "$" && line[i + 1] === "(")) {`
+  - `+} else if (d !== "'" || (d === "$" && line[i + 1] === "(")) {`
+- `src/shell/parse.ts:370:30` flip-logic
+  - `-} else if (d === "'" || (d === "$" && line[i + 1] === "(")) {`
+  - `+} else if (d === "'" && (d === "$" && line[i + 1] === "(")) {`
+- `src/shell/parse.ts:370:36` flip-eq
+  - `-} else if (d === "'" || (d === "$" && line[i + 1] === "(")) {`
+  - `+} else if (d === "'" || (d !== "$" && line[i + 1] === "(")) {`
+- `src/shell/parse.ts:370:44` flip-logic
+  - `-} else if (d === "'" || (d === "$" && line[i + 1] === "(")) {`
+  - `+} else if (d === "'" || (d === "$" || line[i + 1] === "(")) {`
+- `src/shell/parse.ts:370:59` flip-eq
+  - `-} else if (d === "'" || (d === "$" && line[i + 1] === "(")) {`
+  - `+} else if (d === "'" || (d === "$" && line[i + 1] !== "(")) {`
+- `src/shell/parse.ts:381:16` flip-bool
+  - `-inWord = true`
+  - `+inWord = false`
+- `src/shell/parse.ts:383:16` boundary
+  - `-while (i < n && line[i] !== "'") {`
+  - `+while (i <= n && line[i] !== "'") {`
+- `src/shell/parse.ts:383:20` flip-logic
+  - `-while (i < n && line[i] !== "'") {`
+  - `+while (i < n || line[i] !== "'") {`
+- `src/shell/parse.ts:383:31` flip-eq
+  - `-while (i < n && line[i] !== "'") {`
+  - `+while (i < n && line[i] === "'") {`
+- `src/shell/parse.ts:384:21` flip-eq
+  - `-if (line[i] === "\\" && i + 1 < n) {`
+  - `+if (line[i] !== "\\" && i + 1 < n) {`
+- `src/shell/parse.ts:384:30` flip-logic
+  - `-if (line[i] === "\\" && i + 1 < n) {`
+  - `+if (line[i] === "\\" || i + 1 < n) {`
+- `src/shell/parse.ts:384:39` boundary
+  - `-if (line[i] === "\\" && i + 1 < n) {`
+  - `+if (line[i] === "\\" && i + 1 <= n) {`
+- `src/shell/parse.ts:392:21` boundary
+  - `-const end = e < 0 ? n : e + 1`
+  - `+const end = e <= 0 ? n : e + 1`
+- `src/shell/parse.ts:394:16` flip-bool
+  - `-inWord = true`
+  - `+inWord = false`
+- `src/shell/parse.ts:396:55` flip-eq
+  - `-} else if (c === "'" || (c === "$" && line[i + 1] === "(")) {`
+  - `+} else if (c === "'" || (c === "$" && line[i + 1] !== "(")) {`
+- `src/shell/parse.ts:399:16` flip-bool
+  - `-inWord = true`
+  - `+inWord = false`
+- `src/shell/parse.ts:402:16` boundary
+  - `-while (i < n && line[i] !== "\n") i++`
+  - `+while (i <= n && line[i] !== "\n") i++`
+- `src/shell/parse.ts:402:20` flip-logic
+  - `-while (i < n && line[i] !== "\n") i++`
+  - `+while (i < n || line[i] !== "\n") i++`
+- `src/shell/parse.ts:402:31` flip-eq
+  - `-while (i < n && line[i] !== "\n") i++`
+  - `+while (i < n && line[i] === "\n") i++`
+- `src/shell/parse.ts:403:40` flip-logic
+  - `-} else if (c === " " || c === "\t" || c === "\r") {`
+  - `+} else if (c === " " || c === "\t" && c === "\r") {`
+- `src/shell/parse.ts:408:17` flip-bool
+  - `-decoded = false`
+  - `+decoded = true`
+- `src/shell/parse.ts:413:18` boundary
+  - `-while (i < n) {`
+  - `+while (i <= n) {`
+- `src/shell/parse.ts:415:17` boundary
+  - `-if (e < 0) e = n`
+  - `+if (e <= 0) e = n`
+- `src/shell/parse.ts:418:23` flip-logic
+  - `-if (l === d || l.replace(/^\t+/, "") === d) break`
+  - `+if (l === d && l.replace(/^\t+/, "") === d) break`
+- `src/shell/parse.ts:427:19` flip-bool
+  - `-decoded = false`
+  - `+decoded = true`
+- `src/shell/parse.ts:429:31` flip-eq
+  - `-} else i += line[i + 1] === "&" ? 2 : 1`
+  - `+} else i += line[i + 1] !== "&" ? 2 : 1`
+- `src/shell/parse.ts:430:26` flip-logic
+  - `-} else if (c === "(" || c === ")") {`
+  - `+} else if (c === "(" && c === ")") {`
+- `src/shell/parse.ts:432:17` flip-bool
+  - `-decoded = false`
+  - `+decoded = true`
+- `src/shell/parse.ts:438:17` flip-bool
+  - `-decoded = false`
+  - `+decoded = true`
+- `src/shell/parse.ts:443:26` flip-eq
+  - `-i += line[i + 2] === ">" ? 3 : 2`
+  - `+i += line[i + 2] !== ">" ? 3 : 2`
+- `src/shell/parse.ts:447:19` flip-bool
+  - `-decoded = false`
+  - `+decoded = true`
+- `src/shell/parse.ts:453:19` flip-eq
+  - `-if (line[i] === ">" || line[i] === "|") i++`
+  - `+if (line[i] !== ">" || line[i] === "|") i++`
+- `src/shell/parse.ts:453:27` flip-logic
+  - `-if (line[i] === ">" || line[i] === "|") i++`
+  - `+if (line[i] === ">" && line[i] === "|") i++`
+- `src/shell/parse.ts:453:38` flip-eq
+  - `-if (line[i] === ">" || line[i] === "|") i++`
+  - `+if (line[i] === ">" || line[i] !== "|") i++`
+- `src/shell/parse.ts:454:19` flip-eq
+  - `-if (line[i] === "&") {`
+  - `+if (line[i] !== "&") {`
+- `src/shell/parse.ts:465:16` flip-bool
+  - `-inWord = true`
+  - `+inWord = false`
+- `src/shell/parse.ts:478:21` flip-eq
+  - `-if (line[i] === "&") i++`
+  - `+if (line[i] !== "&") i++`
+- `src/shell/parse.ts:489:13` boundary
+  - `-if (depth > 0) out.cwd = savedDirs`
+  - `+if (depth >= 0) out.cwd = savedDirs`
+- `src/shell/parse.ts:493:75` flip-bool
+  - `-function skipOpts(rest: string[], withArg: ReadonlySet<string>, assigns = false): number {`
+  - `+function skipOpts(rest: string[], withArg: ReadonlySet<string>, assigns = true): number {`
+- `src/shell/parse.ts:495:12` boundary
+  - `-while (k < rest.length) {`
+  - `+while (k <= rest.length) {`
+- `src/shell/parse.ts:497:21` drop-return
+  - `-if (w === "--") return k + 1`
+  - `+if (w === "--") return`
+- `src/shell/parse.ts:499:44` boundary
+  - `-else if (w.startsWith("-") && w.length > 1) k++`
+  - `+else if (w.startsWith("-") && w.length >= 1) k++`
+- `src/shell/parse.ts:516:35` boundary
+  - `-const inner = (k: number) => (k < rest.length ? rest.slice(k) : null)`
+  - `+const inner = (k: number) => (k <= rest.length ? rest.slice(k) : null)`
+- `src/shell/parse.ts:519:27` flip-logic
+  - `-if (INTERP_CODE.test(p) && rest.some((w) => INLINE_FLAG.test(w))) scanInline(rest.join("\n"), p, out, depth)`
+  - `+if (INTERP_CODE.test(p) || rest.some((w) => INLINE_FLAG.test(w))) scanInline(rest.join("\n"), p, out, depth)`
+- `src/shell/parse.ts:519:47` negate-regex
+  - `-if (INTERP_CODE.test(p) && rest.some((w) => INLINE_FLAG.test(w))) scanInline(rest.join("\n"), p, out, depth)`
+  - `+if (INTERP_CODE.test(p) && rest.some((w) => !INLINE_FLAG.test(w))) scanInline(rest.join("\n"), p, out, depth)`
+- `src/shell/parse.ts:525:40` drop-return
+  - `-if (rest[k + 1] === undefined) return null`
+  - `+if (rest[k + 1] === undefined) return`
+- `src/shell/parse.ts:526:35` flip-logic
+  - `-if (hasSubst(rest[k + 1]) && DECODE_RE.test(rest[k + 1])) out.decodedShell = true`
+  - `+if (hasSubst(rest[k + 1]) || DECODE_RE.test(rest[k + 1])) out.decodedShell = true`
+- `src/shell/parse.ts:528:9` drop-return
+  - `-return DONE`
+  - `+return`
+- `src/shell/parse.ts:530:13` flip-eq
+  - `-if (w === "-o" || w === "+o") k++`
+  - `+if (w !== "-o" || w === "+o") k++`
+- `src/shell/parse.ts:530:22` flip-logic
+  - `-if (w === "-o" || w === "+o") k++`
+  - `+if (w === "-o" && w === "+o") k++`
+- `src/shell/parse.ts:530:27` flip-eq
+  - `-if (w === "-o" || w === "+o") k++`
+  - `+if (w === "-o" || w !== "+o") k++`
+- `src/shell/parse.ts:531:35` flip-logic
+  - `-else if (!w.startsWith("-") && !w.startsWith("+")) return null`
+  - `+else if (!w.startsWith("-") || !w.startsWith("+")) return null`
+- `src/shell/parse.ts:537:25` drop-return
+  - `-if (!rest.length) return null`
+  - `+if (!rest.length) return`
+- `src/shell/parse.ts:538:36` flip-logic
+  - `-if (hasSubst(rest.join(" ")) && DECODE_RE.test(rest.join(" "))) out.decodedShell = true`
+  - `+if (hasSubst(rest.join(" ")) || DECODE_RE.test(rest.join(" "))) out.decodedShell = true`
+- `src/shell/parse.ts:540:7` drop-return
+  - `-return DONE`
+  - `+return`
+- `src/shell/parse.ts:544:25` boundary
+  - `-for (let k = 0; k < rest.length && rest[k].startsWith("-"); k++) {`
+  - `+for (let k = 0; k <= rest.length && rest[k].startsWith("-"); k++) {`
+- `src/shell/parse.ts:545:30` flip-logic
+  - `-if (rest[k] === "-c" && rest[k + 1] !== undefined) {`
+  - `+if (rest[k] === "-c" || rest[k + 1] !== undefined) {`
+- `src/shell/parse.ts:558:51` flip-logic
+  - `-const si = rest.findIndex((w) => w === "-S" || w === "--split-string")`
+  - `+const si = rest.findIndex((w) => w === "-S" && w === "--split-string")`
+- `src/shell/parse.ts:559:14` boundary
+  - `-if (si >= 0 && rest[si + 1] !== undefined) {`
+  - `+if (si > 0 && rest[si + 1] !== undefined) {`
+- `src/shell/parse.ts:559:35` flip-eq
+  - `-if (si >= 0 && rest[si + 1] !== undefined) {`
+  - `+if (si >= 0 && rest[si + 1] === undefined) {`
+- `src/shell/parse.ts:561:9` drop-return
+  - `-return DONE`
+  - `+return`
+- `src/shell/parse.ts:563:45` flip-bool
+  - `-return inner(skipOpts(rest, ENV_ARGS, true))`
+  - `+return inner(skipOpts(rest, ENV_ARGS, false))`
+- `src/shell/parse.ts:566:7` drop-return
+  - `-return inner(skipOpts(rest, SUDO_ARGS, true))`
+  - `+return`
+- `src/shell/parse.ts:566:46` flip-bool
+  - `-return inner(skipOpts(rest, SUDO_ARGS, true))`
+  - `+return inner(skipOpts(rest, SUDO_ARGS, false))`
+- `src/shell/parse.ts:572:37` flip-eq
+  - `-return inner(skipOpts(rest, p === "time" ? set("-f", "-o") : set()))`
+  - `+return inner(skipOpts(rest, p !== "time" ? set("-f", "-o") : set()))`
+- `src/shell/parse.ts:574:7` drop-return
+  - `-return inner(skipOpts(rest, set("-a")))`
+  - `+return`
+- `src/shell/parse.ts:585:34` empty-array
+  - `-if (a[0] === "popd") out.cwd = [...out.cwd, null]`
+  - `+if (a[0] === "popd") out.cwd = []`
+- `src/shell/parse.ts:587:53` flip-logic
+  - `-const pos = a.slice(1).filter((w) => w !== "--" && !/^-[LPe@]+$/.test(w))`
+  - `+const pos = a.slice(1).filter((w) => w !== "--" || !/^-[LPe@]+$/.test(w))`
+- `src/shell/parse.ts:596:44` flip-logic
+  - `-while (a.length && (RESERVED.has(a[0]) || ASSIGN.test(a[0]))) a.shift()`
+  - `+while (a.length && (RESERVED.has(a[0]) && ASSIGN.test(a[0]))) a.shift()`
+- `src/shell/parse.ts:597:20` drop-return
+  - `-if (!a.length) return null`
+  - `+if (!a.length) return`
+- `src/shell/parse.ts:601:24` drop-return
+  - `-if (next === DONE) return null`
+  - `+if (next === DONE) return`
+- `src/shell/parse.ts:605:33` flip-eq
+  - `-if (a[0] === "cd" || a[0] === "pushd" || a[0] === "popd") applyCd(a, out)`
+  - `+if (a[0] === "cd" || a[0] !== "pushd" || a[0] === "popd") applyCd(a, out)`
+- `src/shell/parse.ts:605:45` flip-logic
+  - `-if (a[0] === "cd" || a[0] === "pushd" || a[0] === "popd") applyCd(a, out)`
+  - `+if (a[0] === "cd" || a[0] === "pushd" && a[0] === "popd") applyCd(a, out)`
+- `src/shell/parse.ts:605:53` flip-eq
+  - `-if (a[0] === "cd" || a[0] === "pushd" || a[0] === "popd") applyCd(a, out)`
+  - `+if (a[0] === "cd" || a[0] === "pushd" || a[0] !== "popd") applyCd(a, out)`
+
+## Fuzzing (fast-check, seed 20261128, 500 runs per property)
+
+File: `harness/tests/shell.fuzz.test.ts`. Seeds are the destructive and safe tables from `tests/shell.test.ts`, copied (the tables are not exported).
+
+| Property | Result |
+| --- | --- |
+| `parse()` and `checkShell()` never throw on arbitrary or shell-like strings; `parse` returns in under 1 s | holds |
+| Destructive seed in wrappers (env assignments, `command`, backslash, quoted first word, extra spaces and tabs, `;` and `&&` chains before and after, `bash -c '...'`, `xargs`) is denied with the same rule | holds (the full 21 x 6 x 4 x 7 space was also run once: 0 misses) |
+| Safe seed in the same wrappers is allowed | holds |
+| Safe seed behind a command-running wrapper is allowed | holds |
+| Destructive seed behind a command-running wrapper the parser does not know is denied | **FAILS** (marked `test.failing`) |
+
+### Counterexample (finding, not fixed)
+
+Shrunk by fast-check:
+
+```
+stdbuf -o0 rm -rf /home/u/Developer/repos     -> allowed, expected recursive-delete
+```
+
+Every destructive seed is allowed behind these wrappers (probed with `rm -rf /home/u/Developer/repos`): `stdbuf`, `ionice`, `flock`, `chrt`, `taskset`, `unbuffer`, `watch`, `parallel`, `systemd-run`, `unshare`, `strace`, `script -qc`, `caffeinate`, `chronic`, `ssh-agent`, `fakeroot`, `proxychains`, `dbus-run-session --`, `firejail`, `tsocks`, `sg x -c`, `runuser -u x --`, `coproc`.
+
+Denied correctly: `env`, `nice`, `nohup`, `time`, `exec`, `timeout`, `sudo`, `setsid`, `busybox`, `command`, subshells, braces, `if`, `eval`, `sh -c`, `zsh -c`, nested `bash -c`, `$(...)`, backticks, pipes, `&`, newline, `xargs -I{}`.
+
+Cause: the parser unwraps a fixed list of wrappers (`parse.ts` around lines 516-575). Any other program that runs its arguments is not unwrapped. Options for Alex: add the runners to the list, or deny an unknown program that has a known-destructive program as a later word. Not done here.
