@@ -1,11 +1,11 @@
 ---
 name: "ops-console-design"
-description: "Alex's Ops Console visual system. Use for ANY visual output: web pages, dashboards, hero headers, slides, Word docs, PDFs, charts, diagrams, spreadsheets, CLI output. Covers brand colors and status colors."
+description: "Alex's Ops Console visual system. Use for ANY visual output: web pages, dashboards, hero headers, slides, Word docs, PDFs, charts, diagrams, spreadsheets, CLI output. Covers brand colors, status colors and motion."
 ---
 
 # Ops Console design system
 
-Version 2.0 (2026-11-29). Changelog at the end.
+Version 2.2 (2026-11-29). Changelog at the end.
 
 ## Asking
 
@@ -151,7 +151,7 @@ Uppercase only for label and heading. Numbers are right-aligned with tabular num
 - Two radii: **3px** for containers (panels, inputs, code, alerts) and **pill** for things you press or that report state (buttons, tabs, segments, pills, toggles, meter tracks).
 - **Dashed 1px line** = resting container. **Solid 1px** = active or important (focused input, top bar, alert, selected segment). **Dashed 1px line-soft** = row dividers.
 - Spacing on a 4px unit: 4, 8, 16, 24, 40. Panel padding 18px, gap between panels 16px, side gutter at least 16px, page max 1120px.
-- Motion is minimal: cursor blinks on a 1s hard step (one per screen, static in print and in exported slides), toggles slide in 150ms, no entrance or scroll effects, everything off under reduced motion.
+- Motion: purposeful and mechanical. The Motion section has the tokens, the patterns and the limits.
 
 ## Components
 
@@ -189,7 +189,7 @@ Start from this token block and style everything through it.
 body{background-color:var(--bg);background-image:radial-gradient(var(--dot) 1px,transparent 1.6px);background-size:22px 22px;color:var(--fg);font:400 .86rem/1.65 var(--mono)}
 ```
 
-`light-dark()` needs `color-scheme` set (light by default, dark under the dark media query or theme attribute). Layouts: sticky top bar (surface fill, solid line under it); dashboards = alert, stat tiles (auto-fit, 165px min), then 1.6:1 two-column panels stacking below 860px; reading pages = 68ch prose column plus optional 250px rail; forms = single column up to 760px in panels with a sticky save bar. Wide tables, code and logs scroll inside their own container.
+`light-dark()` needs `color-scheme` set (light by default, dark under the dark media query or theme attribute). Layouts: sticky top bar (surface fill, solid line under it) that ends with the theme toggle; dashboards = alert, stat tiles (auto-fit, 165px min), then 1.6:1 two-column panels stacking below 860px; reading pages = 68ch prose column plus optional 250px rail; forms = single column up to 760px in panels with a sticky save bar. Wide tables, code and logs scroll inside their own container.
 
 ## Playbook: hero headers
 
@@ -227,7 +227,7 @@ One idea per slide. Alerts and pills on slides follow the status rules (symbol p
 
 By output format:
 - **Slides artifact / HTML:** use the web tokens directly; scale type with the canvas.
-- **PowerPoint (.pptx), Keynote, Google Slides:** set theme fonts to JetBrains Mono (headings) and Inter (body), embed them. When the format cannot embed fonts, use Consolas and Aptos or Arial. Dashed borders use the tool's dash line style at 1.5 to 2pt. Pills are fully rounded rectangles. Put the six brand values and four status colors in the theme palette so recoloring the deck is a palette swap. The cursor is a static block.
+- **PowerPoint (.pptx), Keynote, Google Slides:** set theme fonts to JetBrains Mono (headings) and Inter (body), embed them. When the format cannot embed fonts, use Consolas and Aptos or Arial. Dashed borders use the tool's dash line style at 1.5 to 2pt. Pills are fully rounded rectangles. Put the six brand values and four status colors in the theme palette so recoloring the deck is a palette swap. The cursor is a static block. Slide transitions and builds follow the Motion section.
 - **PDF export:** light theme, static cursor, no hover states.
 
 ## Playbook: Word documents
@@ -325,7 +325,7 @@ The system stays flat. Anything that floats above the page gets: surface fill, a
 ## More components
 
 - **Empty state:** panel with a muted mono glyph `[ ]`, a one-line mono headline, one Inter sentence saying how to fill it, and one primary button.
-- **Loading:** label line with the blinking cursor (`Fetching transcript █`), a progress meter when progress is known, and static sunken skeleton bars of varied width. No spinners, no shimmer.
+- **Loading:** label line with the blinking cursor (`Fetching transcript █`), a progress meter when progress is known, and static sunken skeleton bars of varied width. A text spinner and a line-by-line log stream are the loading motions (see Motion). No shimmer, no bouncing dots, no circular spinners.
 - **Sidebar navigation:** uppercase muted group labels; items 40px tall with icon, name and optional muted count on the right; the active item has a 3px signal bar on the left, background fill and text color.
 - **Breadcrumbs:** path style `~ / registrar / courses / sys-240`, muted with soft slashes, last segment in text color.
 - **Pagination:** two-digit numbers, current page an inverted pill, arrows in outlined circles, ellipsis in muted.
@@ -432,6 +432,168 @@ Hard minimums for every format.
 - Honor reduced motion and forced-colors mode; never encode meaning in a background fill alone.
 - Uppercase is a style, not typed capitals, so screen readers read words normally.
 
+## Motion
+
+On screens, motion is part of the system. Alex likes purposeful motion: build it in by default on web pages, dashboards, heroes and presented slides, not only when asked.
+
+**Every motion has one of four jobs.** If it has none, remove it.
+
+| Job | Meaning | Examples |
+|---|---|---|
+| Orient | Where did this come from, where did it go | Modal rise, menu from its button, tab pill slide, slide change |
+| Confirm | The thing you did worked | Button dip, toggle glide, row flash, toast |
+| Live | This is happening right now | LED pulse, marching dashes, cursor blink, spinner |
+| Order | Read this first, then this | Type-on title, boot sequence, bullet builds |
+
+**Character:** quick and mechanical, like a terminal and a well-built instrument. It eases out, never bounces, never travels far.
+
+### Tokens
+
+| Duration | Value | Use |
+|---|---|---|
+| instant | 80ms | Press, hover, tooltip exit |
+| fast | 150ms | Toggles, small state changes, all exits |
+| base | 220ms | Panels, menus, modals, tab slide, accordion, slide change |
+| slow | 360ms | Full view or page change |
+| data | 600ms | Charts, meters, count-up |
+
+| Curve | Value | Use |
+|---|---|---|
+| out | `cubic-bezier(.2,.8,.2,1)` | Anything arriving |
+| in | `cubic-bezier(.4,0,1,1)` | Anything leaving |
+| move | `cubic-bezier(.6,0,.2,1)` | Anything sliding from one place to another |
+| step | `steps(n)` | Text and digits: type-on, count-up, cursor, spinner |
+
+```css
+:root{--t-instant:80ms;--t-fast:150ms;--t-base:220ms;--t-slow:360ms;--t-data:600ms;
+  --e-out:cubic-bezier(.2,.8,.2,1);--e-in:cubic-bezier(.4,0,1,1);--e-move:cubic-bezier(.6,0,.2,1)}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}}
+@keyframes fade{from{opacity:0}}
+@keyframes wipe{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}
+@keyframes grow{from{transform:scaleY(0)}}   /* transform-origin: bottom */
+@keyframes fillx{from{transform:scaleX(0)}}  /* transform-origin: left */
+@keyframes draw{from{stroke-dashoffset:var(--len)}}
+@keyframes march{to{stroke-dashoffset:-18}}
+@keyframes pulse{50%{opacity:.35}}
+@keyframes blink{50%{opacity:0}}
+```
+
+### Limits
+
+- Animate `transform` and `opacity` only, plus `stroke-dashoffset` for lines and `clip-path` for the strip wipe. Never animate layout properties except an accordion's grid row.
+- Distances are short: 4 to 12px. Scale only between 0.98 and 1. Rotation only for a disclosure arrow (90 degrees).
+- Exits use the `in` curve and run about a third faster than the matching entrance.
+- Entrance motion runs once. Only the Live job loops.
+- Budget per view: one type-on, at most two looping elements in sight, entrance choreography finished within 500ms (the title's type-on may take up to 700ms), and nothing that blocks a click.
+- The page must be complete and readable with no motion at all. Write the resting state first; animations play from it with `animation-fill-mode: both`. Never leave content at opacity 0 waiting for a script.
+
+### Patterns
+
+- **Type-on (signature):** the page or cover title types itself character by character with `step`, cursor solid while typing, then the cursor starts its 1s hard blink. About 30ms per character, capped at 700ms total. Once per page load. Keep the full title in `aria-label` so screen readers get it at once.
+- **Boot sequence:** panels arrive in reading order, 60ms apart, at most six staggered (later ones arrive with the sixth). Per panel: the strip header wipes in left to right (180ms), then the body rises 6px and fades in (base, out).
+- **Header follow-through:** after the type-on, lead text, buttons and stat row rise in 60ms apart.
+- **Count-up:** stat values tick from 0 to the value in 12 steps over 600ms, tabular numerals. Never for values the reader must compare mid-animation.
+- **Chart draw:** bars grow from the baseline (data, out, 20ms stagger); lines draw left to right with `stroke-dashoffset` (about 700ms, move, 90ms stagger per series); meters fill from the left. Once, when the chart first appears.
+- **LED pulse:** the dot on a live status pulses on a 2s loop. Only for state that is live right now.
+- **Marching dashes:** a dashed stroke whose dash offset moves (0.9s linear loop) marks the focus path in a diagram, an asynchronous edge that is flowing, or a drop zone while a file is over it. Still when idle.
+- **Row flash:** when a row's status changes, its background flashes once with a tint of the new status color and fades over 700ms. Pair it with the pill change, and a toast when the change came from elsewhere.
+- **Overlays:** scrim fades in (fast). Modal rises 8px and fades in (base, out), exits in fast. Menu scales from 0.98 at its trigger corner (fast in, instant out). Tooltip waits 120ms, then fades in. Toast rises 12px from its corner, auto-dismisses, exits fast.
+- **Controls:** buttons dip 1px on press (instant). The selected pill in a segmented control or tab row slides to the new option (base, move). Toggle knob glides (fast, move). Accordion opens by animating its grid row from 0fr to 1fr (base, move) while the arrow turns 90 degrees.
+- **Loading:** a braille text spinner at 80ms per frame (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`) next to a verb, then results arriving line by line as a log stream, ending in a muted summary and the cursor. Progress meters fill as real progress arrives.
+- **View change:** outgoing content fades out (fast), incoming rises 6px and fades in (base). A full page change may use slow.
+- **Scroll:** a section below the fold may play its entrance once when it enters the viewport. Nothing is linked to scroll position.
+
+### By medium
+
+- **Web pages, dashboards, heroes:** all patterns apply. Use CSS for everything except type-on, count-up and the log stream, which need a few lines of script.
+- **Slides, presented:** slide change = fade plus 8px rise (base). Bullets build one per click by appearing in place (fast fade), never flying in. Cover title types on. Charts grow when their slide arrives. In PowerPoint, Keynote and Google Slides map these to Fade (0.2s) for slide changes, Appear or Fade for builds, and Wipe from left for bars and strips. Never Morph, Zoom, Spin, Bounce or any 3D transition.
+- **Slides and documents, exported (PDF, Word, print):** no motion. Show the finished state: full title, final numbers, static cursor.
+- **CLI:** the text spinner and line-by-line output, only on a TTY. Plain line output otherwise.
+- **Email, spreadsheets:** none.
+
+### Reduced motion
+
+Under `prefers-reduced-motion: reduce`, or a user switch: no transforms, no type-on, no count-up, no loops. The title, numbers and charts appear in their final state at once; the cursor and LED are static; overlays may keep a 100ms opacity fade. The spinner becomes the static word `working`.
+
+### Never
+
+Bounce, spring, overshoot, elastic, spin, zoom or flip. Parallax, scroll-linked effects, blur or glow sweeps. Shimmer skeletons, bouncing dots, circular spinners. Hover effects that move layout. Auto-playing carousels. Motion that repeats to get attention.
+
+## Theme toggle
+
+Every web page, artifact, dashboard and blog page ships with a light and dark toggle. Add it without being asked. It is not used on slides, documents, PDFs or email.
+
+- **What it is:** one round icon button. Light shows a sun; dark shows a moon. Outline style at 1.5 stroke to match the icon set.
+- **Icon motion:** going dark, the sun's rays pull in one after another and the core shrinks away, then the moon draws itself along its outline. Going light runs in reverse: the moon un-draws, the rays extend. No rotation.
+- **Page motion:** the new theme spreads across the page as a circle growing from the button (360ms, move curve), using the View Transitions API. Browsers without it switch at once. Reduced motion switches at once.
+- **Behavior:** the page follows the system setting until the button is pressed, then remembers the choice in `localStorage`. Pressing back to the system's own setting clears the saved choice, so the page follows the system again. There is no third "auto" state to show.
+- **Placement:** with a top bar, it is the last control on the right. With no top bar, add the `fixed` class: top-right corner, 12px from the top and 16px from the side, above all content.
+- **Size:** 36px, growing to 44px on touch screens. Surface fill, solid line border.
+- **Accessibility:** a real `button` with `aria-pressed` (true = dark) and an `aria-label` that names the action ("Switch to dark theme").
+- The toggle sets `data-mode` on the root element. The page needs these four rules so `light-dark()` follows it:
+
+```css
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){ color-scheme:dark } }
+:root[data-theme="dark"]{ color-scheme:dark }
+:root[data-mode="light"]{ color-scheme:light }
+:root[data-mode="dark"]{ color-scheme:dark }
+```
+
+Markup (repeat the button anywhere; all copies stay in sync):
+
+```html
+<button class="theme-btn" type="button" data-theme-toggle aria-pressed="false" aria-label="Switch to dark theme"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="core" cx="12" cy="12" r="4"/><g class="rays"><line style="--i:0" x1="12" y1="2" x2="12" y2="4"/><line style="--i:1" x1="17.66" y1="6.34" x2="19.07" y2="4.93"/><line style="--i:2" x1="20" y1="12" x2="22" y2="12"/><line style="--i:3" x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line style="--i:4" x1="12" y1="20" x2="12" y2="22"/><line style="--i:5" x1="4.93" y1="19.07" x2="6.34" y2="17.66"/><line style="--i:6" x1="2" y1="12" x2="4" y2="12"/><line style="--i:7" x1="4.93" y1="4.93" x2="6.34" y2="6.34"/></g><path class="moon" pathLength="1" d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></button>
+```
+
+Styles:
+
+```css
+.theme-btn{display:grid;place-items:center;width:36px;height:36px;padding:0;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--fg);cursor:pointer;flex:none;transition:transform 80ms cubic-bezier(.2,.8,.2,1)}
+.theme-btn:active{transform:translateY(1px) scale(.96)}
+@media (pointer:coarse){.theme-btn{width:44px;height:44px}}
+.theme-btn svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;overflow:visible}
+.theme-btn .core,.theme-btn .rays line{transform-box:view-box;transform-origin:12px 12px;transition:transform 220ms cubic-bezier(.6,0,.2,1),opacity 150ms}
+.theme-btn .rays line{transition-delay:calc(var(--i)*18ms + 120ms)}
+.theme-btn .core{transition-delay:120ms}
+.theme-btn .moon{stroke-dasharray:1;stroke-dashoffset:1;transition:stroke-dashoffset 220ms cubic-bezier(.4,0,1,1)}
+.theme-btn[aria-pressed="true"] .core{transform:scale(.4);opacity:0;transition-delay:0ms}
+.theme-btn[aria-pressed="true"] .rays line{transform:scale(.45);opacity:0;transition-delay:calc(var(--i)*18ms)}
+.theme-btn[aria-pressed="true"] .moon{stroke-dashoffset:0;transition:stroke-dashoffset 360ms cubic-bezier(.6,0,.2,1) 140ms}
+.theme-btn.fixed{position:fixed;z-index:80;top:calc(env(safe-area-inset-top,0px) + 12px);right:max(16px,env(safe-area-inset-right,0px))}
+::view-transition-old(root),::view-transition-new(root){animation:none;mix-blend-mode:normal}
+::view-transition-new(root){animation:theme-reveal 360ms cubic-bezier(.6,0,.2,1)}
+@keyframes theme-reveal{from{clip-path:circle(0 at var(--vx,100%) var(--vy,0))}to{clip-path:circle(150vmax at var(--vx,100%) var(--vy,0))}}
+@media (prefers-reduced-motion: reduce){.theme-btn *{transition:none!important}::view-transition-new(root){animation:none}}
+```
+
+Script (place after the buttons):
+
+```js
+(function(){
+  var root=document.documentElement, KEY="ops-theme", mq=window.matchMedia("(prefers-color-scheme: dark)");
+  var btns=[].slice.call(document.querySelectorAll("[data-theme-toggle]"));
+  function sys(){var t=root.getAttribute("data-theme"); return t?t==="dark":mq.matches}
+  function isDark(){var m=root.getAttribute("data-mode"); return m?m==="dark":sys()}
+  function paint(){var d=isDark(); btns.forEach(function(b){b.setAttribute("aria-pressed",String(d)); b.setAttribute("aria-label",d?"Switch to light theme":"Switch to dark theme"); b.title=b.getAttribute("aria-label");});}
+  function set(dark){
+    if(dark===sys()){root.removeAttribute("data-mode"); try{localStorage.removeItem(KEY)}catch(e){}}
+    else{root.setAttribute("data-mode",dark?"dark":"light"); try{localStorage.setItem(KEY,dark?"dark":"light")}catch(e){}}
+    paint();
+  }
+  try{var saved=localStorage.getItem(KEY); if(saved==="dark"||saved==="light") root.setAttribute("data-mode",saved);}catch(e){}
+  paint();
+  btns.forEach(function(b){b.addEventListener("click",function(){
+    var next=!isDark(), r=b.getBoundingClientRect();
+    var still=root.getAttribute("data-motion")==="off"||window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if(!document.startViewTransition||still){set(next); return;}
+    root.style.setProperty("--vx",(r.left+r.width/2)+"px"); root.style.setProperty("--vy",(r.top+r.height/2)+"px");
+    document.startViewTransition(function(){set(next)});
+  });});
+  if(mq.addEventListener) mq.addEventListener("change",paint);
+  new MutationObserver(paint).observe(root,{attributes:true,attributeFilter:["data-theme","data-mode"]});
+})();
+```
+
 ## Voice
 
 Tone and word choice come from `../alex-voice/SKILL.md`. This section owns only the interface copy rules.
@@ -445,15 +607,18 @@ Write like a careful operator's log: short, literal, low drama. Labels are nouns
 3. Every status color has a symbol and a word.
 4. No shadows, gradients, or radii other than 3px and pill.
 5. Text contrast holds: ink on surface at least 4.5:1, on-signal on signal at least 4.4:1.
-6. Web works in light and dark; documents are paper; slides state their theme.
-7. One primary button and at most one cursor per view.
+6. Web works in light and dark and has the theme toggle; documents are paper; slides state their theme.
+7. One primary button, at most one cursor and one type-on per view.
 8. You told Alex which brand and theme you used, and flagged it if a brand hex was a placeholder.
 9. Multi-series charts use the fixed five in order, with a legend and labels or a table view.
 10. Anything floating has a solid border and the background ring, and no blurred shadow.
 11. Nothing is below the accessibility floors: 11px text, 44px touch targets, 4.5:1 body contrast.
 12. Logos are real files in their slots, or a text lockup that you called out.
+13. On screens, motion is present and every motion has a job; the page is complete with motion off, and nothing bounces, spins or loops without being live.
 
 ## Changelog
 
+- **2.2 (2026-11-29):** theme toggle on every web page: sun and moon icon button with draw motion, circular page reveal, system-following behavior, placement rules and the full snippet.
+- **2.1 (2026-11-29):** motion system: four jobs, duration and easing tokens, limits, signature patterns (type-on, boot sequence, count-up, chart draw, LED pulse, marching dashes, row flash, overlay and control motion, log-stream loading), rules per medium and reduced motion. Replaces the old "motion is minimal" rule.
 - **2.0 (2026-11-29):** default primaries for every hue; chart colors (categorical, sequential, diverging); diagram language and Mermaid theme; layered UI; empty, loading, navigation, selection, date, file and step components; logo slots and co-branding; Lucide icons; Tailwind, Marp, Grafana and CLI targets; blog and spreadsheet playbooks; accessibility floors; label size raised to 0.7rem.
 - **1.0 (2026-11-29):** tokens, brand switching, status colors, type, components, playbooks for web, hero headers, slides, Word and PDF.
