@@ -215,7 +215,7 @@ async function judgments(c: StopCtx): Promise<Check[]> {
       `Tools this turn: ${[...new Set(t.calls.map((c) => c.tool))].slice(0, 12).join(", ") || "none"}`,
     ].join("\n"),
   ).slice(0, 1500)
-  const ans = await judge(Object.fromEntries(want.map((k) => [k, QUESTIONS[k]])), summary, { timeoutMs: JUDGE_TIMEOUT_MS })
+  const ans = await judge(Object.fromEntries(want.map((k) => [k, QUESTIONS[k]])), summary, { timeoutMs: JUDGE_TIMEOUT_MS, failFast: true })
   if (want.some((k) => ans[k].source === "fallback")) data.jev = "jev-unavailable"
   data.judged = Object.fromEntries(want.map((k) => [k, ans[k].value]))
   const v = (k: string) => ans[k]?.value

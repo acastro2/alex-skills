@@ -220,6 +220,7 @@ export function staleInjections(env: Env): Injection[] {
 export async function endWorkerProcesses(db: Database, parent: string, time: number): Promise<number[]> {
   const sessions = (db.query("select worker_session_id as s from workers where parent_session_id = ? and worker_session_id is not null").all(parent) as { s: string }[]).map((r) => r.s)
   const killed: number[] = []
-  for (const s of sessions) killed.push(...(await endSessionProcesses(db, s, time, true, "worker.end")))
+  // sweep = false: the agent here is the parent's, not the worker's
+  for (const s of sessions) killed.push(...(await endSessionProcesses(db, s, time, false, "worker.end")))
   return killed
 }

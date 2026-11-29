@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { closeCore, decide } from "../src/core.ts"
@@ -266,5 +266,76 @@ describe("stop-resources", () => {
       p.kill("SIGKILL")
       delete process.env.HARNESS_RESOURCE_IDLE_MIN
     }
+  })
+})
+
+// T3 (2026-11-28 ledger): stop decisions had p95 2,637 ms. Every stop paid for a fresh Jev spawn, and a Jev that
+// was down or stalled cost the full timeout again on each stop. After one failure the harness skips Jev for a while.
+describe("stop latency with Jev unavailable (T3)", () => {
+  const REPLY = "Done with step one.\n\nNext: I fix the tests and open the PR."
+  const counter = () => join(dir, "jev-spawns")
+  const spawns = () => {
+    try {
+      return Bun.file(counter()).size
+    } catch {
+      return 0
+    }
+  }
+  // A stand-in for jev-mcp: one byte appended to a counter file per spawn, then the given behaviour.
+  const fakeJev = (body: string) => {
+    const p = join(dir, "fake-jev.ts")
+    writeFileSync(p, `#!${process.execPath}\nimport { appendFileSync } from "node:fs"\nappendFileSync(${JSON.stringify(counter())}, "x")\n${body}\n`)
+    chmodSync(p, 0o755)
+    process.env.HARNESS_JEV_MCP = p
+    delete process.env.HARNESS_JUDGE
+    return p
+  }
+  const timed = async <T>(f: () => Promise<T>) => {
+    const t = performance.now()
+    const r = await f()
+    return { r, ms: performance.now() - t }
+  }
+  afterEach(() => delete process.env.HARNESS_JEV_MCP)
+
+  test("no credential: the first stop falls back, the next stops do not spawn Jev again and take under 200 ms", async () => {
+    fakeJev(`process.stderr.write("jev: no OpenCode Zen credential\\n"); process.exit(1)`)
+    await prompt()
+    await stop(REPLY)
+    expect(spawns()).toBe(1)
+    const lat: number[] = []
+    for (let i = 0; i < 5; i++) lat.push((await timed(() => stop(REPLY))).ms)
+    expect(spawns()).toBe(1)
+    expect(Math.max(...lat)).toBeLessThan(200)
+    expect(db.query("select count(*) n from journal where event = 'stop' and json_extract(data_json, '$.jev') = 'jev-unavailable'").get()).toEqual({ n: 6 })
+  })
+
+  test("a stalled Jev costs the timeout once, not on every stop", async () => {
+    fakeJev(`await new Promise(() => {})`)
+    await prompt()
+    const first = await timed(() => stop(REPLY))
+    expect(first.ms).toBeLessThan(2600) // the 2 s judge timeout, plus the checks
+    const second = await timed(() => stop(REPLY))
+    expect(second.ms).toBeLessThan(200)
+    expect(spawns()).toBe(1)
+  })
+
+  test("an answering Jev is used, and its wait is bounded by the timeout the caller gives", async () => {
+    const { judge } = await import("../src/judgment.ts")
+    fakeJev(`await new Promise(() => {})`)
+    const slow = await timed(() => judge({ q: { q: "x?", fallback: () => 0 } }, "s", { timeoutMs: 300 }))
+    expect(slow.r.q.source).toBe("fallback")
+    expect(slow.ms).toBeLessThan(600)
+    rmSync(counter(), { force: true })
+    fakeJev(`
+      const rl = require("node:readline").createInterface({ input: process.stdin })
+      const send = (id, result) => console.log(JSON.stringify({ jsonrpc: "2.0", id, result }))
+      rl.on("line", (l) => {
+        const m = JSON.parse(l)
+        if (m.method === "initialize") send(m.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "f", version: "1" } })
+        if (m.method === "tools/list") send(m.id, { tools: [{ name: "ask_jev" }] })
+        if (m.method === "tools/call") send(m.id, { content: [{ type: "text", text: JSON.stringify({ answers: { q: { noul: 0.9 } } }) }] })
+      })`)
+    const ok = await judge({ q: { q: "x?", fallback: () => 0 } }, "s", { timeoutMs: 2000, failFast: true })
+    expect(ok.q).toEqual({ value: 0.9, source: "jev" })
   })
 })

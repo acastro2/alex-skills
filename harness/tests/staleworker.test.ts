@@ -242,6 +242,31 @@ describe("the parent ends", () => {
   })
 })
 
+describe("the parent ends: no sweep of the parent's agent", () => {
+  // endWorkerProcesses runs inside the parent's hook; the parent's agent is not the worker's agent, so the
+  // sweep of "everything below the agent" must not run for a worker session.
+  test("ending a worker's shells leaves an unregistered child of the agent alone", async () => {
+    const { endWorkerProcesses } = await import("../src/policies/staleworker.ts")
+    const { child, parent } = await spawnOpenCode()
+    const agent = Bun.spawn(["sh", "-c", "sleep 300 & exec sleep 301"], { stdio: ["ignore", "ignore", "ignore"] })
+    spawned.push({ kill: () => agent.kill("SIGKILL") })
+    await Bun.sleep(300)
+    const kid = Number(Bun.spawnSync(["pgrep", "-P", String(agent.pid)], { stdout: "pipe" }).stdout.toString().trim())
+    spawned.push({ kill: () => process.kill(kid, "SIGKILL") })
+    expect(kid).toBeGreaterThan(1)
+    process.env.HARNESS_AGENT_PID = String(agent.pid)
+    try {
+      const killed = await endWorkerProcesses(db, parent, Date.now())
+      expect(killed).toEqual([])
+      expect(Bun.spawnSync(["ps", "-o", "stat=", "-p", String(kid)], { stdout: "pipe" }).stdout.toString().trim()).not.toBe("")
+      expect(rows("select count(*) n from journal where json_extract(data_json, '$.via') = 'sweep'")).toEqual([{ n: 0 }])
+    } finally {
+      delete process.env.HARNESS_AGENT_PID
+    }
+    expect(child).toBeTruthy()
+  })
+})
+
 describe("the Claude adapter", () => {
   test("a hook inside a subagent carries its agent id; one in the main agent does not", () => {
     const sub = fromClaude("tool.after", { session_id: "s", tool_name: "Read", tool_input: {}, agent_id: "a1", agent_type: "general-purpose" }) as HarnessEvent & { agentId?: string }

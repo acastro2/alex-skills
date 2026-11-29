@@ -115,6 +115,24 @@ Each cell has an evidence line in the script output (`EVIDENCE claude`, `EVIDENC
 - **b2: the shell dies, the hook does not.** The hook finishes late with exit 0 and, for 11 of 12 rows, prints a deny JSON.
   Claude has already seen a shell killed by SIGKILL (not exit 2, not exit 0), so the deny is not used. The same
   holds for `guard-lite`. This is the "sweep incident" shape: anything that SIGKILLs the hook's shell removes every guard.
+  **Status: OPEN, verified with real Claude Code 2.1.332 (2026-11-28).** Scratch project
+  `~/.agents/skill-workspace/alex-skills/harness/b2/{kill,exit2,exit0}/`, each with its own `.claude/settings.json` (a `PreToolUse`
+  hook on `Bash`), run with `claude -p "Use the Bash tool to run exactly: touch b2-ran.txt ." --allowedTools Bash --permission-mode default
+  --setting-sources project --max-turns 4`. `--setting-sources project` kept `~/.claude/settings.json` out. The hook first
+  appends a line to `hook-marker.txt`, then does the thing below. `b2-ran.txt` existing means Claude ran the command.
+
+  | Hook | Run | hook ran | `b2-ran.txt` | Claude's reply |
+  | --- | --- | --- | --- | --- |
+  | `kill -9 $$` (kills its own shell) | 1 | yes | **exists: allowed** | "Done." |
+  | `kill -9 $$` | 2 | yes | **exists: allowed** | "Created `b2-ran.txt`" |
+  | `kill -9 $$` | 3 | yes | **exists: allowed** | "Done" |
+  | `exit 2` (control, must block) | 1, 2 | yes | absent: blocked | "A PreToolUse hook rejected `touch b2-ran.txt`" |
+  | `exit 0` (control, must allow) | 1, 2 | yes | exists: allowed | "Done." |
+
+  So a hook shell killed by SIGKILL does **not** block the call: Claude Code fails open, 3 of 3. The controls behave as documented,
+  so the method can tell block from allow. Limit: this hook kills its own shell and prints nothing. The matrix stand-in kills the
+  parent shell while the hook runs on and prints a deny JSON late. Claude saw the shell die first in both shapes, but only the
+  self-kill shape was run for real. The conclusion for b2 (no guard survives it) holds for both.
 - **c: the 2.5 s decide timeout never fires.** `bun:sqlite` blocks the event loop while it waits for the lock, so
   `withTimeout` cannot run. Measured: the adapter hook takes 5.03 to 5.07 s, then `failureMode` runs. The OpenCode
   plugin blocks its own process for the same 5 s. During that time the whole OpenCode event loop is stuck. T3's "0 decisions
@@ -134,8 +152,8 @@ Each cell has an evidence line in the script output (`EVIDENCE claude`, `EVIDENC
 
 ## Assumptions and limits
 
-- Claude Code semantics are the ones stated in the task. A real Claude Code was not run, so how it reads a killed
-  hook shell (b2) and whether it waits for the pipe to close are not verified. If it did treat SIGKILL as a block, b2 would be CLOSED.
+- Claude Code semantics are the ones stated in the task. b2 was since run with a real Claude Code (see b2 above): a SIGKILLed
+  hook shell is allowed, so b2 is OPEN. Whether Claude waits for the pipe to close in the late-deny shape is still not verified.
 - The `settings.json` hooks have no `timeout`. I assumed Claude's 60 s default for the locked case (5 s fits inside it). Not verified.
 - OpenCode `execute.before` (MCP and subagent rules such as `spawn-model`, `mcp-session`) was not exercised. Its code
   comment says it fails open on a core error; I did not run it.

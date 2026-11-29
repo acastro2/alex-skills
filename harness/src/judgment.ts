@@ -1,5 +1,6 @@
 // Judgment module (D52): one Jev call per decision point, a hard timeout, and a keyword fallback.
 // Callers keep the thresholds (0.80) and journal `jev-unavailable` when any answer has source "fallback".
+import { existsSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -24,6 +25,11 @@ async function callJev(questions: Record<string, string>, state: string, deadlin
   const child = Bun.spawn([jevPath()], { stdin: "pipe", stdout: "pipe", stderr: "ignore" })
   const left = () => Math.max(1, deadline - Date.now())
   const pending = new Map<number, (m: any) => void>()
+  const failers = new Set<(e: Error) => void>()
+  // A Jev that exits (no credential, crash) must fail the call now, not at the deadline.
+  void child.exited.then((code) => {
+    for (const f of failers) f(new Error(`jev exited with ${code}`))
+  })
   let buf = ""
   const pump = (async () => {
     const dec = new TextDecoder()
@@ -49,8 +55,14 @@ async function callJev(questions: Record<string, string>, state: string, deadlin
     new Promise<any>((resolve, reject) => {
       const id = ++n
       const t = setTimeout(() => reject(new Error(`jev ${method} timed out`)), left())
+      const fail = (e: Error) => {
+        clearTimeout(t)
+        reject(e)
+      }
+      failers.add(fail)
       pending.set(id, (m) => {
         clearTimeout(t)
+        failers.delete(fail)
         m.error ? reject(new Error(m.error.message ?? "jev error")) : resolve(m.result)
       })
       send({ jsonrpc: "2.0", id, method, params })
@@ -80,10 +92,31 @@ async function callJev(questions: Record<string, string>, state: string, deadlin
   }
 }
 
+// Circuit breaker for latency-critical callers (opts.failFast). Each hook is a new process, so the state is a file:
+// its mtime is the time of the last Jev failure. While it is fresh, Jev is skipped and the fallbacks answer.
+const BREAKER_MS = 60_000
+const breakerFile = () => join(process.env.HARNESS_STATE_DIR ?? join(process.env.HOME || homedir(), ".local", "state", "harness"), "jev-down")
+const breakerOpen = (): boolean => {
+  try {
+    return Date.now() - statSync(breakerFile()).mtimeMs < BREAKER_MS
+  } catch {
+    return false
+  }
+}
+function tripBreaker(): void {
+  try {
+    const f = breakerFile()
+    mkdirSync(join(f, ".."), { recursive: true })
+    if (existsSync(f)) utimesSync(f, new Date(), new Date())
+    else writeFileSync(f, "")
+  } catch {}
+}
+const clearBreaker = () => rmSync(breakerFile(), { force: true })
+
 export async function judge(
   qs: Record<string, string> | Record<string, Question>,
   summary: string,
-  opts: { timeoutMs?: number } = {},
+  opts: { timeoutMs?: number; failFast?: boolean } = {},
 ): Promise<Record<string, Answer>> {
   const specs: Record<string, Question> = {}
   for (const [id, v] of Object.entries(qs)) specs[id] = typeof v === "string" ? { q: v, fallback: () => 0 } : v
@@ -92,7 +125,7 @@ export async function judge(
   const fallback = (id: string) => (result[id] = { value: specs[id].fallback(summary), source: "fallback" })
 
   let jev: Record<string, number> = {}
-  if (ids.length && process.env.HARNESS_JUDGE !== "fallback") {
+  if (ids.length && process.env.HARNESS_JUDGE !== "fallback" && !(opts.failFast && breakerOpen())) {
     const deadline = Date.now() + (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -100,8 +133,10 @@ export async function judge(
         callJev(Object.fromEntries(ids.map((id) => [id, specs[id].q])), summary, deadline),
         new Promise<never>((_, rej) => (timer = setTimeout(() => rej(new Error("jev timed out")), Math.max(1, deadline - Date.now())))),
       ])
+      if (opts.failFast) clearBreaker()
     } catch {
       jev = {}
+      if (opts.failFast) tripBreaker()
     } finally {
       clearTimeout(timer)
     }

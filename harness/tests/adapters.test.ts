@@ -1,11 +1,22 @@
 import { describe, expect, test } from "bun:test"
-import { existsSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fromClaude, fromOpenCode } from "../src/adapters/normalize.ts"
 
 const ROOT = join(import.meta.dir, "..")
 
 async function runClaude(event: string, stdin: unknown, env: Record<string, string> = {}) {
+  // Own state dir: the adapter writes to the ledger, and a test must never write to the real one.
+  const state = mkdtempSync(join(tmpdir(), "harness-adapters-"))
+  try {
+    return await spawnClaude(event, stdin, { HARNESS_STATE_DIR: state, ...env })
+  } finally {
+    rmSync(state, { recursive: true, force: true })
+  }
+}
+
+async function spawnClaude(event: string, stdin: unknown, env: Record<string, string>) {
   const p = Bun.spawn([process.execPath, "src/adapters/claude.ts", event], {
     cwd: ROOT,
     stdin: new TextEncoder().encode(JSON.stringify(stdin)),
