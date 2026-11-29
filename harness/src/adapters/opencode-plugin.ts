@@ -1,10 +1,11 @@
 // OpenCode V2 plugin. Hooks: permission evaluate (tool.before), execute.after (tool.after),
 // session prompt, and the bus event session.execution.succeeded (stop).
+import { resolve } from "node:path"
 import { decide } from "../core.ts"
 import type { Decision, EventName, HarnessEvent } from "../types.ts"
 import { HOOK_BUSY_MS, setBusyTimeout } from "../ledger/db.ts"
 import { DECIDE_TIMEOUT_MS, failureCheck, withTimeout } from "./claude.ts"
-import { fromOpenCode } from "./normalize.ts"
+import { fromOpenCode, patchPaths } from "./normalize.ts"
 
 const ASK_PREFIX = "Ask Alex with the question tool, then retry."
 
@@ -123,41 +124,119 @@ export default {
       return out
     }
 
+    // The permission event lists a shell command as its parsed sub-commands, with the `cd X &&` prefix dropped (opencode
+    // 2.4.2: resources = commands.map(c => c.resource), or [command]). Reading resources[0] let `echo a && rm -rf X` pass
+    // (live bypass, 2026-11-29). So the whole command is guarded in execute.before, where input.command and input.workdir
+    // are raw. This evaluate check is the second line: it checks every piece and the pieces joined.
+    const isShellTool = (t: unknown) => t === "shell" || t === "bash" || t === "Bash"
+    const RAW_TTL_MS = 60_000
+    const rawSeen = new Map<string, { command: string; at: number }[]>()
+    function markRaw(sessionID: string, command: string) {
+      const cutoff = Date.now() - RAW_TTL_MS
+      const live = (rawSeen.get(sessionID) ?? []).filter((r) => r.at >= cutoff).slice(-49)
+      rawSeen.set(sessionID, [...live, { command, at: Date.now() }])
+    }
+    // True when every piece is part of one raw command that execute.before already judged with its workdir.
+    // A piece of any other command is not covered, so it gets the full check.
+    function coveredByRaw(sessionID: string, pieces: string[]): boolean {
+      if (!pieces.length) return false
+      const cutoff = Date.now() - RAW_TTL_MS
+      return (rawSeen.get(sessionID) ?? []).some((r) => r.at >= cutoff && pieces.every((p) => r.command.includes(p)))
+    }
+
     await ctx.permission.hook("evaluate", async (e: any) => {
       if (argsHidden(e.action)) return
-      const resource = Array.isArray(e.resources) ? e.resources[0] : undefined
-      const input =
-        e.action === "shell"
-          ? { command: resource }
-          : ["edit", "write", "read"].includes(e.action)
-            ? { filePath: resource }
-            : { resources: e.resources }
+      const strs: string[] = (Array.isArray(e.resources) ? e.resources : []).filter((r: unknown) => typeof r === "string")
+      const shell = e.action === "shell"
+      if (shell && coveredByRaw(String(e.sessionID ?? ""), strs)) return
+      // Every resource is checked, never only the first. For a shell call the joined text is checked too.
+      const targets = shell && strs.length > 1 ? [strs.join("\n"), ...strs] : strs
+      const inputs: Record<string, unknown>[] = shell
+        ? targets.map((command) => ({ command }))
+        : ["edit", "write", "read", "patch"].includes(e.action)
+          ? targets.map((filePath) => ({ filePath }))
+          : [{ resources: e.resources }]
+      if (!inputs.length) inputs.push(shell ? { command: undefined } : { filePath: undefined })
       try {
-        const d = await ask("tool.before", { sessionID: e.sessionID, tool: e.action, input })
-        if (d.outcome === "deny") {
-          e.effect = "deny"
-          e.message = d.message ?? ""
-        } else if (d.outcome === "ask") {
-          e.effect = "deny"
-          e.message = d.message ? `${ASK_PREFIX} ${d.message}` : ASK_PREFIX
-        } else stash(e, String(e.action), d.context)
+        const contexts: string[] = []
+        for (const input of inputs) {
+          const d = await ask("tool.before", { sessionID: e.sessionID, tool: e.action, input })
+          if (d.outcome === "deny") {
+            e.effect = "deny"
+            e.message = d.message ?? ""
+            return
+          }
+          if (d.outcome === "ask") {
+            e.effect = "deny"
+            e.message = d.message ? `${ASK_PREFIX} ${d.message}` : ASK_PREFIX
+            return
+          }
+          if (d.context && !contexts.includes(d.context)) contexts.push(d.context)
+        }
+        stash(e, String(e.action), contexts.join("\n") || undefined)
       } catch {
-        // The core cannot decide: the same pure rules as guard-lite.ts, plus a push to the default branch.
-        if (!["shell", "edit", "write"].includes(e.action) || typeof resource !== "string") return
-        const msg = await failureCheck(
-          e.action === "shell" ? { tool: "shell", command: resource, cwd } : { tool: e.action, path: resource, cwd },
-        )
-        if (msg !== null) {
-          e.effect = "deny"
-          e.message = msg
+        // The core cannot decide: the same pure rules as guard-lite.ts, plus a push to the default branch, on every piece.
+        if (!["shell", "edit", "write", "patch"].includes(e.action)) return
+        for (const target of targets) {
+          const msg = await failureCheck(
+            shell ? { tool: "shell", command: target, cwd } : { tool: e.action === "write" ? "write" : "edit", path: target, cwd },
+          )
+          if (msg !== null) {
+            e.effect = "deny"
+            e.message = msg
+            return
+          }
         }
       }
     })
 
+    // The raw shell command, with its workdir, before it runs. A thrown error stops the call (as for MCP tools below).
+    async function guardRawShell(e: any) {
+      const input = e.input && typeof e.input === "object" ? e.input : {}
+      const command: unknown = typeof input.command === "string" ? input.command : input.cmd
+      if (typeof command !== "string") return // nothing to read: the evaluate check still sees the pieces
+      const dir = typeof input.workdir === "string" && input.workdir ? resolve(cwd, input.workdir) : cwd
+      let d: Decision
+      try {
+        d = await ask("tool.before", { sessionID: e.sessionID, tool: "shell", input: { command, workdir: dir } })
+      } catch {
+        const msg = await failureCheck({ tool: "shell", command, cwd: dir })
+        if (msg !== null) throw new Error(msg)
+        markRaw(String(e.sessionID), command)
+        return
+      }
+      if (d.outcome === "deny") throw new Error(d.message ?? "Blocked by the harness.")
+      if (d.outcome === "ask") throw new Error(d.message ? `${ASK_PREFIX} ${d.message}` : ASK_PREFIX)
+      markRaw(String(e.sessionID), command)
+      stash(e, "shell", d.context)
+    }
+
+    // The raw patch text, before it runs. Every file it adds, updates, deletes or moves to gets the path rules; one deny stops
+    // the whole patch. evaluate sees the same files in `resources`, but only as the host resolved them.
+    const isPatchTool = (t: unknown) => t === "patch" || t === "apply_patch"
+    async function guardRawPatch(e: any) {
+      const input = e.input && typeof e.input === "object" ? e.input : {}
+      for (const path of patchPaths(input.patchText ?? input.patch)) {
+        let d: Decision
+        try {
+          d = await ask("tool.before", { sessionID: e.sessionID, tool: "edit", input: { filePath: path } })
+        } catch {
+          const msg = await failureCheck({ tool: "edit", path, cwd })
+          if (msg !== null) throw new Error(msg)
+          continue
+        }
+        if (d.outcome === "deny") throw new Error(d.message ?? "Blocked by the harness.")
+        if (d.outcome === "ask") throw new Error(d.message ? `${ASK_PREFIX} ${d.message}` : ASK_PREFIX)
+      }
+    }
+
     // The permission event carries no MCP arguments, so the session binding happens here (D29):
     // every call to the harness MCP server gets the caller's real session, whatever the model wrote.
     await ctx.tool.hook("execute.before", async (e: any) => {
-      if (typeof e.tool !== "string" || !argsHidden(e.tool) || !e.sessionID) return
+      if (typeof e.tool !== "string" || !e.sessionID) return
+      if (isShellTool(e.tool)) return guardRawShell(e)
+      if (isPatchTool(e.tool)) return guardRawPatch(e)
+      if (!argsHidden(e.tool)) return
       const input = e.input && typeof e.input === "object" ? e.input : {}
       if (e.tool.startsWith("harness_")) {
         input.session = e.sessionID // in place, in case the host keeps its own reference
@@ -167,7 +246,7 @@ export default {
       try {
         d = await ask("tool.before", { sessionID: e.sessionID, tool: e.tool, input })
       } catch {
-        return // fail open: only the destructive shell rules fail closed, and they run in evaluate
+        return // fail open: only the destructive shell rules fail closed, and they run in guardRawShell and evaluate
       }
       // OpenCode cannot change the input here; a thrown error stops the call and the agent reads the message.
       if (d.outcome === "deny") throw new Error(d.message ?? "Blocked by the harness.")

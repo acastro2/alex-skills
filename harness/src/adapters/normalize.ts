@@ -34,6 +34,20 @@ export function opencodeToolName(name: string): ToolName {
   return name.toLowerCase()
 }
 
+// The files an OpenCode patch touches, from its text (`*** Add File: p`, `*** Update File: p`, `*** Delete File: p`,
+// `*** Move to: p`). A content line starts with " ", "+" or "-", so a header only counts at the start of a line.
+const PATCH_HEADER = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$/
+
+export function patchPaths(text: unknown): string[] {
+  if (typeof text !== "string") return []
+  const paths: string[] = []
+  for (const line of text.split(/\r?\n/)) {
+    const m = PATCH_HEADER.exec(line)
+    if (m?.[1] && !paths.includes(m[1])) paths.push(m[1])
+  }
+  return paths
+}
+
 function str(v: unknown): string | undefined {
   return typeof v === "string" ? v : undefined
 }
