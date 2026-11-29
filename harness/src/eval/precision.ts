@@ -472,8 +472,11 @@ export async function main(argv: string[]): Promise<void> {
   } else if (cmd === "report") {
     const items = readJsonl<Item>(join(dir, "items.jsonl"))
     const labels = readJsonl<Label>(join(dir, "labels.jsonl"))
-    const t = table(stats(items, labels))
+    const rows = stats(items, labels)
+    const t = table(rows)
     writeFileSync(join(dir, "report.md"), t + "\n")
+    // src/eval/daily.ts reads this for T2 (stop-* rules) and T2b (the rest).
+    writeFileSync(join(dir, "report.json"), JSON.stringify(rows, null, 1) + "\n")
     writeFileSync(join(dir, "spotcheck.md"), spotcheckMd(items, labels, seed))
     console.log(t)
     console.log(`\nspotcheck: ${join(dir, "spotcheck.md")}`)
