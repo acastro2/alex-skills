@@ -627,6 +627,10 @@
      "type": "TEXT"
     },
     {
+     "name": "objective",
+     "type": "TEXT"
+    },
+    {
      "name": "state",
      "type": "TEXT"
     },

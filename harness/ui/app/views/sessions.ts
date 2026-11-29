@@ -38,7 +38,12 @@ export function renderSessions(ctx: Ctx): HTMLElement {
       ),
       td("State", null, stateChip(s)),
       td("Tool and model", null, h("span", { class: "stack" }, h("span", null, s.tool ?? "unknown"), s.model ? modelId(s.model) : h("span", { class: "dim mono block" }, "model not recorded"))),
-      td("Goal", "c-goal", s.goal ? firstLine(s.goal, 140) : h("span", { class: "dim" }, "No goal recorded")),
+      td(
+        "Goal",
+        "c-goal",
+        s.goal ? firstLine(s.goal, 140) : h("span", { class: "dim" }, "No goal recorded"),
+        s.objective ? h("span", { class: "dim block", title: s.objective }, `Objective: ${firstLine(s.objective, 140)}`) : null,
+      ),
       td("Turn", "num", String(s.turn)),
       td("Nudges", "num", s.nudges ? h("span", { class: s.nudges >= 5 ? "warn-text" : "" }, `${s.nudges} of 5`) : h("span", { class: "dim" }, "0")),
       td("Last event", null, timeEl(s.last_event_at, ctx.now)),
