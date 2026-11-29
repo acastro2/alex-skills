@@ -110,7 +110,8 @@ describe("stable bun path", () => {
     const cmds = harnessCommands(read())
     expect(cmds.length).toBeGreaterThan(0)
     for (const c of cmds) {
-      expect(c.startsWith(`${stable} `)).toBe(true)
+      // Decided 2026-11-28: tool.before hooks run through bin/hook (fails closed when bun is missing).
+      expect(c.startsWith(`${stable} `) || c.startsWith(`${join(ROOT, "bin", "hook")} `)).toBe(true)
       expect(c).not.toContain("/installs/bun/1.4.5/")
     }
     expect(existsSync(stable)).toBe(true)
