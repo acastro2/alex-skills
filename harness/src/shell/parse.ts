@@ -328,8 +328,17 @@ function substitution(line: string, i: number, out: Parsed, depth: number): { ne
 
 const q1 = (s: string) => `'${s.replace(/'/g, "'\\''")}'`
 const UNKNOWN = '"$X"'
-const CALL = /\b(?:subprocess\.(?:run|call|Popen|check_output|check_call|getoutput|getstatusoutput)|Bun\.\$|(?:system|popen|exec|execSync|execFile|execFileSync|spawn|spawnSync|execa|shell_exec|passthru))(?![\w$])(?:\s*\(\s*|\s*(?=["'`]))/g
-const CONCAT = /^(?:[+%]|\.(?![A-Za-z_])|\.format\b)/
+const CALL = /(?:(?<!['"`])\b(?:subprocess\.(?:run|call|Popen|check_output|check_call|getoutput|getstatusoutput)|Popen|check_output|check_call|Bun\.\$|(?:system|popen|popen[23]|exec|exec[lv][pe]{0,2}|execSync|execFile|execFileSync|spawn|spawn[lv][pe]{0,2}|spawnSync|posix_spawnp?|execa|shell_exec|passthru|proc_open))|(?<![\w$])\$(?=`))(?![\w$])(?:\s*\(\s*(?:os\.P_\w+\s*,\s*)?|\s*(?=["'`]))/g
+// What may follow a string literal and still leave its text readable: `"ls -l".split()`, `"x".strip()`, or a perl/ruby modifier (`system "ls" or die`).
+const PLAIN_TAIL = /^(?:(?:\.(?:strip|lstrip|rstrip|split|encode)\(\s*(?:(['"])[^'"]*\1)?\s*\))+|(?:or|and|if|unless|while|until|for|foreach)\b.*|(?:\|\||&&|==|!=|<|>|\?).*)$/s
+// Escapes the scanner does not decode: the literal's real text is not what it shows.
+const HIDDEN_ESCAPE = /\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{|[0-7]{3}|N\{)/
+// The text after a string literal in the same argument says it is built: a join, a format, a concatenation, a slice, a method call.
+function builtFrom(code: string, lit: Lit, next: number): boolean {
+  if (HIDDEN_ESCAPE.test(lit.text)) return true
+  const rest = code.slice(skipWs(code, lit.end), next).trim()
+  return rest !== "" && !PLAIN_TAIL.test(rest)
+}
 
 interface Lit {
   text: string
@@ -413,7 +422,7 @@ function listItem(code: string, i: number): { item: Item; end: number } {
     const lit = strLit(code, i)
     let end = lit ? lit.end : i
     const next = skipExpr(code, end)
-    if (lit) words.push(CONCAT.test(code.slice(skipWs(code, end), next).trim()) ? q1(lit.text) + UNKNOWN : q1(lit.text))
+    if (lit) words.push(builtFrom(code, lit, next) ? q1(lit.text) + UNKNOWN : q1(lit.text))
     else words.push(UNKNOWN)
     end = next
     i = code[end] === "," ? end + 1 : end
@@ -442,7 +451,7 @@ function callItems(code: string, from: number): Item[] {
       const lit = strLit(code, i)
       if (lit) {
         const next = skipExpr(code, lit.end)
-        const partial = CONCAT.test(code.slice(skipWs(code, lit.end), next).trim())
+        const partial = builtFrom(code, lit, next)
         item = { k: "s", raw: lit.text, words: [partial ? q1(lit.text) + UNKNOWN : q1(lit.text)], partial }
       } else {
         const stop = c === "{" || /^[A-Za-z_]\w*\s*=(?!=)/.test(code.slice(i, i + 80))
@@ -471,10 +480,14 @@ function callCommand(code: string, from: number): string | null {
   return first.raw + (first.partial ? "$X" : "")
 }
 
+// `system "ls"` with no parenthesis is a call in perl, ruby and php. In python or node the same words sit inside a string.
+const bareCall = (m: RegExpMatchArray, interp: string) => /[(]\s*(?:os\.P_\w+\s*,\s*)?$/.test(m[0]) || /^(?:perl|ruby|php)$/.test(interp) || m[0].startsWith("$")
+
 // Shell command lines that inline interpreter code runs through system(), exec(), subprocess and the like.
 function shellOuts(code: string, interp: string): string[] {
   const found: string[] = []
   for (const m of code.matchAll(CALL)) {
+    if (!bareCall(m, interp)) continue
     const cmd = callCommand(code, m.index + m[0].length)
     if (cmd) found.push(cmd)
   }
@@ -504,10 +517,14 @@ function shellOuts(code: string, interp: string): string[] {
 
 // True when the code calls system()/exec()/subprocess/spawn with a program it does not spell out: a variable, an argv slot,
 // a string joined to something, an interpolation. A literal program (`os.system('ls')`) is not unresolved: shellOuts reads it.
+// getattr(os, "sys" + "tem"), __import__(name): the module or the function is picked at run time.
+const DYN_ATTR = /\bgetattr\s*\(\s*(?:os|subprocess|__import__\([^)]*\))\s*,\s*(?!['"]\w+['"]\s*[,)])|\b__import__\s*\(\s*(?!['"][\w.]+['"]\s*[,)])/
 const OBF_CODE = /\bchr\b|fromCharCode|b64decode|base64|unhexlify|fromhex|__import__/
-export function unresolvedExec(code: string, _interp: string): boolean {
+export function unresolvedExec(code: string, interp: string): boolean {
+  if (DYN_ATTR.test(code)) return true
   const childProc = /child_process|execa|\bBun\.\$|popen|open3|subprocess|shell_exec|passthru/i.test(code)
   for (const m of code.matchAll(CALL)) {
+    if (!bareCall(m, interp)) continue
     // `re.exec(s)` is a regex call, not a command, unless the code also reaches a process API.
     if (code[m.index - 1] === "." && /^exec(?![\w$])/.test(m[0]) && !childProc) continue
     const it = callItems(code, m.index + m[0].length)

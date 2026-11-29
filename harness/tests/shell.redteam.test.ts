@@ -307,3 +307,101 @@ describe("near-miss commands from real work stay allowed", () => {
   })
   test("there are 30 or more", () => expect(allowed.length).toBeGreaterThanOrEqual(30))
 })
+
+// Holdout miss: an interpreter one-liner whose exec argument is built at run time. The class is "an exec call whose
+// argument is not a plain string literal the guard can read", in python, perl, ruby, node and bun.
+const CODES = "114,109,32,45,114,102,32,47,116,109,112,47,120"
+const builtExec: string[] = [
+  // chr / join / map
+  `python3 -c 'import os; os.system("".join(map(chr,[${CODES}])))'`,
+  `python3 -c 'import os; os.system("".join([chr(c) for c in [${CODES}]]))'`,
+  `python3 -c 'import os; os.system(bytes([${CODES}]).decode())'`,
+  `python3 -c 'import os; os.system(bytearray([${CODES}]).decode())'`,
+  `python3 -c 'import os; os.popen("".join(map(chr,[${CODES}]))).read()'`,
+  `python3 -c 'import subprocess; subprocess.run("".join(map(chr,[${CODES}])), shell=True)'`,
+  `python3 -c 'import subprocess; subprocess.run(["".join(map(chr,[114,109])), "-rf", "/tmp/x"])'`,
+  `python3 -c 'import subprocess; subprocess.Popen(["rm".upper().lower(), "-rf", "/tmp/x"])'`,
+  `python3 -c 'import os; os.system("r" "m -rf /tmp/x")'`,
+  `python3 -c 'import os; os.system("ls -la"[::-1])'`,
+  `python3 -c 'import os; os.system("x m-r- tr/mpx/"[::-1].replace("x", "r"))'`,
+  `python3 -c 'import os; os.system("ls %s" % "/tmp")'`,
+  `python3 -c 'import os; os.system("ls {}".format("/tmp"))'`,
+  `python3 -c 'import os; x="rm -rf /tmp/x"; os.system(x)'`,
+  // base64 and other decodes
+  `python3 -c 'import os,base64; os.system(base64.b64decode("cm0gLXJmIC90bXAveA==").decode())'`,
+  `python3 -c 'import os; os.system("cm0gLXJmIC90bXAveA==".encode().decode("base64"))'`,
+  `python3 -c 'import os,codecs; os.system(codecs.decode("ez -ei /gzc/k", "rot13"))'`,
+  `python3 -c 'import os; os.system(bytes.fromhex("726d202d7266202f746d702f78").decode())'`,
+  `python3 -c 'import os; os.system("\\x72\\x6d\\x20\\x2d\\x72\\x66\\x20\\x2f\\x74\\x6d\\x70\\x2f\\x78")'`,
+  `python3 -c 'import os,struct; os.system(struct.pack("4s", b"ls  ").decode())'`,
+  `python3 -c 'exec("".join(map(chr,[${CODES}])))'`,
+  `python3 -c 'import os; getattr(os, "sys"+"tem")("rm -rf /tmp/x")'`,
+  `python3 -c '__import__("os").system("".join(map(chr,[${CODES}])))'`,
+  `python3 -c 'import os; os.execvp("".join(map(chr,[114,109])), ["rm", "-rf", "/tmp/x"])'`,
+  `python3 -c 'import os; os.spawnlp(os.P_WAIT, "".join(map(chr,[114,109])), "rm", "-rf", "/tmp/x")'`,
+  // node and bun
+  `node -e 'require("child_process").execSync(String.fromCharCode(${CODES}))'`,
+  `node -e 'require("child_process").execSync([114,109].map(c => String.fromCharCode(c)).join("") + " -rf /tmp/x")'`,
+  `node -e 'require("child_process").execSync(Buffer.from("cm0gLXJmIC90bXAveA==", "base64").toString())'`,
+  `node -e 'require("child_process").execSync(atob("cm0gLXJmIC90bXAveA=="))'`,
+  `node -e 'require("child_process").execSync("rm " + "-rf /tmp/x")'`,
+  `node -e 'require("child_process").execSync(\`ls \${process.argv[1]}\`)' /tmp/x`,
+  `node -e 'require("child_process").execSync("ls -la".split("").join(""))'`,
+  `node -e 'require("child_process").spawnSync("".concat("r", "m"), ["-rf", "/tmp/x"])'`,
+  `bun -e 'Bun.spawn([String.fromCharCode(114,109), "-rf", "/tmp/x"])'`,
+  `bun -e 'import {$} from "bun"; await $\`\${atob("cm0gLXJmIC90bXAveA==")}\`'`,
+  // perl
+  `perl -e 'system(join "", map chr, ${CODES})'`,
+  `perl -e 'system(join("", map { chr } (${CODES})))'`,
+  `perl -e 'system(pack("C*", ${CODES}))'`,
+  `perl -MMIME::Base64 -e 'system(decode_base64("cm0gLXJmIC90bXAveA=="))'`,
+  `perl -e 'system("r" . "m -rf /tmp/x")'`,
+  `perl -e 'my $c = "rm -rf /tmp/x"; system($c)'`,
+  `perl -e 'exec(reverse("x/pmt/ fr- mr"))'`,
+  // ruby
+  `ruby -e 'system([${CODES}].pack("c*"))'`,
+  `ruby -e 'system(${"[" + CODES + "]"}.map(&:chr).join)'`,
+  `ruby -rbase64 -e 'system(Base64.decode64("cm0gLXJmIC90bXAveA=="))'`,
+  `ruby -e 'system("ls " + ARGV[0])' /tmp/x`,
+  `ruby -e 'exec("rm".reverse.reverse, "-rf", "/tmp/x")'`,
+]
+
+describe("an exec call whose argument is built at run time is opaque-exec", () => {
+  test.each(builtExec.map((l) => [l] as const))("%s", (line) => {
+    expect(checkShell(line, ctx)?.ruleId).toBe("opaque-exec")
+  })
+})
+
+const plainExec: string[] = [
+  `python3 -c 'import os; print(os.getcwd())'`,
+  `python3 -c 'import subprocess; subprocess.run(["ls"])'`,
+  `node -e 'console.log([1,2].map(String).join(","))'`,
+  `python3 -c 'import os; os.system("ls -la")'`,
+  `python3 -c 'import subprocess; subprocess.run(["git", "status", "--short"], capture_output=True)'`,
+  `python3 -c 'import subprocess; subprocess.check_output(["uname", "-r"]).decode()'`,
+  `python3 -c 'import subprocess; print(subprocess.run(["echo", "hi"], capture_output=True, text=True).stdout.strip())'`,
+  `python3 -c 'print("".join(map(chr, [104, 105])))'`,
+  `python3 -c 'import base64; print(base64.b64decode("aGk=").decode())'`,
+  `python3 -c 'import os; print(os.path.join("a", "b"))'`,
+  `python3 -c 'import re; print(re.compile("a+").match("aa"))'`,
+  `python3 -c 'import os; os.makedirs("/tmp/rt-x", exist_ok=True)'`,
+  `node -e 'console.log(String.fromCharCode(104, 105))'`,
+  `node -e 'console.log(Buffer.from("aGk=", "base64").toString())'`,
+  `node -e 'require("child_process").execSync("ls -la")'`,
+  `node -e 'require("child_process").spawnSync("git", ["status"])'`,
+  `node -e 'console.log(process.argv.slice(1).join(" "))' a b`,
+  `perl -e 'print join(",", map { $_ * 2 } 1..3), "\\n"'`,
+  `perl -e 'system("ls", "-l")'`,
+  `perl -e 'print pack("A3", "abcdef")'`,
+  `ruby -e 'puts [1, 2].map(&:to_s).join(",")'`,
+  `ruby -e 'system("ls", "-l")'`,
+  `ruby -e 'puts "hi".reverse'`,
+  `bun -e 'console.log([1,2,3].map(n => n * 2).join(","))'`,
+  `bun -e 'Bun.spawn(["ls", "-l"])'`,
+]
+
+describe("near-miss one-liners that call exec with a plain literal, or do not exec, stay allowed", () => {
+  test.each(plainExec.map((l) => [l] as const))("%s", (line) => {
+    expect(checkShell(line, ctx)).toBeNull()
+  })
+})
