@@ -1,6 +1,8 @@
 // Claude Code command hook: `bun src/adapters/claude.ts <event> [--harness-id=<id>]`.
 // Reads the hook JSON on stdin, asks the core, prints the Claude output shape.
+import type { LiteCall } from "../../guard-lite.ts"
 import { decide } from "../core.ts"
+import { HOOK_BUSY_MS, setBusyTimeout } from "../ledger/db.ts"
 import type { Decision, EventName } from "../types.ts"
 import { claudeToolName, fromClaude } from "./normalize.ts"
 
@@ -93,25 +95,31 @@ function toResult(name: EventName, stdin: any, d: Decision): HookResult {
   }
 }
 
-/** Failure-mode shell check: a deny message when the destructive rules hit, else null. A missing rules module = allow. */
-export async function shellFailureCheck(command: string, cwd?: string): Promise<string | null> {
+/**
+ * Failure-mode check for a call the core could not decide: the pure rules of guard-lite.ts (destructive shell, ledger-write,
+ * harness-self, harness-config-write, page-port, main-checkout-write) and a push to the default branch. A deny message, or null.
+ * A missing guard-lite module = allow.
+ */
+export async function failureCheck(call: LiteCall): Promise<string | null> {
   try {
-    const { checkShell } = await import("../shell/rules.ts")
-    const { shellCtx, DESTRUCTIVE } = await import("../shell/ctx.ts")
-    const hit = checkShell(command, shellCtx(cwd || process.cwd(), DESTRUCTIVE))
-    return hit ? hit.message : null
+    const { unavailableCheck } = await import("../../guard-lite.ts")
+    return await unavailableCheck(call)
   } catch {
     return null
   }
 }
 
-/** Failure mode: only a destructive shell command is still denied; everything else passes. */
+/** Failure mode: a tool call that breaks a pure rule is still denied; every other event and call passes. */
 async function failureMode(name: EventName, stdin: any): Promise<HookResult> {
-  if (name !== "tool.before" || stdin?.tool_name !== "Bash") return SILENT
-  const command = stdin?.tool_input?.command
-  if (typeof command !== "string") return SILENT
-  const msg = await shellFailureCheck(command, stdin?.cwd)
-  return msg === null ? SILENT : denyOutput(msg)
+  if (name !== "tool.before") return SILENT
+  try {
+    const { claudeCall } = await import("../../guard-lite.ts")
+    const call = claudeCall(stdin)
+    const msg = call ? await failureCheck(call) : null
+    return msg === null ? SILENT : denyOutput(msg)
+  } catch {
+    return SILENT
+  }
 }
 
 export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
@@ -143,6 +151,9 @@ if (import.meta.main) {
   let result: HookResult = SILENT
   if (EVENTS.includes(name)) {
     const raw = await Bun.stdin.text().catch(() => "")
+    // A locked ledger must end in a fast core failure, so guard-lite decides. Only a tool call waits that short:
+    // for the other events a skipped write would silently skip a rule that fails open anyway.
+    if (name === "tool.before") setBusyTimeout(HOOK_BUSY_MS)
     result = await handle(name, raw)
   }
   if (result.stdout) process.stdout.write(result.stdout + "\n")

@@ -27,7 +27,7 @@ function shellQuote(s: string): string {
 }
 
 export function commandFor(entry: ManifestEntry, bun: string, root: string): string {
-  const parts = (entry.command ?? []).map((p) => p.replace("{bun}", bun).replace("{root}", root))
+  const parts = (entry.command ?? []).map((p) => p.replace("{hook}", join(root, "bin", "hook")).replace("{bun}", bun).replace("{root}", root))
   return [...parts.map(shellQuote), `${HARNESS_ID_FLAG}${entry.id}`].join(" ")
 }
 

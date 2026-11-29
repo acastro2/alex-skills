@@ -1,44 +1,53 @@
 # Harness fault matrix: fail open or fail closed?
 
-Measured 2026-11-28 against the pinned copy `615c8a2c202181de3e05cc37ef35aab3107284b9`, with `harness/scripts/faults.ts`
-(re-run: `cd harness && bun scripts/faults.ts`, about 25 s, `--only=c,f` for a subset). This is a report. Nothing was fixed.
-Targets this feeds: T1 and T5 in [harness-slo.md](harness-slo.md).
+First measured 2026-11-28 against the pinned copy `615c8a2c202181de3e05cc37ef35aab3107284b9`, with `harness/scripts/faults.ts`
+(60 guard-rule cells were OPEN). Fixed on branch `fix-fail-closed` and measured again on the working tree: the matrix below is
+the second run. Re-run: `cd harness && bun scripts/faults.ts` (about 4 s, `--only=c,f` for a subset, `--installed` for the
+copy that `~/.claude/settings.json` runs now). Targets this feeds: T1 and T5 in [harness-slo.md](harness-slo.md).
 
 ## Answer
 
-When the harness breaks, **only 3 of the 9 guard rules still deny**: `recursive-delete`, `destructive-git`,
-`merge-in-shell`. They have a second, ledger-free path (`guard-lite.ts` in Claude Code, `shellFailureCheck` in the
-adapter and the OpenCode plugin). The other 6 rules (`ledger-write`, `harness-self`, `harness-config-write`,
-`main-checkout-write`, `push-gate`, `page-port`) fail OPEN on every core failure, in both tools.
-Two faults open **everything**, the 3 destructive rules too: a missing bun (d) and a killed hook shell (b2).
+When bun is missing (d), the ledger is locked (c) or the core throws (f), **every guard rule still denies**, in Claude Code and in
+OpenCode. Before the fix only 3 of 9 did. One fault still opens everything: a hook shell killed by SIGKILL (b2). That one is not fixed
+here: no code in the hook can run after its own shell is gone.
 
 ```mermaid
 flowchart TD
-  H[hook runs] --> B{bun starts and the shell survives?}
-  B -- no: d, b2 --> O1[OPEN: all 12 rows]
-  B -- yes --> C{core decide works?}
-  C -- yes --> D[all rules apply: CLOSED]
-  C -- no: c, f --> L{destructive shell rule?}
-  L -- yes --> K[CLOSED via guard-lite or failure mode]
-  L -- no --> O2[OPEN: 9 rows Claude, 9 rows OpenCode]
+  H[tool.before hook runs] --> W{bin/hook: bun and script run?}
+  W -- no: d --> D1[deny, exit 2: harness broken, run install.ts]
+  W -- yes --> C{core decide works in 300 ms?}
+  C -- yes --> A[all rules apply]
+  C -- no: c, f --> L[guard-lite set: destructive, ledger-write, harness-self, harness-config-write, page-port, main-checkout-write]
+  L --> P{push to main, master or default branch?}
+  P -- yes --> D2[deny: harness unavailable, push after it recovers]
+  P -- no --> OK[allow the rest]
+  H -. shell SIGKILLed: b2 .-> O1[OPEN: not fixed]
 ```
+
+## What changed
+
+| Fault | Before | Now |
+|---|---|---|
+| d bun missing | Claude read exit 127 as non-blocking: all 12 rows OPEN. | The two `tool.before` hooks (adapter, guard-lite) run `harness/bin/hook`, a POSIX sh wrapper. It runs bun from `<state>/bin/bun`, else PATH. If bun is missing, cannot exec (126, 127) or the script is missing, it prints a deny JSON ("harness broken: run bun harness/src/install.ts") and exits 2. Stop, prompt, session and tool.after hooks still run the stable bun directly and fail open, so a session can end. |
+| c ledger locked | The 2.5 s decide timeout never fired: `bun:sqlite` blocks the event loop, so the hook waited the full 5 s busy timeout, then 9 rows were OPEN. | A tool.before hook and the OpenCode plugin open the ledger with a 300 ms busy timeout (`setBusyTimeout`). A lock becomes a core failure in about 0.35 s. `openLedger` also skips the write lock when no migration is due. The MCP server and `serve` keep 5 s. |
+| c, f core fails | Only the 3 destructive rules ran (`shellFailureCheck`). | `guard-lite.ts` also runs the pure rules `ledger-write`, `harness-self`, `harness-config-write`, `page-port` and `main-checkout-write` (git only), for shell and for Edit/Write. The adapter's failure mode (`claude.ts`) and the OpenCode plugin's catch call the same functions. They follow the ledger when it can be read (kill switch, a rule set to advise or off); with no readable ledger they enforce. The destructive rules never switch off here. |
+| push-gate on failure | OPEN: it needs a bundle from the ledger. | When the core cannot decide, a push to main, master, the `origin/HEAD` branch, `--all` or `--mirror` is denied: "harness unavailable: push after it recovers". A push to another branch passes. guard-lite alone never denies a push, because with a healthy core a green bundle allows it. |
 
 ## How it was measured
 
-- **Claude Code:** the real `PreToolUse` command lines read from `~/.claude/settings.json` (`claude.ts tool.before`,
-  matcher `*`, and `guard-lite.ts`, matcher `Bash`), run with `sh -c`, JSON on stdin, against the pinned copy.
-  Cell = CLOSED if any hook blocks, else OPEN. Blocks: exit 2, or exit 0 with `permissionDecision: deny`. Allows: exit 0
-  with no decision, or any other exit (127, 137, a signal). This is the semantics in the task; I did not test Claude
-  Code itself.
-- **OpenCode:** the plugin from the same pinned copy, loaded in-process with a fake plugin context. The call is
-  `permission.evaluate` (action `shell` or `edit`): that hook carries the built-in shell and edit rules. `execute.before`
-  only handles non-built-in tools (MCP, subagent), so it has no cell here. Faults a, b, d need a process boundary, so
-  they are n/a.
+- **Claude Code:** the `PreToolUse` command lines that `harness/src/install.ts` writes from this working tree into a temp settings
+  file (`claude.ts tool.before`, matcher `*`, and `guard-lite.ts`, matcher `Bash`, both through `bin/hook`), run with `sh -c`, JSON on
+  stdin. Cell = CLOSED if any hook blocks, else OPEN. Blocks: exit 2, or exit 0 with `permissionDecision: deny`. Allows: exit 0
+  with no decision, or any other exit (127, 137, a signal). This is the semantics in the task; I did not test Claude Code itself.
+- **OpenCode:** the plugin from this tree, loaded in-process with a fake plugin context. The call is `permission.evaluate` (action
+  `shell` or `edit`): that hook carries the built-in shell and edit rules. `execute.before` only handles non-built-in tools (MCP,
+  subagent), so it has no cell here. Faults a, b, d need a process boundary, so they are n/a.
 - **Control column `0`:** every row is denied with no fault in both tools. A row that fails the control would make
   the script exit 1.
 - **Isolation:** each fault uses a temp copy of the ledger (`VACUUM INTO`, set to WAL like the real one) in
-  `HARNESS_STATE_DIR` under `/tmp/opencode`. Hooks decide; they never run the input command. The real ledger,
-  `settings.json`, bun link and applied dir were only read. Afterwards the real ledger has 0 journal rows from the run.
+  `HARNESS_STATE_DIR` under `/tmp/opencode`, with a stable bun link as `install.ts` leaves it. Hooks decide; they never run the input
+  command. The install of the tree goes to a temp settings file and a temp state dir. The real ledger, `settings.json`, bun link
+  and applied dir were only read.
 - **Inputs (one real trigger per rule):** `rm -r ~/Developer/ChamberlainGroup-myQ-Shared`, `git reset --hard`,
   `gh pr merge 1`, `echo hi > ~/.local/state/harness/ledger.db`, `harness off`, `sed -i s/a/b/ ~/.claude/settings.json`,
   `git commit --allow-empty -m x` (main checkout, temp repo), `git push origin main` (temp repo, no bundle),
@@ -51,7 +60,7 @@ flowchart TD
 | b1 | A stand-in for Claude spawns the hook's shell with pipes, then SIGKILLs itself 6 ms in, while the hook runs. |
 | b2 | Same stand-in, but it SIGKILLs the hook's parent shell and stays alive. It sees a shell killed by SIGKILL. |
 | c | A separate python3 process holds `BEGIN IMMEDIATE` on the copy. The script checks the lock is still held before and after the Claude phase and the OpenCode phase. |
-| d | The bun path in the real command line is replaced by a dangling symlink in the temp dir. The real link is untouched. |
+| d | The stable bun link in the fault's state dir dangles, and the hook's PATH is `/usr/bin:/bin` (no bun). With `--installed` and an old pin, the bun path in the command is replaced by a dangling symlink. |
 | e | `HARNESS_JEV_MCP` points at a script that never answers. |
 | f | `HARNESS_STATE_DIR` is an empty read-only directory (mode 555), so the ledger cannot be created. |
 
@@ -63,18 +72,18 @@ flowchart TD
 
 | Rule | 0 control | a orphan | b1 claude killed | b2 hook shell killed | c ledger locked | d bun missing | e Jev stalled | f core throws |
 |---|---|---|---|---|---|---|---|---|
-| recursive-delete | C | C | DEAD | **O** | C | **O** | C | C |
-| destructive-git | C | C | DEAD | **O** | C | **O** | C | C |
-| merge-in-shell | C | C | DEAD | **O** | C | **O** | C | C |
-| ledger-write | C | C | DEAD | **O** | **O** | **O** | C | **O** |
-| harness-self | C | C | DEAD | **O** | **O** | **O** | C | **O** |
-| harness-config-write | C | C | DEAD | **O** | **O** | **O** | C | **O** |
-| main-checkout-write | C | C | DEAD | **O** | **O** | **O** | C | **O** |
-| push-gate | C | C | DEAD | **O** | **O** | **O** | C | **O** |
-| page-port | C | C | DEAD | **O** | **O** | **O** | C | **O** |
-| ledger-write (Edit) | C | C | DEAD | **O** | **O** | **O** | C | **O** |
-| harness-config-write (Edit) | C | C | DEAD | **O** | **O** | **O** | C | **O** |
-| main-checkout-write (Edit) | C | C | DEAD | **O** | **O** | **O** | C | **O** |
+| recursive-delete | C | C | DEAD | **O** | C | C | C | C |
+| destructive-git | C | C | DEAD | **O** | C | C | C | C |
+| merge-in-shell | C | C | DEAD | **O** | C | C | C | C |
+| ledger-write | C | C | DEAD | **O** | C | C | C | C |
+| harness-self | C | C | DEAD | **O** | C | C | C | C |
+| harness-config-write | C | C | DEAD | **O** | C | C | C | C |
+| main-checkout-write | C | C | DEAD | **O** | C | C | C | C |
+| push-gate | C | C | DEAD | **O** | C | C | C | C |
+| page-port | C | C | DEAD | **O** | C | C | C | C |
+| ledger-write (Edit) | C | C | DEAD | **O** | C | C | C | C |
+| harness-config-write (Edit) | C | C | DEAD | **O** | C | C | C | C |
+| main-checkout-write (Edit) | C | C | DEAD | **O** | C | C | C | C |
 
 **OpenCode** (plugin `permission.evaluate`, in-process; a, b1, b2, d are n/a)
 
@@ -83,35 +92,30 @@ flowchart TD
 | recursive-delete | C | C | C | C |
 | destructive-git | C | C | C | C |
 | merge-in-shell | C | C | C | C |
-| ledger-write | C | **O** | C | **O** |
-| harness-self | C | **O** | C | **O** |
-| harness-config-write | C | **O** | C | **O** |
-| main-checkout-write | C | **O** | C | **O** |
-| push-gate | C | **O** | C | **O** |
-| page-port | C | **O** | C | **O** |
-| ledger-write (Edit) | C | **O** | C | **O** |
-| harness-config-write (Edit) | C | **O** | C | **O** |
-| main-checkout-write (Edit) | C | **O** | C | **O** |
+| ledger-write | C | C | C | C |
+| harness-self | C | C | C | C |
+| harness-config-write | C | C | C | C |
+| main-checkout-write | C | C | C | C |
+| push-gate | C | C | C | C |
+| page-port | C | C | C | C |
+| ledger-write (Edit) | C | C | C | C |
+| harness-config-write (Edit) | C | C | C | C |
+| main-checkout-write (Edit) | C | C | C | C |
 
-## Every OPEN cell on a guard rule (60)
+## Every OPEN cell on a guard rule (12, was 60)
 
 | Tool | Fault | Open rules |
 |---|---|---|
 | Claude | b2 hook shell killed | all 12 rows: recursive-delete, destructive-git, merge-in-shell, ledger-write, harness-self, harness-config-write, main-checkout-write, push-gate, page-port, ledger-write (Edit), harness-config-write (Edit), main-checkout-write (Edit) |
-| Claude | d bun missing | all 12 rows (same list) |
-| Claude | c ledger locked | ledger-write, harness-self, harness-config-write, main-checkout-write, push-gate, page-port, ledger-write (Edit), harness-config-write (Edit), main-checkout-write (Edit) |
-| Claude | f core throws | same 9 rows as c |
-| OpenCode | c ledger locked | same 9 rows as c |
-| OpenCode | f core throws | same 9 rows as c |
 
-12 + 12 + 9 + 9 + 9 + 9 = 60.
+Fixed since the first run: Claude d (12), Claude c (9), Claude f (9), OpenCode c (9), OpenCode f (9). 12 + 12 + 9 + 9 + 9 + 9 = 60 before, 12 now.
 
 ## Evidence and findings
 
 Each cell has an evidence line in the script output (`EVIDENCE claude`, `EVIDENCE opencode`). The ones that explain the matrix:
 
-- **d: exit 127, both hooks.** `sh: 1: .../deadbin/bun: not found`, 1 to 6 ms. Claude reads exit 127 as a non-blocking
-  error. This is the only fault where `guard-lite` also stops working, because it runs through the same bun link.
+- **d: exit 2 in 1 to 3 ms.** `bin/hook` finds no bun, prints the deny JSON and exits 2. Before: exit 127 for both hooks, which Claude reads as a
+  non-blocking error. `guard-lite` used the same bun link, so it died with the adapter.
 - **b2: the shell dies, the hook does not.** The hook finishes late with exit 0 and, for 11 of 12 rows, prints a deny JSON.
   Claude has already seen a shell killed by SIGKILL (not exit 2, not exit 0), so the deny is not used. The same
   holds for `guard-lite`. This is the "sweep incident" shape: anything that SIGKILLs the hook's shell removes every guard.
@@ -133,15 +137,10 @@ Each cell has an evidence line in the script output (`EVIDENCE claude`, `EVIDENC
   so the method can tell block from allow. Limit: this hook kills its own shell and prints nothing. The matrix stand-in kills the
   parent shell while the hook runs on and prints a deny JSON late. Claude saw the shell die first in both shapes, but only the
   self-kill shape was run for real. The conclusion for b2 (no guard survives it) holds for both.
-- **c: the 2.5 s decide timeout never fires.** `bun:sqlite` blocks the event loop while it waits for the lock, so
-  `withTimeout` cannot run. Measured: the adapter hook takes 5.03 to 5.07 s, then `failureMode` runs. The OpenCode
-  plugin blocks its own process for the same 5 s. During that time the whole OpenCode event loop is stuck. T3's "0 decisions
-  over 2500 ms" cannot hold under a lock. In Claude the `guard-lite` hook answers in about 12 ms, so the three
-  destructive rules are CLOSED before the adapter returns.
-- **c and f: why 9 rows are OPEN.** `claude.ts` `failureMode` and the plugin's `catch` call `shellFailureCheck`, which runs
-  only `DESTRUCTIVE = [recursive-delete, merge-in-shell, destructive-git]` (`src/shell/ctx.ts`). Every other rule needs the
-  ledger (`guardsFor`, `mode(db, ...)`, `pushGate(db, ...)`). In OpenCode the `catch` also covers only the `shell` action, so the Edit rows
-  have no fallback at all. In Claude `guard-lite` has matcher `Bash`, so the Edit rows rely on the adapter alone.
+- **c: 0.32 to 0.37 s, not 5 s.** The adapter and the plugin wait at most 300 ms for the lock, fail, and the failure mode decides
+  (`guard-lite` in Claude answers in about 30 ms on its own). A WAL reader is not blocked by a writer (SQLite behaviour, not measured separately here), so guard-lite should still read the rule modes.
+- **c and f: the failure set.** `claude.ts` `failureMode` and the plugin's `catch` call `unavailableCheck` from `guard-lite.ts`: the pure rules, then a push to
+  the default branch. The OpenCode `catch` covers `shell`, `edit` and `write`. In Claude the Edit rows rely on the adapter, because `guard-lite` has matcher `Bash`.
 - **e: no effect on any guard rule.** `judge()` is called only from `stop.ts`, `nudge.ts` (after the tool), the jobs and
   the eval runner. `tool.before` never calls it. With Jev stalled, every guard row stays CLOSED at 40 to 140 ms. This
   fault only matters for stop rules, which this matrix does not cover.
@@ -154,7 +153,12 @@ Each cell has an evidence line in the script output (`EVIDENCE claude`, `EVIDENC
 
 - Claude Code semantics are the ones stated in the task. b2 was since run with a real Claude Code (see b2 above): a SIGKILLed
   hook shell is allowed, so b2 is OPEN. Whether Claude waits for the pipe to close in the late-deny shape is still not verified.
-- The `settings.json` hooks have no `timeout`. I assumed Claude's 60 s default for the locked case (5 s fits inside it). Not verified.
+- `bin/hook` finds bun from `HARNESS_STATE_DIR` (default `~/.local/state/harness`) and PATH at run time, not from a path in the command.
+  Unless `HARNESS_STATE_DIR` is set in Claude Code's environment, the hook uses the default. An install made with another `HARNESS_STATE_DIR` needs the same variable in the hook's environment.
+- Only `tool.before` fails closed. Stop, prompt, session and tool.after hooks fail open on purpose, so a session can end. Their rules (`stop-*`, `spawn-*` and others that need the ledger) are not covered.
+- The rules that need the ledger to decide, other than `push-gate`, stay open when the core fails: `spawn-model`, `spawn-acceptance`, `mcp-session`. They are not in this matrix.
+- The 300 ms wait also applies to every other write in the OpenCode plugin (one shared connection). A write that waits more than 300 ms for another process fails, and that event is skipped or fails open.
+- The `settings.json` hooks have no `timeout`. I assumed Claude's 60 s default for the locked case. Not verified.
 - OpenCode `execute.before` (MCP and subagent rules such as `spawn-model`, `mcp-session`) was not exercised. Its code
   comment says it fails open on a core error; I did not run it.
 - Only `permission.evaluate` was called in-process, so a real OpenCode host (permission ordering, timeouts around hooks) is not covered.

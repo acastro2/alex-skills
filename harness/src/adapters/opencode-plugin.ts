@@ -2,7 +2,8 @@
 // session prompt, and the bus event session.execution.succeeded (stop).
 import { decide } from "../core.ts"
 import type { Decision, EventName, HarnessEvent } from "../types.ts"
-import { DECIDE_TIMEOUT_MS, shellFailureCheck, withTimeout } from "./claude.ts"
+import { HOOK_BUSY_MS, setBusyTimeout } from "../ledger/db.ts"
+import { DECIDE_TIMEOUT_MS, failureCheck, withTimeout } from "./claude.ts"
 import { fromOpenCode } from "./normalize.ts"
 
 const ASK_PREFIX = "Ask Alex with the question tool, then retry."
@@ -39,6 +40,9 @@ function lastAssistantText(messages: any[]): string {
 export default {
   id: "harness",
   async setup(ctx: Ctx) {
+    // bun:sqlite blocks OpenCode's event loop while it waits for a lock. A short wait turns a locked ledger into a fast
+    // core failure, and the catch below then applies the pure guard rules.
+    setBusyTimeout(HOOK_BUSY_MS)
     const controller = new AbortController()
     const cwd = ctx.location?.directory ?? process.cwd()
     const parents = new Map<string, string | null>()
@@ -138,8 +142,11 @@ export default {
           e.message = d.message ? `${ASK_PREFIX} ${d.message}` : ASK_PREFIX
         } else stash(e, String(e.action), d.context)
       } catch {
-        if (e.action !== "shell" || typeof resource !== "string") return
-        const msg = await shellFailureCheck(resource, cwd)
+        // The core cannot decide: the same pure rules as guard-lite.ts, plus a push to the default branch.
+        if (!["shell", "edit", "write"].includes(e.action) || typeof resource !== "string") return
+        const msg = await failureCheck(
+          e.action === "shell" ? { tool: "shell", command: resource, cwd } : { tool: e.action, path: resource, cwd },
+        )
         if (msg !== null) {
           e.effect = "deny"
           e.message = msg

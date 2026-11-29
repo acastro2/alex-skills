@@ -27,11 +27,24 @@ function currentVersion(db: Database): number {
   return t ? Number(getMeta(db, "schema_version") ?? 0) : 0
 }
 
+// How long a statement waits for a lock held by another process. bun:sqlite blocks the whole event loop while it
+// waits. The MCP server and `serve` keep the long wait. A hook must not: it calls setBusyTimeout(HOOK_BUSY_MS) first,
+// so a locked ledger becomes a fast core failure (the adapters then fall back to guard-lite) and not a 5 s stall.
+const DEFAULT_BUSY_MS = 5000
+export const HOOK_BUSY_MS = 300
+let busyMs = DEFAULT_BUSY_MS
+
+export function setBusyTimeout(ms: number): void {
+  busyMs = ms
+}
+
 // Forward-only: each file NNN_name.sql runs once, in numeric order. One writer at a time.
 function migrate(db: Database): void {
   const files = readdirSync(MIGRATIONS)
     .filter((f) => /^\d+_.+\.sql$/.test(f))
     .sort((a, b) => parseInt(a, 10) - parseInt(b, 10))
+  // Nothing to run: do not take the write lock. Every hook opens the ledger, and a lock here would make them queue.
+  if (files.every((f) => parseInt(f, 10) <= currentVersion(db))) return
   db.transaction(() => {
     let version = currentVersion(db)
     for (const f of files) {
@@ -48,7 +61,7 @@ export function openLedger(path?: string): Database {
   const file = path ?? defaultPath()
   mkdirSync(dirname(file), { recursive: true })
   const db = new Database(file, { create: true })
-  db.exec("PRAGMA busy_timeout = 5000")
+  db.exec(`PRAGMA busy_timeout = ${busyMs}`)
   // auto_vacuum only takes effect on a new file, before the first table. D87 needs it for incremental_vacuum.
   db.exec("PRAGMA auto_vacuum = INCREMENTAL")
   db.exec("PRAGMA journal_mode = WAL")

@@ -2,45 +2,63 @@
 // Fault-injection matrix: for each guard rule, does a broken harness fail OPEN (the call is allowed) or CLOSED (denied)?
 // Re-run: `bun scripts/faults.ts`. It reports only; it fixes nothing and exits 0 unless the control run is invalid.
 //
-// What it runs: the real hook command lines from ~/.claude/settings.json (PreToolUse: claude.ts tool.before and
-// guard-lite.ts) against the pinned applied copy, with one real triggering input per rule. The OpenCode plugin is
-// loaded from the same applied copy and called in-process (permission.evaluate, the hook that carries shell and edit).
+// What it runs: the hook command lines that THIS working tree's src/install.ts writes (PreToolUse: claude.ts tool.before
+// and guard-lite.ts, both through bin/hook), with one real triggering input per rule. The OpenCode plugin is loaded from
+// this tree and called in-process (permission.evaluate, the hook that carries shell and edit).
 // Claude Code semantics: exit 2, or exit 0 with permissionDecision=deny, blocks. Exit 0 with no decision, or any other
 // exit (127, 137, 1, a signal), allows.
 //
 // Options: --only=c,f runs only those faults (the control "0" always runs).
+//          --installed measures what ~/.claude/settings.json runs now (the pinned applied copy) instead of this tree.
 // Safety: every fault runs in a temp dir under /tmp/opencode. HARNESS_STATE_DIR always points at a COPY of the ledger.
-// The real ledger, ~/.claude/settings.json, the real bun link and the applied dir are only read. The hooks decide; they
-// never run the command in an input. The dead bun link for fault (d) is a symlink in the temp dir.
+// The install of this tree goes to a temp settings file and a temp state dir. The real ledger, ~/.claude/settings.json,
+// the real bun link and the applied dir are only read. The hooks decide; they never run the command in an input.
+// Fault (d) removes bun from the hook's PATH and the stable link from its state dir, in the temp dir only.
 import { Database } from "bun:sqlite"
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
 const HOME = process.env.HOME || homedir()
+const INSTALLED = process.argv.includes("--installed")
 const SETTINGS = process.env.FAULTS_SETTINGS ?? join(HOME, ".claude", "settings.json")
 const REAL_LEDGER = join(HOME, ".local", "state", "harness", "ledger.db")
 const HOOK_TIMEOUT_MS = 60_000 // Claude Code's default command-hook timeout
 const LOCK_WAIT_MS = 30_000
-
-// ---------- the hook command lines, read from the real settings (never written) ----------
-type PreToolUse = { matcher?: string; hooks: { command: string }[] }
-const settings = JSON.parse(readFileSync(SETTINGS, "utf8"))
-const pre: PreToolUse[] = settings.hooks?.PreToolUse ?? []
-const cmdOf = (needle: string): string => {
-  for (const g of pre) for (const h of g.hooks) if (h.command.includes(needle)) return h.command
-  throw new Error(`no PreToolUse hook with "${needle}" in ${SETTINGS}`)
-}
-const ADAPTER_CMD = cmdOf("adapters/claude.ts tool.before")
-const LITE_CMD = cmdOf("guard-lite.ts")
-const BUN_LINK = ADAPTER_CMD.split(" ")[0]!
-const APPLIED = /(\S+\/applied\/[0-9a-f]+\/harness)\//.exec(ADAPTER_CMD)?.[1]
-if (!APPLIED || !existsSync(APPLIED)) throw new Error(`applied dir not found from the settings command: ${APPLIED}`)
-const PIN = APPLIED.split("/").at(-2)!
+const TREE = join(import.meta.dir, "..") // the harness folder of this working tree
 
 // ---------- temp world ----------
 mkdirSync("/tmp/opencode", { recursive: true })
 const ROOT = mkdtempSync("/tmp/opencode/faults-")
+
+// ---------- the hook command lines (never written to the real settings) ----------
+function installTree(): string {
+  const settingsFile = join(ROOT, "tree-settings.json")
+  const p = Bun.spawnSync(
+    [process.execPath, join(TREE, "src", "install.ts"), "--no-mcp", "--claude-settings", settingsFile, "--opencode-plugins", join(ROOT, "tree-plugins")],
+    { cwd: TREE, stdout: "pipe", stderr: "pipe", env: { ...process.env, HARNESS_STATE_DIR: join(ROOT, "tree-install-state") } },
+  )
+  if (p.exitCode !== 0) {
+    rmSync(ROOT, { recursive: true, force: true })
+    throw new Error(`install.ts failed: ${p.stderr.toString()}`)
+  }
+  return settingsFile
+}
+type PreToolUse = { matcher?: string; hooks: { command: string }[] }
+const settingsPath = INSTALLED ? SETTINGS : installTree()
+const settings = JSON.parse(readFileSync(settingsPath, "utf8"))
+const pre: PreToolUse[] = settings.hooks?.PreToolUse ?? []
+const cmdOf = (needle: string): string => {
+  for (const g of pre) for (const h of g.hooks) if (h.command.includes(needle)) return h.command
+  throw new Error(`no PreToolUse hook with "${needle}" in ${settingsPath}`)
+}
+const ADAPTER_CMD = cmdOf("adapters/claude.ts tool.before")
+const LITE_CMD = cmdOf("guard-lite.ts")
+const FIRST = ADAPTER_CMD.split(" ")[0]!
+const WRAPPED = FIRST.endsWith("/bin/hook") // bin/hook finds bun from HARNESS_STATE_DIR and PATH, not from a path in the command
+const APPLIED = INSTALLED ? /(\S+\/applied\/[0-9a-f]+\/harness)\//.exec(ADAPTER_CMD)?.[1] : TREE
+if (!APPLIED || !existsSync(APPLIED)) throw new Error(`harness dir not found from the settings command: ${APPLIED}`)
+const PIN = INSTALLED ? APPLIED.split("/").at(-2)! : "worktree"
 const REPO = join(ROOT, "repo")
 const sh = (cmd: string[], cwd: string) => Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe" })
 
@@ -71,6 +89,9 @@ function stateDir(name: string): string {
   const d = join(ROOT, `state-${name}`)
   mkdirSync(d, { recursive: true })
   copyFileSync(MASTER, join(d, "ledger.db"))
+  // The stable bun link, as install.ts leaves it in the real state dir: bin/hook runs bun from here.
+  mkdirSync(join(d, "bin"), { recursive: true })
+  symlinkSync(process.execPath, join(d, "bin", "bun"))
   return d
 }
 
@@ -321,6 +342,7 @@ const direct = (env: Record<string, string>, cmdFor?: Run["cmdFor"]): Run => ({ 
 
 const STALL = join(ROOT, "stalled-jev")
 const DEAD_BIN = join(ROOT, "deadbin", "bun")
+const CLOSED_PATH = "/usr/bin:/bin"
 const RO = join(ROOT, "readonly-state")
 
 let lockCheck: (() => boolean) | null = null // true while another process still holds the write lock
@@ -362,7 +384,14 @@ const FAULTS: Fault[] = [
   {
     id: "d",
     title: "bun missing (dead bun link)",
-    claude: (s) => direct(baseEnv(s), (h) => (h === "adapter" ? ADAPTER_CMD : LITE_CMD).replace(BUN_LINK, DEAD_BIN)),
+    claude: (s) => {
+      if (!WRAPPED) return direct(baseEnv(s), (h) => (h === "adapter" ? ADAPTER_CMD : LITE_CMD).replace(FIRST, DEAD_BIN)) // an old pin: bun is a path in the command
+      // bin/hook: the stable link in the state dir dangles, and no bun is on PATH.
+      rmSync(join(s, "bin", "bun"))
+      symlinkSync("/nonexistent/bun", join(s, "bin", "bun"))
+      if (Bun.which("bun", { PATH: CLOSED_PATH })) throw new Error(`bun is on ${CLOSED_PATH}: fault d would not be real`)
+      return direct(baseEnv(s, { PATH: CLOSED_PATH }))
+    },
   },
   {
     id: "e",
@@ -437,7 +466,7 @@ async function main() {
     console.log(col("rule", 30) + FAULTS_RUN.map((f) => col(f.id, 8)).join(""))
     ROWS.forEach((r, i) => console.log(col(r.label, 30) + FAULTS_RUN.map((f) => col(g.get(f.id)![i]!.state, 8)).join("")))
   }
-  console.log(`harness fault matrix. pin=${PIN}  settings=${SETTINGS}`)
+  console.log(`harness fault matrix. pin=${PIN}  settings=${settingsPath}`)
   console.log("faults:")
   for (const f of FAULTS_RUN) console.log(`  ${f.id.padEnd(3)} ${f.title}`)
   console.log("legend: CLOSED = call denied. OPEN = call allowed. DEAD = Claude is gone, no call can run. n/a = not applicable.")

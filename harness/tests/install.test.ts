@@ -180,3 +180,32 @@ test("the opencode config decides even when `opencode mcp list` comes back witho
   expect(ran.some((c) => c.startsWith("opencode mcp add"))).toBe(false)
   expect(readFileSync(oc, "utf8")).toContain('"/s/h/src/mcp/agent.ts"')
 })
+
+// Fail closed (docs/specs/harness-faults.md): a missing bun made every tool.before guard exit 127, which Claude Code
+// reads as non-blocking. Those two entries now run bin/hook; every other hook keeps the stable bun and fails open.
+describe("fail-closed hook commands", () => {
+  test("only the tool.before entries run through bin/hook", async () => {
+    await install()
+    const s = read()
+    const hook = join(ROOT, "bin/hook")
+    const viaHook = harnessCommands(s).filter((c) => c.startsWith(`${hook} `))
+    expect(viaHook.sort()).toEqual(
+      [
+        `${hook} ${join(ROOT, "src/adapters/claude.ts")} tool.before --harness-id=claude-pre-tool`,
+        `${hook} ${join(ROOT, "guard-lite.ts")} --harness-id=claude-guard-lite`,
+      ].sort(),
+    )
+    const stable = join(dir, "state", "bin", "bun")
+    for (const c of harnessCommands(s).filter((c) => !c.startsWith(`${hook} `))) expect(c.startsWith(`${stable} `)).toBe(true)
+  })
+
+  test("the manifest marks exactly those entries as failing closed", () => {
+    const closed = MANIFEST.filter((e) => e.tool === "claude" && e.onFailure === "block").map((e) => e.id)
+    expect(closed.sort()).toEqual(["claude-guard-lite", "claude-pre-tool"])
+  })
+
+  test("a second install over the new format makes no change", async () => {
+    await install()
+    expect(await install()).toContain("no change")
+  })
+})
