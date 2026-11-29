@@ -5,7 +5,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
+// PATH with this bun first: verify and CI run with a PATH that may not hold bun.
+const BUN_PATH = `${dirname(process.execPath)}:${process.env.PATH ?? "/usr/bin:/bin"}`
 import { openLedger } from "../src/ledger/db.ts"
 
 const ROOT = join(import.meta.dir, "..")
@@ -94,7 +96,7 @@ function state(name: string, o: { ledger?: boolean; bun?: boolean } = {}): strin
   return d
 }
 
-const baseEnv = (stateDir: string, path = process.env.PATH!): Record<string, string> => ({
+const baseEnv = (stateDir: string, path = BUN_PATH): Record<string, string> => ({
   PATH: path,
   HOME,
   HARNESS_STATE_DIR: stateDir,
@@ -325,7 +327,7 @@ describe("bin/hook", () => {
     symlinkSync("/nonexistent/bun", join(d, "bin", "bun"))
     const script = join(T, "y.ts")
     writeFileSync(script, "console.log('ran')")
-    const r = run([script], { PATH: process.env.PATH!, HOME, HARNESS_STATE_DIR: d })
+    const r = run([script], { PATH: BUN_PATH, HOME, HARNESS_STATE_DIR: d })
     expect(r.out).toBe("ran\n")
     expect(r.code).toBe(0)
   })
