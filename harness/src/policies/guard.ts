@@ -6,7 +6,7 @@ import { shellCtx } from "../shell/ctx.ts"
 import { mode } from "../ledger/registry.ts"
 import { hit, allow, type Env, type Out } from "./util.ts"
 
-const SHELL_RULES = ["recursive-delete", "merge-in-shell", "destructive-git", "harness-self", "ledger-write", "harness-config-write"]
+const SHELL_RULES = ["recursive-delete", "merge-in-shell", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "opaque-exec"]
 
 // shellCtx runs 3 git calls. Cache per cwd for a few seconds: the OpenCode plugin lives for hours.
 const CTX_TTL_MS = 5000

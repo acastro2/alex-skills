@@ -12,7 +12,7 @@ function git(args: string[], cwd: string): { ok: boolean; out: string } {
   }
 }
 
-export const DESTRUCTIVE = ["recursive-delete", "merge-in-shell", "destructive-git"] as const
+export const DESTRUCTIVE = ["recursive-delete", "merge-in-shell", "destructive-git", "opaque-exec"] as const
 
 export function shellCtx(cwd: string, only?: readonly string[]): ShellCtx {
   const home = process.env.HOME || homedir()
