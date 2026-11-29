@@ -22,7 +22,8 @@ export function isHarnessConfigPath(abs: string, home: string): boolean {
   return (
     /\/\.claude\/settings[^/]*\.json$/.test(abs) ||
     /^opencode\.jsonc?$/.test(path.basename(abs)) ||
-    abs.startsWith(path.join(home, ".config/opencode/plugins/harness"))
+    inside(abs, path.join(home, ".config/opencode/plugins")) ||
+    inside(abs, path.join(home, ".config/harness"))
   )
 }
 

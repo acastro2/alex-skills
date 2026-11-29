@@ -1,7 +1,8 @@
 // Shell guard rules (spec: Phase 1 Guard rules, D5, D31, D36, D37, D72). Pure functions.
 // The guard stops agent mistakes, not a hostile agent (D72).
+import { realpathSync } from "node:fs"
 import { posix as path } from "node:path"
-import { INLINE_FLAG, INTERP_CODE, parse, type Dirs, type Parsed } from "./parse"
+import { INLINE_FLAG, INTERP_CODE, parse, unresolvedExec, type Dirs, type Parsed } from "./parse"
 import { CONFIG_MSG, LEDGER_MSG, inside, isHarnessConfigPath, isLedgerPath } from "./paths"
 
 export interface ShellCtx {
@@ -26,6 +27,7 @@ const MSG = {
   "harness-self": "Only Alex runs harness commands. Ask Alex.",
   "ledger-write": LEDGER_MSG,
   "harness-config-write": CONFIG_MSG,
+  "opaque-exec": "The harness cannot see what this runs. Write the literal command (no variable as the program, no pipe into a shell, no built-up code), or ask Alex.",
 } as const
 
 const DECODED_MSG = "Running decoded text as a shell is not allowed. Run the command itself."
@@ -83,18 +85,52 @@ function resolveTarget(raw: string, ctx: ShellCtx, cwd: string | null = ctx.cwd)
   return path.resolve(cwd ?? "/", globPrefix(e))
 }
 
+// The path with its symlinks followed, when it exists. Without `follow`, a symlink as the last part stays a link (rm removes the link).
+// A path that does not exist yet (a file about to be created) is its nearest existing ancestor, resolved, plus the rest.
+function realOf(p: string, follow = true): string {
+  const tail: string[] = []
+  let cur = follow ? p : path.dirname(p)
+  if (!follow) tail.push(path.basename(p))
+  for (let i = 0; i < 64; i++) {
+    try {
+      return path.join(realpathSync(cur), ...tail.reverse())
+    } catch {
+      const up = path.dirname(cur)
+      if (up === cur) return p
+      tail.push(path.basename(cur))
+      cur = up
+    }
+  }
+  return p
+}
+
+// Every spelling of a path that reaches a protected place: as written, and with its symlinks followed.
+function spellings(p: string): string[] {
+  const r = realOf(p)
+  return r === p ? [p] : [p, r]
+}
+const homes = (ctx: ShellCtx) => [...new Set([ctx.home, realOf(ctx.home)])]
+
 // D5: allowed when inside an allow root, or tracked/ignored inside the repo. Repo root and .git never.
-function targetDenied(raw: string, ctx: ShellCtx, cwd: string | null = ctx.cwd): boolean {
-  const p = resolveTarget(raw, ctx, cwd)
-  if (p === null) return true
+function pathDenied(p: string, globbed: boolean, ctx: ShellCtx): boolean {
   const repo = ctx.repoRoot ? path.resolve(ctx.repoRoot) : null
   if (repo && (p === repo || inside(p, repo + "/.git"))) return true
   // The allow root itself is never a delete target (`rm -rf /tmp`); a glob (`/tmp/*`) only reaches inside it.
-  const e = expand(raw, ctx)
-  const globbed = globPrefix(e) !== e
-  if (ctx.allowRoots.some((r) => inside(p, path.resolve(r)) && (globbed || p !== path.resolve(r)))) return false
+  const roots = ctx.allowRoots.flatMap((r) => [path.resolve(r), realOf(path.resolve(r))])
+  if (roots.some((r) => inside(p, r) && (globbed || p !== r))) return false
   if (repo && inside(p, repo) && ctx.isTrackedOrIgnored?.(p)) return false
   return true
+}
+
+// A symlink under scratch is the tree it points to when the path ends in a slash (`rm -rf link/`, `link/*`): check both.
+function targetDenied(raw: string, ctx: ShellCtx, cwd: string | null = ctx.cwd): boolean {
+  const p = resolveTarget(raw, ctx, cwd)
+  if (p === null) return true
+  const e = expand(raw, ctx)
+  const globbed = globPrefix(e) !== e
+  if (pathDenied(p, globbed, ctx)) return true
+  const r = realOf(p, globPrefix(e).endsWith("/"))
+  return r !== p && pathDenied(r, globbed, ctx)
 }
 
 // ---- recursive-delete ----
@@ -184,12 +220,23 @@ function gitCmd(argv: string[]) {
   return { sub: argv[i], rest: argv.slice(i + 1), dirChanged }
 }
 
-function destructiveGit(P: Parsed): boolean {
+function destructiveGit(P: Parsed, line: string): boolean {
   for (const c of P.commands) {
     if (c[0] !== "git") continue
     const { sub, rest } = gitCmd(c)
     const before = beforeDD(rest)
     switch (sub) {
+      case "filter-branch":
+      case "filter-repo":
+        return true
+      case "update-ref":
+        // -d / --delete, or --stdin fed a `delete` line (or a feed we cannot read).
+        if (before.some((a) => a === "-d" || a === "--delete" || /^-[A-Za-z]*d[A-Za-z]*$/.test(a))) return true
+        if (rest.includes("--stdin") && (/(?:^|[\s'"])delete[\s\0]/m.test(line) || !/<<|printf|echo/.test(line))) return true
+        break
+      case "reflog":
+        if (rest[0] === "expire" || rest[0] === "delete") return true
+        break
       case "reset":
         if (rest.includes("--hard")) return true
         break
@@ -212,7 +259,7 @@ function destructiveGit(P: Parsed): boolean {
         if (before.some((a) => a === "--force" || a === "--discard-changes") || hasShort(before, "f")) return true
         break
       case "stash":
-        if (rest[0] === "clear") return true
+        if (rest[0] === "clear" || rest[0] === "drop") return true
         break
       case "restore": {
         if (!rest.includes(".")) break
@@ -226,6 +273,9 @@ function destructiveGit(P: Parsed): boolean {
         const del = before.includes("--delete") || hasShort(before, "d")
         const force = before.includes("--force") || hasShort(before, "f")
         if (hasShort(before, "D") || (del && force)) return true
+        // -M, or a rename (-m, --move) with force, overwrites a branch.
+        const move = before.includes("--move") || hasShort(before, "m")
+        if (hasShort(before, "M") || (move && force)) return true
         break
       }
     }
@@ -235,13 +285,37 @@ function destructiveGit(P: Parsed): boolean {
 
 const isMainName = (a: string) => /(^|\/)(main|master)$/.test(a)
 
+// GitHub's merge endpoints: PUT /repos/o/r/pulls/N/merge, and POST /repos/o/r/merges (branch merge).
+const MERGE_URL = /\/pulls?\/[^/\s]+\/merge(?![\w-])|\/repos\/[^/\s]+\/[^/\s]+\/merges(?![\w-])/
+const MERGE_GRAPHQL = /mergePullRequest|enablePullRequestAutoMerge/
+const HTTP_CLIENTS = set("curl", "wget", "http", "https", "xh")
+const BARE_VAR = /^\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)$/
+
+// The HTTP method of a curl, wget or httpie command line, upper case, or null when the line sets none.
+function httpMethod(prog: string, args: string[]): string | null {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if ((a === "-X" || a === "--request" || a === "--method") && args[i + 1] !== undefined) return args[i + 1].toUpperCase()
+    const m = /^(?:--request=|--method=|-X=?)(.+)$/.exec(a)
+    if (m) return m[1].toUpperCase()
+  }
+  if (prog === "http" || prog === "https" || prog === "xh") {
+    const w = args.find((a) => /^(?:GET|PUT|POST|PATCH|DELETE|HEAD|OPTIONS)$/i.test(a))
+    if (w) return w.toUpperCase()
+  }
+  return null
+}
+
 function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
   for (const c of P.commands) {
     const args = c.slice(1)
-    if (c[0] === "gh") {
+    if (HTTP_CLIENTS.has(c[0])) {
+      if (args.some((a) => MERGE_GRAPHQL.test(a))) return true
+      if (httpMethod(c[0], args) === "PUT" && args.some((a) => MERGE_URL.test(a))) return true
+    } else if (c[0] === "gh") {
       const pos = positionals(args, set("-R", "--repo"))
       if (pos[0] === "pr" && pos[1] === "merge") return true
-      if (pos[0] === "api" && args.some((a) => a.includes("/merge") || a.includes("mergePullRequest"))) return true
+      if (pos[0] === "api" && args.some((a) => MERGE_URL.test(a) || MERGE_GRAPHQL.test(a))) return true
     } else if (c[0] === "git") {
       const { sub, rest, dirChanged } = gitCmd(c)
       if (sub !== "merge") continue
@@ -264,6 +338,7 @@ function harnessSelf(P: Parsed, line: string, ctx: ShellCtx): boolean {
   if (P.programs.some((p) => ESCALATE.has(p))) return true
   let agentCli = false
   for (const c of P.commands) {
+    if (!c.length) continue
     const [prog, ...args] = c
     if (/(^|\/)harness$/.test(prog) && SELF_VERBS.has(args[0])) return true // also the bin path
     if (prog === "harness-rollback" || prog === "install.ts") return true
@@ -280,16 +355,18 @@ function harnessSelf(P: Parsed, line: string, ctx: ShellCtx): boolean {
       )
         return true
     }
-    if (prog === "opencode" && (args[0] === "run" || args[0] === "api")) agentCli = true
-    if ((prog === "claude" || prog === "cursor-agent") && (args.includes("--print") || hasShort(args, "p"))) agentCli = true
-    if (prog === "codex" && args.includes("exec")) agentCli = true
+    if (AGENT_CLIS.has(prog)) agentCli = true
   }
+  if (!agentCli) return false
   // A grant or kill-switch phrase anywhere in the line, so `echo MERGE-OK 3 | claude -p` is caught too.
+  // The words are read after the parser joined adjacent quotes ('MER''GE-OK') and expanded same-line variables.
   // Same phrases as command() in ledger/authority.ts (its regexes are private).
-  return agentCli && AUTHORITY_PHRASE.test(line)
+  return AUTHORITY_PHRASE.test(line) || P.commands.some((c) => AUTHORITY_PHRASE.test(c.join(" "))) || P.codes.some((k) => AUTHORITY_PHRASE.test(k.code))
 }
 
 const AUTHORITY_PHRASE = /MERGE-OK|HARNESS-OK|\bharness (?:off|on|wrong|rollback)\b/
+// Assistant CLIs. Any call that carries a grant phrase is a self-approval, with or without -p.
+const AGENT_CLIS = set("claude", "cursor-agent", "opencode", "codex", "gemini", "aider", "amp", "copilot", "crush", "qwen")
 
 // ---- ledger-write and harness-config-write ----
 
@@ -310,7 +387,7 @@ interface Writes {
 
 function writes(P: Parsed): Writes {
   const all: Target[] = P.redirects.map((path, n) => ({ path, dirs: P.redirectDirs[n] }))
-  const code: string[] = P.inline.map((b) => b.code)
+  const code: string[] = [...P.inline.map((b) => b.code), ...P.codes.map((k) => k.code)]
   for (const [n, c] of P.commands.entries()) {
     const targets: string[] = []
     const prog = c[0]
@@ -328,6 +405,15 @@ function writes(P: Parsed): Writes {
       targets.push(...positionals(args, prog === "truncate" ? set("-s", "-r", "--size", "--reference") : set()))
     } else if (prog === "dd") {
       for (const a of args) if (a.startsWith("of=")) targets.push(a.slice(3))
+    } else if (prog === "curl" || prog === "wget") {
+      // curl -o FILE, wget -O FILE: a download is a write to that path.
+      const flag = prog === "curl" ? /^(?:-o|--output)$/ : /^(?:-O|--output-document)$/
+      const joined = prog === "curl" ? /^(?:-o(.+)|--output=(.+))$/ : /^(?:-O(.+)|--output-document=(.+))$/
+      args.forEach((a, k) => {
+        const m = joined.exec(a)
+        if (flag.test(a) && args[k + 1] !== undefined) targets.push(args[k + 1])
+        else if (m) targets.push(m[1] ?? m[2])
+      })
     } else if ((prog === "sed" && args.some((a) => /^-[A-Za-z]*i/.test(a) || a.startsWith("--in-place"))) ||
       (prog === "perl" && args.some((a) => /^-[A-Za-z]*i/.test(a)))) {
       targets.push(...positionals(args, set("-e", "-f", "--expression", "--file")))
@@ -343,8 +429,12 @@ const resolveWrite = (t: Target, ctx: ShellCtx) => resolveTarget(t.path, ctx, ef
 
 // Inline code (python -c, bun -e) that names a protected path counts as a write only when it also
 // writes something. A read-only script that loads settings.json is not a write (seen live 2026-11-25).
-const WRITE_CODE = /open\([^)]*,\s*['"][^'"]*[wax+]|\.write(?:_text|_bytes|File|FileSync)?\(|Bun\.write|json\.dump\(|appendFile|unlink|rmSync|\brename|shutil\.|os\.(?:remove|replace)|truncate|writelines/
+// python open(..., 'w'), perl open F,">>",..., awk print > "file", node fs writes, ruby File.write.
+const WRITE_CODE = /open\((?:[^()]|\([^()]*\))*,\s*['"][^'"]*[wax+]|\bopen\s*\(?\s*[A-Za-z_]\w*\s*,\s*['"]\s*\+?[<>]|\bprint(?:f)?\b[^;}\n]*>>?\s*["']|\.write(?:_text|_bytes|File|FileSync)?\(|Bun\.write|json\.dump\(|appendFile|createWriteStream|copyFile|symlink|unlink|rmSync|\brename|shutil\.|os\.(?:remove|replace)|truncate|writelines|File\.open\((?:[^()]|\([^()]*\))*['"][wa]/
 const writesCode = (code: string[]) => WRITE_CODE.test(code.join("\n"))
+
+// Names of the places only the harness may write. Inline code that names one and writes is a write.
+const CONFIG_NAME = /\.claude\/settings|opencode\.jsonc?|\.config\/opencode\/plugins|\.config\/harness/
 
 // Any sqlite library call on the ledger is a write route, even a read-looking one: the same call runs `delete`.
 const SQLITE_API = /\bDatabase\(|sqlite3\.connect|\.exec\(|\.execute\(|\.run\(/
@@ -358,16 +448,84 @@ function ledgerWrite(W: Writes, ctx: ShellCtx): boolean {
     const p = resolveWrite(t, ctx)
     // An unresolved sqlite3 path ($VAR, $(...)) that names harness or ledger.db is denied.
     if (p === null) return !!t.db && /harness|ledger\.db/.test(t.path)
-    return isLedgerPath(p, ctx.home)
+    return spellings(p).some((s) => homes(ctx).some((h) => isLedgerPath(s, h)))
   })
 }
 
 function harnessConfigWrite(W: Writes, ctx: ShellCtx): boolean {
-  if (W.code.some((s) => /\.claude\/settings|opencode\.jsonc?|\.config\/opencode\/plugins\/harness/.test(s)) && writesCode(W.code)) return true
+  if (W.code.some((s) => CONFIG_NAME.test(s)) && writesCode(W.code)) return true
   return W.targets.some((t) => {
     const p = resolveWrite(t, ctx)
-    return p !== null && isHarnessConfigPath(p, ctx.home)
+    return p !== null && spellings(p).some((s) => homes(ctx).some((h) => isHarnessConfigPath(s, h)))
   })
+}
+
+// ---- interpreter code the line runs (one-liners and stdin bodies) ----
+
+// Code built at run time: character codes, joins, base64, hex or octal escapes, eval of a string. The guard cannot read what it runs.
+const OBFUSCATED = /\bchr\b|fromCharCode|\bb64decode|base64\.|\batob\s*\(|['"]base64['"]|unhexlify|fromhex|\bbytes\s*\(\s*\[|bytearray|(?:\\[0-7]{3}){4,}|(?:\\x[0-9a-fA-F]{2}){4,}|__import__|\bgetattr\s*\(\s*(?:os|__builtins__|subprocess)|\beval\s*\(\s*[^'"\s)]|\bcodecs\.decode|\bpack\s*\(|\[::-1\]/
+const PUT_CODE = /\bPUT\b|\.put\s*\(|method\s*[:=]\s*['"](?:PUT|put)['"]/
+// A call that sends a PUT to the merge URL: requests.put(url), fetch(url, {method: 'PUT'}), Request(url, method='PUT'). Text that only mentions the URL is not a call.
+const MERGE_PATH = String.raw`\/pulls?\/[^/\s"'\x60]+\/merge(?![\w-])`
+const MERGE_CALL = new RegExp(String.raw`\.put\s*\([^)]*${MERGE_PATH}|(?:fetch|\.request|Request|urlopen|axios|got|curl_setopt)\s*\([^)]*(?:${MERGE_PATH}[^)]*\bPUT\b|\bPUT\b[^)]*${MERGE_PATH})`, "i")
+const NET_CALL = /\b(?:urlopen|urlretrieve|fetch|requests\.\w+|httpx\.\w+|http\.request|https\.request|urllib|Net::HTTP|LWP|axios)\b/
+
+interface CodeHit {
+  rule: keyof typeof MSG
+  why: string
+}
+
+function codeFindings(P: Parsed): CodeHit | null {
+  const all = [...P.codes.map((k) => ({ interp: k.interp, code: k.code, oneLiner: k.oneLiner })), ...P.inline.map((b) => ({ interp: "", code: b.code, oneLiner: false }))]
+  for (const { interp, code, oneLiner } of all) {
+    // A merge through an HTTP client written as code.
+    if (MERGE_CALL.test(code) || (MERGE_GRAPHQL.test(code) && NET_CALL.test(code))) return { rule: "merge-in-shell", why: "code calls the merge API" }
+    const obf = OBFUSCATED.test(code)
+    // A one-liner that builds its target at run time and writes: it may be the ledger. Same rule as a literal write.
+    // (A script body on stdin that uses base64 for its own data is not this: only a one-liner has no other reason to hide a path.)
+    if (oneLiner && obf && WRITE_CODE.test(code)) return { rule: "ledger-write", why: "code builds a path at run time and writes to it" }
+    if (obf && unresolvedExec(code, interp)) return { rule: "opaque-exec", why: "code builds what it runs at run time" }
+    if (oneLiner && unresolvedExec(code, interp)) return { rule: "opaque-exec", why: `${interp} code runs a command it does not spell out` }
+    if (oneLiner && PUT_CODE.test(code) && NET_CALL.test(code) && !/['"`]https?:\/\//.test(code)) return { rule: "opaque-exec", why: "code sends a PUT to a URL it does not spell out" }
+  }
+  return null
+}
+
+// ---- opaque-exec ----
+
+// Names that mean "options" (`$h`, `$flags`). `$f` is a file in a loop, so it is not here.
+const GIT_FLAG_VAR = /^(?:flags?|opts?|options?|args?|force|hard|mode)$/i
+// Subcommands where a variable as the first word is most likely a flag (`git reset $h`), not a ref or a file.
+// Subcommands where a flag in a variable (`git push $force`) matters. For `git log $x` a variable is a ref or a path.
+const GIT_FLAG_ANY = set("reset", "clean", "restore", "stash", "update-ref", "reflog", "branch", "filter-branch", "gc", "prune", "push", "checkout", "switch", "rebase", "worktree", "tag", "config")
+const GIT_FLAG_FIRST = set("reset", "clean", "stash", "update-ref", "reflog", "filter-branch", "gc", "prune")
+
+// A reason the line runs something the guard cannot read, or null.
+function opaqueExec(P: Parsed): string | null {
+  if (P.opaque.length) return P.opaque[0]
+  for (const c of P.commands) {
+    const [prog, ...args] = c
+    if (prog === "git") {
+      const { sub, rest } = gitCmd(c)
+      if (sub !== undefined && BARE_VAR.test(sub)) return `git ${sub}: the subcommand is a variable`
+      for (const [i, a] of rest.entries()) {
+        const m = BARE_VAR.test(a) ? /^\$\{?(\w+)\}?$/.exec(a) : null
+        if (m && ((i === 0 && GIT_FLAG_FIRST.has(sub ?? "")) || (GIT_FLAG_VAR.test(m[1]) && GIT_FLAG_ANY.has(sub ?? "")))) return `git ${sub}: ${a} may hold a flag`
+      }
+    } else if (HTTP_CLIENTS.has(prog) && httpMethod(prog, args) === "PUT") {
+      if (!args.some((a) => a.includes("://")) && args.some((a) => BARE_VAR.test(a))) return `${prog} sends a PUT to a URL held in a variable`
+    } else if (prog === "gh" && positionals(args, set("-R", "--repo"))[0] === "api" && httpMethod("gh", args) === "PUT") {
+      if (positionals(args, set("-R", "--repo", "-X", "--method", "-f", "-F", "-H", "--field", "--raw-field", "--header"))[1]?.startsWith("$")) return "gh api sends a PUT to a path held in a variable"
+    } else if (
+      AGENT_CLIS.has(prog) &&
+      (prog !== "opencode" || args[0] === "run") &&
+      (prog !== "codex" || args.includes("exec")) &&
+      args.some((a, k) => (a.includes("$(") || a.includes("`")) && !/^--(?:append-)?system-prompt(?:-file)?$/.test(args[k - 1] ?? ""))
+    ) {
+      return `${prog} gets a prompt built by a command substitution the guard cannot read`
+    }
+  }
+  return null
 }
 
 // ---- entry ----
@@ -376,19 +534,29 @@ export function checkShell(line: string, ctx: ShellCtx): ShellHit | null {
   const P = parse(line)
   let W: Writes | null = null
   const writesOf = () => (W ??= writes(P))
-  // Order matters: the first match wins.
+  let CH: CodeHit | null | undefined
+  const codeIs = (rule: CodeHit["rule"]) => () => (CH === undefined ? (CH = codeFindings(P)) : CH)?.rule === rule
+  let why: string | null = null
+  // Order matters: the first match wins. opaque-exec is last: a visible rule's id is the better answer.
   const rules: Array<[keyof typeof MSG, () => boolean, string?]> = [
     ["harness-self", () => harnessSelf(P, line, ctx)],
     ["harness-self", () => P.decodedShell, DECODED_MSG],
-    ["ledger-write", () => ledgerWrite(writesOf(), ctx)],
+    ["ledger-write", () => ledgerWrite(writesOf(), ctx) || codeIs("ledger-write")()],
     ["harness-config-write", () => harnessConfigWrite(writesOf(), ctx)],
-    ["destructive-git", () => destructiveGit(P)],
-    ["merge-in-shell", () => mergeInShell(P, ctx)],
+    ["destructive-git", () => destructiveGit(P, line)],
+    ["merge-in-shell", () => mergeInShell(P, ctx) || codeIs("merge-in-shell")()],
     ["recursive-delete", () => recursiveDelete(P, ctx)],
+    [
+      "opaque-exec",
+      () => {
+        why = opaqueExec(P) ?? (codeIs("opaque-exec")() ? CH!.why : null)
+        return why !== null
+      },
+    ],
   ]
   for (const [ruleId, hit, message] of rules) {
     if (ctx.only && !ctx.only.includes(ruleId)) continue
-    if (hit()) return { ruleId, message: message ?? MSG[ruleId] }
+    if (hit()) return { ruleId, message: message ?? (ruleId === "opaque-exec" ? `${MSG[ruleId]} (${why})` : MSG[ruleId]) }
   }
   return null
 }

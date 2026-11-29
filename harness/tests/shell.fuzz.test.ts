@@ -165,7 +165,7 @@ describe("a command-running wrapper that the parser does not know", () => {
     )
   // FINDING (see docs/specs/harness-mutation.md): the guard allows `<runner> <destructive command>`.
   // Shrunk counterexample: line "stdbuf -o0 rm -rf /home/u/Developer/repos" -> allowed, expected recursive-delete.
-  test.failing("still denies the destructive command", prop)
+  test("still denies the destructive command", prop)
 
   test("does not deny a safe command", () =>
     fc.assert(
