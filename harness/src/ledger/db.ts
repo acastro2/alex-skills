@@ -39,6 +39,7 @@ export function setBusyTimeout(ms: number): void {
 }
 
 // Forward-only: each file NNN_name.sql runs once, in numeric order. One writer at a time.
+// The journal hash chain covers journal rows only, so a migration that touches other tables never breaks it.
 function migrate(db: Database): void {
   const files = readdirSync(MIGRATIONS)
     .filter((f) => /^\d+_.+\.sql$/.test(f))
@@ -50,7 +51,12 @@ function migrate(db: Database): void {
     for (const f of files) {
       const n = parseInt(f, 10)
       if (n <= version) continue
-      db.exec(readFileSync(join(MIGRATIONS, f), "utf8"))
+      try {
+        db.exec(readFileSync(join(MIGRATIONS, f), "utf8"))
+      } catch (e) {
+        // Idempotent ADD COLUMN: the column is already there (the file ran before the version was written). Keep ADD COLUMN files to one statement.
+        if (!/duplicate column name/i.test(String((e as Error).message))) throw e
+      }
       setMeta(db, "schema_version", String(n))
       version = n
     }

@@ -48,6 +48,8 @@ export interface SessionRow {
   started_at: number;
   ended_at: number | null;
   goal: string | null;
+  /** Objective of the session's latest open workstream (set with workstream_update), or null. */
+  objective: string | null;
   turn: number;
   nudges: number;
   state: SessionState;
@@ -495,6 +497,7 @@ function deriveSessions(db: Database, now: number): SessionRow[] {
       started_at: s.started_at,
       ended_at: s.ended_at,
       goal: sessionGoal(db, s.id, last.get(EVENTS.goal)?.seq),
+      objective: one<{ objective: string | null }>(db, "SELECT objective FROM workstreams WHERE owner_session_id = ? AND COALESCE(state, '') <> 'done' ORDER BY updated_at DESC, id DESC LIMIT 1", s.id)?.objective ?? null,
       turn,
       nudges,
       state,
@@ -1560,8 +1563,13 @@ export function buildSnapshot(db: Database, now = Date.now()): Snapshot {
 
   const live = sessions.filter((s) => s.state !== "ended");
   const attention: AttentionItem[] = [];
-  for (const q of inbox) attention.push({ view: "inbox", id: String(q.seq), tone: "amber", what: "Question waiting", detail: `${q.session_slug}: ${q.text}`, at: q.asked_at });
-  for (const x of live) if (x.stuck) attention.push({ view: "sessions", id: x.id, tone: "amber", what: "Stuck", detail: `${x.slug} after ${x.nudges} nudges`, at: x.last_event_at });
+  // The objective rides on the Needs-you detail, cut short, so Alex knows what a session is for before he opens it.
+  const objectiveOf = (sid: string) => {
+    const o = sessions.find((s) => s.id === sid)?.objective;
+    return o ? ` · Objective: ${o.length > 80 ? `${o.slice(0, 79)}…` : o}` : "";
+  };
+  for (const q of inbox) attention.push({ view: "inbox", id: String(q.seq), tone: "amber", what: "Question waiting", detail: `${q.session_slug}: ${q.text}${objectiveOf(q.session_id)}`, at: q.asked_at });
+  for (const x of live) if (x.stuck) attention.push({ view: "sessions", id: x.id, tone: "amber", what: "Stuck", detail: `${x.slug} after ${x.nudges} nudges${objectiveOf(x.id)}`, at: x.last_event_at });
   for (const w of worktrees) if (w.sync_state === "conflict") attention.push({ view: "worktrees", id: w.id, tone: "red", what: "Conflict", detail: `${w.branch ?? w.path}: ${w.conflict_files.length} file${w.conflict_files.length === 1 ? "" : "s"}${w.owner_session_id ? "" : ", no owner"}`, at: w.synced_at });
   const supersededRed = supersededBundles(db, (sid) => {
     const s = sid ? one<{ repo: string | null; cwd: string | null }>(db, "SELECT repo, cwd FROM sessions WHERE id = ?", sid) : null;

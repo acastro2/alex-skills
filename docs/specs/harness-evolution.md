@@ -603,6 +603,15 @@ Done when:
 - The canary finds a seeded bypass and leaves a failing test.
 - A compaction in a long session keeps its todos and workstream.
 
+## Workstream objective (Alex, 2026-11-28)
+
+Every reply opens with the overall objective and the current step, so Alex knows where he is on each turn and can switch context fast.
+
+- **Ledger.** `workstreams.objective`, a nullable column (migration `002_workstream_objective.sql`; the runner skips a duplicate column, so it is idempotent). `workstream_update` takes `objective`, one line, 200 characters at most. The live handoff shows `- Objective: ...` under each entry.
+- **Prompt hook.** Each user prompt, and the compact-state inject after a compaction, adds one line for the session's latest open workstream: `Workstream objective: <text>`, or `Workstream has no objective: set it with workstream_update (objective).` No line when the session has no open workstream.
+- **`stop-objective`** (stop, enforce). With an open workstream, the reply must start with `**Objective:** <text>` and carry `**Now:** <text>` on that line or the next. Else one send-back per turn: ``Open the reply with `**Objective:** <the objective>. **Now:** <current step>`.`` Skipped for a worker session (it reports to its parent), for a turn that only calls the question tool, and when there is no open workstream. Pure text check, no Jev.
+- **Dashboard.** `SessionRow.objective` is in the snapshot, and the Needs-you items (question waiting, stuck) end with `Objective: <first 80 characters>`.
+
 ## Later, end to end
 
 Not in this plan. Each needs its own spec.

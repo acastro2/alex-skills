@@ -48,6 +48,7 @@ export const RULES: Rule[] = [
   rule("stop-stale-state", "stop", "stop", "2"),
   rule("stop-false-cant", "stop", "stop", "2"),
   rule("stop-piecemeal", "stop", "stop", "9", "advise"), // Alex 2026-11-28: no piecemeal steps
+  rule("stop-objective", "stop", "stop", "9"), // Alex 2026-11-28: every reply opens with the objective and the current step
   rule("stop-resources", "stop", "stop", "9", "advise"), // Alex 2026-11-28: watch CPU, memory, leftover processes
   rule("spawn-model", "tool.before", "worker", "3"),
   rule("spawn-acceptance", "tool.before", "worker", "3"),

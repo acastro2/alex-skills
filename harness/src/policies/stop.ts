@@ -5,6 +5,7 @@ import { judge, type Question } from "../judgment.ts"
 import { mode } from "../ledger/registry.ts"
 import { scrub } from "../ledger/journal.ts"
 import { cleanupCheck, handoffProtocolCheck } from "./cleanup.ts"
+import { objectiveCheck } from "./objective.ts"
 import { processCheck } from "./processes.ts"
 import { overLimit } from "./resources.ts"
 import { turnOf, type Call, type Turn } from "../turn.ts"
@@ -253,6 +254,7 @@ export const STOP_CHECKS: StopCheck[] = [
   single("stop-processes", (c) => processCheck(c.env, c.reply)),
   single("stop-cleanup", (c) => cleanupCheck(c.env)),
   single("stop-handoff-protocol", (c) => handoffProtocolCheck(c.env, c.turn)),
+  single("stop-objective", (c) => objectiveCheck(c.env, c.reply, c.worker)),
   { name: "judgments", rules: ["stop-piecemeal", "stop-continue", "stop-state", "stop-stale-state", "stop-false-cant"], run: judgments },
 ]
 

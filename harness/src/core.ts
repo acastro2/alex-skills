@@ -10,6 +10,7 @@ import { repoOf } from "./policies/guard.ts"
 import { injections } from "./policies/inject.ts"
 import { afterTool } from "./policies/nudge.ts"
 import { endSessionProcesses, keptProcessLine, registerShellProcesses } from "./policies/processes.ts"
+import { objectiveLine } from "./policies/objective.ts"
 import { handlePrompt } from "./policies/prompt.ts"
 import { agentData, agentOf, endWorkerProcesses, lastProcId, staleInjections, workerStartData } from "./policies/staleworker.ts"
 import { stopChecks } from "./policies/stop.ts"
@@ -186,7 +187,7 @@ async function route(env: Env, off: boolean): Promise<Out> {
   switch (ev.event) {
     case "prompt": {
       const { context, out } = handlePrompt(env)
-      const text = joinContext([takeInbox(ev.session), ...context])
+      const text = joinContext([takeInbox(ev.session), ...context, off ? null : objectiveLine(db, ev.session)])
       const pending = q1<{ event: string }>(
         db,
         "select event from journal where session_id = ? and event in ('question.asked', 'question.answered') order by seq desc limit 1",

@@ -1,6 +1,7 @@
 // session.start after a compaction: put the session's state back from the ledger alone (D65).
 // Todos, workstream and next steps, worktree, owned processes. Under 1500 chars.
 import { mode } from "../ledger/registry.ts"
+import { objectiveLine } from "./objective.ts"
 import { latestTodos, q1, shortArg, type Env } from "./util.ts"
 
 const RULE = "compact-state"
@@ -28,6 +29,7 @@ export function compactState(env: Env): { text: string; ruleId: string } | null 
   )
   if (ws) {
     lines.push(`Workstream: ${clip(ws.title ?? ws.id, 100)} (${ws.state ?? "active"})`)
+    lines.push(objectiveLine(db, ev.session)!)
     const steps = db
       .query("select text from workstream_steps where workstream_id = ? and coalesce(state, '') != 'done' order by position, id limit 5")
       .all(ws.id) as { text: string }[]
