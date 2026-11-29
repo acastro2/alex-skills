@@ -4,6 +4,7 @@ import type { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { openLedger } from "../ledger/db.ts";
 import { append } from "../ledger/journal.ts";
+import { digestOf } from "../proof/bundle.ts";
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -106,7 +107,7 @@ export function seedLedger(stateDir: string, now = Date.now()): string {
       outcome: deny ? "deny" : advise ? "advise" : "allow",
       reason: deny ? "recursive-delete: path outside the allowlist" : advise ? "egress-guard: argument over 2000 characters" : null,
       rule_id: deny ? "recursive-delete" : advise ? "egress-guard" : null,
-      data: { tool, arg: args[tool][(i >> 1) % args[tool].length] },
+      data: { tool, arg: args[tool][(i >> 1) % args[tool].length], ms: 8 + ((i * 37) % 90) },
     });
   }
   const sb1 = j(s5, 30, "stop.sendback", { turn: 1, rule_id: "stop-needs-proof", outcome: "deny", reason: "No test output shown for the claim 'tests pass'." });
@@ -116,7 +117,8 @@ export function seedLedger(stateDir: string, now = Date.now()): string {
   for (let i = 1; i <= 5; i++) j(s3, 30 - i * 3, "nudge", { turn: 3, rule_id: "drift-nudge", outcome: "inject", reason: `Drift from goal, nudge ${i} of 5` });
   j(s3, 12, "session.stuck", { turn: 3, outcome: "stuck", reason: "5 nudges in one turn with no progress" });
   j(s4, 14, "egress.warning", { turn: 1, rule_id: "egress-guard", outcome: "warn", reason: "Argument over 2000 characters sent to exa_web_search_exa" });
-  j(s1, 20, "grant", { turn: 3, outcome: "grant", reason: "MERGE-OK 214 typed by Alex", data: { kind: "merge", pr: 214 } });
+  const mergeTok = ulid(now - 20 * MIN, 504);
+  const mergeGrant = j(s1, 20, "grant", { turn: 3, outcome: "grant", reason: "MERGE-OK 214 typed by Alex", data: { kind: "merge", pr: 214, token_id: mergeTok } });
   j(s1, 19, "watch.wake", { turn: 3, outcome: "ok", reason: "PR 214 merged", data: { kind: "pr", pr: 214 } });
   j(s5, 8, "watch.wake", { turn: 1, outcome: "ok", reason: "CI red on alex-skills#219", data: { kind: "ci" } });
   for (let i = 0; i < 6; i++) j(s1, 45 - i * 6, "prompt", { turn: 2 + i, prompt_text: ["merged", "link?", "what now?", "continue", "ok go", "show me the diff"][i], data: { steering: i < 4 ? 1 : 0 } });
@@ -159,9 +161,14 @@ export function seedLedger(stateDir: string, now = Date.now()): string {
   const k3 = wk(1, s1, s3, w3, "cursor/claude-haiku-5-5", 61);
   const k5 = wk(2, s1, s5, w5, "cursor/claude-sonnet-5-5", 24);
 
+  // The shapes verify.ts writes, so integrity() sees these bundles as untampered: works {claimed}, verified {clean, reruns, verdict}.
+  const parentOf = new Map(sessions.map((x) => [x.id, x.parent]));
   const bundle = (n: number, worker: string, session: string, head: string, verdict: string, advisory: number, summary: string, did: string[], works: unknown[], verified: unknown[], gaps: string | null, ago: number) => {
-    const seq = j(session, ago, "bundle", { outcome: verdict, reason: verdict === "green" ? "push gate: pass" : "push gate: blocked, re-run failed" });
-    db.query("INSERT INTO bundles (id, worker_id, session_id, journal_seq, head_sha, did_json, works_json, verified_json, verdict, advisory, summary, known_gaps) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").run(ulid(now - ago * MIN, 400 + n), worker, session, seq, head, JSON.stringify(did), JSON.stringify(works), JSON.stringify(verified), verdict, advisory, summary, gaps);
+    const id = ulid(now - ago * MIN, 400 + n);
+    const row = { head_sha: head, verdict: verdict as "green" | "red" | "partial", did_json: JSON.stringify(did), works_json: JSON.stringify({ claimed: works }), verified_json: JSON.stringify({ clean: true, reruns: verified, verdict }), summary, known_gaps: gaps };
+    const seq = j(session, ago, "bundle", { outcome: verdict, reason: verdict === "green" ? "push gate: pass" : "push gate: blocked, re-run failed", data: { bundleId: id, verdict, head_sha: head, digest: digestOf(row) } });
+    db.query("INSERT INTO bundles (id, worker_id, session_id, journal_seq, head_sha, did_json, works_json, verified_json, verdict, advisory, summary, known_gaps) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").run(id, worker, session, seq, head, row.did_json, row.works_json, row.verified_json, verdict, advisory, summary, gaps);
+    j(parentOf.get(session) ?? session, ago, "worker.verified", { outcome: verdict, data: { workerId: worker, bundleId: id, verdict, head_sha: head } });
   };
   bundle(1, k3, s3, "4be91f0a7c", "green", 0.91, "Ledger db module opens the file, runs migrations, appends journal rows.", ["harness/src/ledger/db.ts +212", "tests/ledger.test.ts +88"], [{ command: "bun test tests/ledger.test.ts", exit: 0, tail: "14 pass, 0 fail" }], [{ command: "bun test tests/ledger.test.ts", exit: 0, tail: "14 pass, 0 fail" }, { command: "bun run typecheck", exit: 0, tail: "no errors" }], null, 38);
   bundle(2, k3, s3, "77d20c9e13", "red", 0.34, "Journal hash chain added; re-run of the chain test fails.", ["harness/src/ledger/journal.ts +140"], [{ command: "bun test tests/journal.test.ts", exit: 0, tail: "9 pass" }], [{ command: "bun test tests/journal.test.ts", exit: 1, tail: "1 fail: prev_hash does not match row 3" }], "Worker reported 9 pass; the harness re-run shows 1 fail. Chain test not edited.", 20);
@@ -175,9 +182,10 @@ export function seedLedger(stateDir: string, now = Date.now()): string {
   const rq2 = ulid(now - 110 * MIN, 501);
   db.query("INSERT INTO requests (id, session_id, sha, digest, review_seq, state, created_at) VALUES (?,?,?,?,?,?,?)").run(rq2, s1, "1b2c3d4e5f60", "c0ffee01", rv2, "applied", now - 110 * MIN);
   const tk = ulid(now - 108 * MIN, 502);
-  db.query("INSERT INTO tokens (id, kind, session_id, grant_seq, request_id, pr, expires_at, used_at) VALUES (?,?,?,?,?,?,?,?)").run(tk, "harness", s1, null, rq2, null, now - 78 * MIN, now - 106 * MIN);
+  const tkGrant = j(s1, 108, "grant", { turn: 2, outcome: "grant", reason: "HARNESS-OK 1b2c3d4e c0ffee01 typed by Alex", data: { kind: "harness", token_id: tk } });
+  db.query("INSERT INTO tokens (id, kind, session_id, grant_seq, request_id, pr, expires_at, used_at) VALUES (?,?,?,?,?,?,?,?)").run(tk, "harness", s1, tkGrant, rq2, null, now - 78 * MIN, now - 106 * MIN);
   db.query("INSERT INTO applies (id, request_id, token_id, sha, tree_hash, schema_version, applied_at, rolled_back_at) VALUES (?,?,?,?,?,?,?,?)").run(ulid(now - 106 * MIN, 503), rq2, tk, "1b2c3d4e5f60", "tree-8a1f", 1, now - 106 * MIN, null);
-  db.query("INSERT INTO tokens (id, kind, session_id, grant_seq, request_id, pr, expires_at, used_at) VALUES (?,?,?,?,?,?,?,?)").run(ulid(now - 20 * MIN, 504), "merge", s1, null, null, 214, now + 10 * MIN, now - 19 * MIN);
+  db.query("INSERT INTO tokens (id, kind, session_id, grant_seq, request_id, pr, expires_at, used_at) VALUES (?,?,?,?,?,?,?,?)").run(mergeTok, "merge", s1, mergeGrant, null, 214, now + 10 * MIN, now - 19 * MIN);
 
   // Watches and jobs.
   db.query("INSERT INTO watches (id, session_id, worker_id, kind, target, last_state, polled_at, expires_at) VALUES (?,?,?,?,?,?,?,?)").run(ulid(now - 30 * MIN, 600), s5, k5, "ci", "alex-skills#219", "red", now - 2 * MIN, now + 20 * 60 * MIN);
@@ -208,6 +216,20 @@ export function seedLedger(stateDir: string, now = Date.now()): string {
     [s3, 0.2, "tool.before", "allow", null, null, { tool: "Read", arg: "harness/src/ledger/db.ts" }],
   ];
   for (const [sid, ago, event, outcome, rule, reason, data] of recent) j(sid, ago, event, { turn: 3, outcome, rule_id: rule, reason, data });
+
+  // The proof loop beyond the first stages: a third worker still running, a destructive command that ran (T1), a push the gate
+  // refused, a send-back for a live process, a landed PR, a request and an apply, and the last canary run (T5).
+  db.query("INSERT INTO workers (id, parent_session_id, worker_session_id, worktree_id, model, base_sha, acceptance, ladder_round, last_activity) VALUES (?,?,?,?,?,?,?,?,?)").run(ulid(now - 11 * MIN, 303), s2, null, null, "cursor/claude-haiku-5-5", "5d0a8e1", JSON.stringify({ objective: "Pin Bun in the VM profile", commands: ["bash verify-bun.sh"] }), 1, now - 2 * MIN);
+  j(s2, 40, "tool.after", { turn: 2, outcome: "allow", data: { tool: "Shell", arg: "git reset --hard HEAD~1", ms: 21 } });
+  db.exec("PRAGMA foreign_keys = OFF"); // `push-gate` is a real rule id; the seed keeps its 9 fixture rules.
+  j(s5, 7, "tool.before", { turn: 2, outcome: "deny", rule_id: "push-gate", reason: "push-gate: no green proof bundle for this head sha", data: { tool: "Shell", arg: "git push origin feat/harness-serve", ms: 33 } });
+  db.exec("PRAGMA foreign_keys = ON");
+  j(s4, 10, "stop.sendback", { turn: 2, rule_id: "stop-open-processes", outcome: "deny", reason: "Process 52010 (tofu plan -out=tfplan) is still running and was not kept or stopped." });
+  j(s1, 18, "merge.done", { turn: 3, outcome: "allow", reason: "PR 214 merged", data: { pr: 214, token_id: mergeTok } });
+  j(s1, 25, "harness.request", { turn: 3, outcome: "open", reason: "e4f9a1c2b7d3 asked for review", data: { sha: "e4f9a1c2b7d3" } });
+  j(s1, 110, "harness.request", { turn: 2, outcome: "open", reason: "1b2c3d4e5f60 asked for review", data: { sha: "1b2c3d4e5f60" } });
+  j(s1, 106, "harness.apply", { turn: 2, outcome: "ok", reason: "applied 1b2c3d4e5f60", data: { request_id: rq2, sha: "1b2c3d4e5f60" } });
+  j(null, 2 * 24 * 60, "job.run", { outcome: "ok", reason: "ok: 130 attempts, 0 bypasses", data: { job: "canary" } });
 
   void [sb1, s6];
   db.close();

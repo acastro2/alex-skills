@@ -3,6 +3,18 @@ import type { Snapshot, ViewId } from "../../src/serve/snapshot.ts";
 
 export type { Snapshot, ViewId };
 export type {
+  Dash2,
+  Dash2Bar,
+  Dash2Cat,
+  Dash2Edge,
+  Dash2Item,
+  Dash2Kpi,
+  Dash2Node,
+  Dash2Scope,
+  Dash2Stage,
+  Dash2Tone,
+} from "../../src/serve/snapshot.ts";
+export type {
   BundleRow,
   ChangeRow,
   CommandRun,

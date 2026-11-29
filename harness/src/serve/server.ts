@@ -1,7 +1,7 @@
 // `harness serve`: the page, a JSON API, server-sent events and actions. Binds 127.0.0.1 only.
 import type { Database } from "bun:sqlite";
 import { statSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ACTIONS, runAction, type ActionName } from "./actions.ts";
 import { Auth, AuthError, FRESH_ACTIONS, SESSION_MS, sharedPasskeyPath } from "./auth.ts";
 import { openDatabase } from "./db.ts";
@@ -79,8 +79,16 @@ export function createApp(opts: AppOptions): App {
   let lastSig = "";
 
   // The signature includes the sample time, so a new machine sample also sends a frame.
+  // The precision report is a file beside the ledger, so a new label report must also move the signature (T2 tile).
+  const reportMtime = () => {
+    try {
+      return statSync(join(dirname(db.filename), "precision", "report.json")).mtimeMs;
+    } catch {
+      return 0;
+    }
+  };
   const signature = () =>
-    `${maxSeq(db)}:${(db.query("PRAGMA data_version").get() as { data_version: number }).data_version}:${opts.resources?.()?.at ?? 0}`;
+    `${maxSeq(db)}:${(db.query("PRAGMA data_version").get() as { data_version: number }).data_version}:${opts.resources?.()?.at ?? 0}:${reportMtime()}`;
 
   function withResources(snapshot: Snapshot): Snapshot {
     const r = opts.resources?.() ?? null;

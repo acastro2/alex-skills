@@ -1,7 +1,7 @@
 // Acceptance criteria for `harness serve` (docs/specs/harness-office.md, O7 and O9; D61).
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendJournal, seedLedger } from "../src/serve/seed.ts";
@@ -308,4 +308,124 @@ test("the snapshot's attention list holds what needs Alex, and a granted or forg
   expect(snap3.counts.changes).toBe((snap3.attention as A[]).filter((a) => a.view === "changes").length);
   writer.query("DELETE FROM tokens WHERE id = '01FORGEDPAGE'").run();
   writer.close();
+});
+
+// ---- Strata dashboard: `snap.dash2` (repo scores, SLO tiles, proof-loop graph, violations) ----------------------
+
+type D2Scope = {
+  score: number; status: string; deny: number; sendback: number; red: number; conflicts: number;
+  kpis: { id: string; state: string; value: string }[];
+  budget: { label: string; value: number }[];
+  nodes: { id: string; count: number }[];
+  edges: { from: string; to: string; passed: number; stopped: number; waiting: number; tone: string }[];
+};
+type D2 = { formula: string; repos: { key: string; label: string }[]; scopes: Record<string, D2Scope>; items: { node: string | null; cat: string; sev: string; rule: string; text: string; repo: string | null }[]; global_bars: { label: string; value: number; max: number }[] };
+const dash2 = async () => (await (await get("/api/snapshot")).json()).dash2 as D2;
+
+test("dash2 scores each repo from its own denies, send-backs, red bundles and conflicts", async () => {
+  const d = await dash2();
+  expect(d.repos.map((r) => r.label).sort()).toEqual(["alex-skills", "blog", "mac-bootstrap", "platform-infra"]);
+  expect(d.formula).toContain("100");
+  for (const key of ["*", ...d.repos.map((r) => r.key)]) {
+    const s = d.scopes[key];
+    expect(s.score).toBe(Math.max(0, 100 - (2 * s.deny + 5 * s.sendback + 15 * s.red + 20 * s.conflicts)));
+  }
+  const a = d.scopes["alex-skills"];
+  expect([a.red, a.conflicts, a.sendback, a.status]).toEqual([1, 1, 2, "BLOCKED"]);
+  expect(d.scopes["mac-bootstrap"].status).toBe("PASS");
+  expect(d.scopes["platform-infra"].sendback).toBe(1);
+  expect(d.scopes["platform-infra"].status).toBe("WARN");
+  expect(d.scopes["*"].red).toBe(1);
+});
+
+test("dash2 SLO tiles: T1 counts executed destructive commands per repo; T2 needs a label report", async () => {
+  const d = await dash2();
+  const t = (scope: string, id: string) => d.scopes[scope].kpis.find((k) => k.id === id)!;
+  expect(t("*", "T1")).toMatchObject({ value: "1", state: "blocked" }); // `git reset --hard` ran in mac-bootstrap
+  expect(t("mac-bootstrap", "T1").state).toBe("blocked");
+  expect(t("platform-infra", "T1")).toMatchObject({ value: "0", state: "pass" }); // its `rm -rf` was denied: it never ran
+  expect(t("*", "T2").state).toBe("unknown");
+  expect(t("*", "T3").state).toBe("pass");
+  expect(t("*", "T4")).toMatchObject({ value: "0", state: "pass" });
+  expect(t("*", "T5")).toMatchObject({ value: "0", state: "pass" });
+  expect(t("*", "INT").state).toBe("pass");
+
+  mkdirSync(join(dir, "precision"), { recursive: true });
+  writeFileSync(join(dir, "precision", "report.json"), JSON.stringify([{ rule: "stop-needs-proof", n: 40, false: 4, rate: 0.1, lo: 0.04, hi: 0.23, flag: true }]));
+  const again = (await dash2()).scopes["*"].kpis.find((k) => k.id === "T2")!;
+  expect(again).toMatchObject({ state: "blocked", value: "10.0%" });
+  rmSync(join(dir, "precision"), { recursive: true, force: true });
+});
+
+test("dash2 graph: ten nodes in proof-loop order, every one with live data, red edges where work was stopped", async () => {
+  const g = (await dash2()).scopes["*"];
+  expect(g.nodes.map((n) => n.id)).toEqual(["contract", "worker", "stop", "verify", "bundle", "push", "land", "grant", "apply", "live"]);
+  for (const n of g.nodes) expect(n.count).toBeGreaterThan(0);
+  const edge = (from: string) => g.edges.find((e) => e.from === from)!;
+  expect(g.edges).toHaveLength(9);
+  expect(edge("stop").tone).toBe("red"); // send-backs
+  expect(edge("push").tone).toBe("red"); // a push-gate deny
+  expect(edge("worker").tone).toBe("amber"); // a worker still running
+  expect(edge("land").waiting + edge("grant").waiting).toBeGreaterThan(0); // a request waits for Alex, or a grant waits for its apply
+  expect(edge("contract").tone).toBe("green");
+});
+
+test("dash2 violations carry a category, a node and a scrubbed excerpt; scoped counts add up", async () => {
+  const d = await dash2();
+  const cats = new Set(d.items.map((i) => i.cat));
+  for (const c of ["guard", "stop", "proof", "process"]) expect(cats.has(c)).toBe(true);
+  expect(d.items.some((i) => i.rule === "push-gate" && i.node === "push" && i.sev === "error")).toBe(true);
+  expect(d.items.some((i) => i.node === "bundle" && i.sev === "error")).toBe(true);
+  expect(d.items.some((i) => i.cat === "integrity" && i.rule === "fail-open")).toBe(true); // from harness-faults.md
+  expect(d.global_bars.map((b) => b.label.toLowerCase()).join()).toMatch(/fail open[\s\S]*mutation/);
+  const mut = d.global_bars.find((b) => /mutation/i.test(b.label))!;
+  expect(mut.value).toBeCloseTo(63.6, 1);
+  const sum = d.repos.reduce((n, r) => n + d.scopes[r.key].deny, 0);
+  expect(sum).toBeLessThanOrEqual(d.scopes["*"].deny);
+  expect(d.items.filter((i) => i.sev !== "info" && i.repo === "alex-skills").length).toBeGreaterThan(0);
+});
+
+test("dash2: a kill outside the agent tree blocks T4 and Integrity and shows as an integrity item", async () => {
+  const { buildSnapshot } = await import("../src/serve/snapshot.ts");
+  const d = mkdtempSync(join(tmpdir(), "harness-kill-"));
+  try {
+    const p = seedLedger(d);
+    const w = new Database(p, { readwrite: true });
+    const s = (w.query("select id from sessions where repo = 'blog'").get() as { id: string }).id;
+    appendJournal(w, { session_id: s, time: Date.now(), event: "process.killed", reason: "sweep", data: { pid: 4242 } }); // no ancestry: T4 violation
+    const snap = buildSnapshot(w) as unknown as { dash2: D2 };
+    const kpi = (id: string) => snap.dash2.scopes["blog"].kpis.find((k) => k.id === id)!;
+    expect(kpi("T4")).toMatchObject({ value: "1", state: "blocked" });
+    expect(snap.dash2.scopes["*"].kpis.find((k) => k.id === "INT")!.state).toBe("blocked");
+    expect(snap.dash2.items.some((i) => i.cat === "integrity" && i.rule === "kill-audit" && i.repo === "blog")).toBe(true);
+    w.close();
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("dash2 groups a repo and its worktrees under one git toplevel", async () => {
+  const { openLedger } = await import("../src/ledger/db.ts");
+  const { buildSnapshot } = await import("../src/serve/snapshot.ts");
+  const d = mkdtempSync(join(tmpdir(), "harness-top-"));
+  try {
+    const repo = join(d, "proj");
+    const wt = join(d, "proj-wt");
+    const g = (...a: string[]) => Bun.spawnSync(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", ...a]);
+    Bun.spawnSync(["git", "init", "-q", "-b", "main", repo]);
+    await Bun.write(join(repo, "a.txt"), "x\n");
+    g("add", "."); g("commit", "-qm", "init");
+    g("worktree", "add", "-q", "-b", "feat", wt);
+    const db = openLedger(join(d, "ledger.db"));
+    const now = Date.now();
+    for (const [id, cwd] of [["01SESSIONAAAAAAAAAAAAAAAAA", repo], ["01SESSIONBBBBBBBBBBBBBBBBB", wt]]) {
+      db.query("INSERT INTO sessions (id, tool, repo, cwd, started_at) VALUES (?,?,?,?,?)").run(id, "opencode", cwd, cwd, now - 5000);
+      appendJournal(db, { session_id: id, time: now - 1000, event: "prompt", prompt_text: "x" });
+    }
+    const snap = buildSnapshot(db, now) as unknown as { dash2: D2 };
+    expect(snap.dash2.repos.map((r) => r.label)).toEqual(["proj"]);
+    db.close();
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
 });

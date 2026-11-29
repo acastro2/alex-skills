@@ -1,77 +1,314 @@
-// The dashboard: the home route. One screen of panels, all fed by the same snapshot the stream sends.
-// The page is built once. Each snapshot patches the panels in place: a panel changes only when its data changed,
-// the journal tail appends rows instead of re-rendering, and scroll position and focus survive an update.
-import { h, icon, timeEl } from "../dom.ts";
-import type { BundleRow, Ctx, JobRow, ProcessRow, SessionRow, TailKind, TailRow, ViewName, WorktreeRow } from "../ctx.ts";
+// The dashboard (Strata): the home route. A repo rail with scores, the SLO tiles, thin bars, the proof loop drawn live,
+// and the violations list. Everything comes from `snap.dash2`, which the server computes once per snapshot.
+// The page is built once. Each snapshot patches a host only when its data changed (put), so scroll and focus survive.
+import { h, timeEl } from "../dom.ts";
+import type { Ctx, Dash2, Dash2Bar, Dash2Cat, Dash2Edge, Dash2Item, Dash2Kpi, Dash2Node, Dash2Scope, Dash2Stage, Dash2Tone } from "../ctx.ts";
 import { hashFor } from "../ctx.ts";
-import { btn, chip, grantUntil, lineChart, stateChip, type Tone } from "../parts.ts";
+import { chip, grantUntil, type Tone } from "../parts.ts";
 import { grantMergeButton } from "./changes.ts";
-import { fmtGb, fmtMem, fmtPct, memPct, reasonsBox } from "./machine.ts";
-import { onThemeChange, renderOffice, signals } from "./office.ts";
+import { signals } from "./office.ts";
 
-// ---------------------------------------------------------------- panel frame
-
-interface Panel {
-  el: HTMLElement;
-  meta: HTMLElement;
-  body: HTMLElement;
-  scroll: number;
-}
+// ---------------------------------------------------------------- patching
 
 const sigs = new WeakMap<HTMLElement, string>();
 
 /** Rebuild a host's children only when its data changed. Keeps scroll position and the focused item. */
-function put(host: HTMLElement, sig: string, build: () => Node[]): void {
+function put(host: HTMLElement, sig: string, build: () => Array<Node | null | false>): void {
   if (sigs.get(host) === sig) return;
   sigs.set(host, sig);
   const top = host.scrollTop;
-  const active = document.activeElement as HTMLElement | null;
-  const key = active && host.contains(active) ? active.dataset.k ?? null : null;
-  host.replaceChildren(...build());
+  const active = document.activeElement as HTMLElement | SVGElement | null;
+  const key = active && host.contains(active) ? (active as HTMLElement).dataset.k ?? null : null;
+  host.replaceChildren(...build().filter((n): n is Node => !!n));
   host.scrollTop = top;
   if (key) host.querySelector<HTMLElement>(`[data-k="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
 }
 
-function panel(cls: string, title: string, view: ViewName | null): Panel {
-  const id = `ph-${cls}`;
-  const meta = h("span", { class: "ph-meta" });
-  const heading = view ? h("a", { class: "ph-link", href: hashFor(view), title: `Open ${title}` }, h("span", null, title), icon("chevron", 13)) : h("span", null, title);
-  const body = h("div", { class: "pb" });
-  const el = h("section", { class: `panel p-${cls}`, "aria-labelledby": id }, h("header", { class: "ph" }, h("h2", { class: "ph-title", id }, heading), meta), body);
-  const p: Panel = { el, meta, body, scroll: 0 };
-  body.addEventListener("scroll", () => {
-    if (body.isConnected) p.scroll = body.scrollTop;
-  }, { passive: true });
-  return p;
+const NS = "http://www.w3.org/2000/svg";
+type SvgKid = Node | string | null | false;
+function s(tag: string, props: Record<string, string | number | null | undefined> | null, ...kids: SvgKid[]): SVGElement {
+  const el = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(props ?? {})) if (v !== null && v !== undefined) el.setAttribute(k, String(v));
+  for (const k of kids) if (k !== null && k !== false) el.append(typeof k === "string" ? document.createTextNode(k) : k);
+  return el;
 }
 
-const note = (text: string): HTMLElement => h("p", { class: "pb-empty dim" }, text);
-const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const plain = (...kids: Array<string | null>): Node => document.createTextNode(kids.filter(Boolean).join(" · "));
+const dim = (text: string): HTMLElement => h("span", { class: "dim" }, text);
+const cut = (t: string, n: number): string => (t.length > n ? `${t.slice(0, n - 1)}\u2026` : t);
 
-// ---------------------------------------------------------------- the panels
+// ---------------------------------------------------------------- local state (not in the URL, except the repo)
 
-const needs = panel("needs", "Needs you", "inbox");
-const sessions = panel("sessions", "Live sessions", "sessions");
-const tailP = panel("tail", "Journal tail", "journal");
-const health = panel("health", "Harness health", "rules");
-const procs = panel("proc", "Processes", "sessions");
-const trees = panel("wt", "Worktrees", "worktrees");
-const bundles = panel("bundles", "Proof bundles", "bundles");
-const jobs = panel("jobs", "Jobs", "jobs");
-const mach = panel("mach", "Machine", "machine");
-const figSlot = h("section", { class: "panel p-fig", "aria-label": "Office figure" }, h("h2", { class: "sr" }, "Office figure"));
+type SevFilter = "all" | "error" | "warn";
+const view = { node: null as Dash2Stage | null, cat: "all" as Dash2Cat | "all", sev: "all" as SevFilter };
+let lastCtx: Ctx | null = null;
+let lastWide: boolean | null = null;
 
-const col = (n: number, ...kids: HTMLElement[]) => h("div", { class: `dcol dcol-${n}` }, ...kids);
+const isWide = (): boolean => window.innerWidth >= 2000;
+
+function repaint(): void {
+  if (lastCtx) paint(lastCtx);
+}
+
+// ---------------------------------------------------------------- the frame
+
+const head = h("header", { class: "st-head" });
+const repoBody = h("nav", { class: "st-repos", "aria-label": "Repos" });
+const repoPanel = h("section", { class: "panel st-repopanel", "aria-labelledby": "st-repos-h" }, h("header", { class: "ph" }, h("h2", { class: "ph-title", id: "st-repos-h" }, "Repos"), h("span", { class: "ph-meta dim" }, "last 24 h")), repoBody);
+const kpiBody = h("div", { class: "st-kpis", role: "list" });
+const barBudget = h("div", { class: "pb st-bars" });
+const barStrength = h("div", { class: "pb st-bars" });
+const graphMeta = h("span", { class: "ph-meta" });
+const graphBody = h("div", { class: "st-graph" });
+const needsMeta = h("span", { class: "ph-meta" });
+const needsBody = h("div", { class: "st-needs" });
+const violMeta = h("span", { class: "ph-meta" });
+const violTools = h("div", { class: "st-tools" });
+const violBody = h("div", { class: "st-viol", tabindex: "0", role: "region", "aria-label": "Violations" });
+
+const plate = (cls: string, id: string, title: string, meta: HTMLElement | null, ...body: HTMLElement[]) =>
+  h("section", { class: `panel ${cls}`, "aria-labelledby": id }, h("header", { class: "ph" }, h("h2", { class: "ph-title", id }, title), meta), ...body);
+
 const root = h(
   "div",
-  { class: "view dash" },
+  { class: "view strata" },
   h("h1", { class: "sr", id: "view-h" }, "Dashboard"),
-  col(1, needs.el, health.el, jobs.el),
-  col(2, sessions.el, procs.el),
-  col(3, mach.el, tailP.el),
-  col(4, figSlot, trees.el, bundles.el),
+  head,
+  repoPanel,
+  h(
+    "div",
+    { class: "st-center" },
+    kpiBody,
+    h("div", { class: "st-bar-row" }, plate("st-p-budget", "st-budget-h", "Rule budget use", null, barBudget), plate("st-p-strength", "st-strength-h", "Harness strength", null, barStrength)),
+    plate("st-p-graph", "st-graph-h", "Proof loop", graphMeta, graphBody),
+    plate("st-p-needs", "st-needs-h", "Needs you", needsMeta, needsBody),
+  ),
+  plate("st-p-viol", "st-viol-h", "Violations", violMeta, violTools, violBody),
 );
+
+// ---------------------------------------------------------------- helpers
+
+const STATE_TONE: Record<Dash2Kpi["state"], Tone> = { pass: "green", blocked: "red", unknown: "neutral" };
+const STATE_WORD: Record<Dash2Kpi["state"], string> = { pass: "PASS", blocked: "BLOCKED", unknown: "NO DATA" };
+const STATUS_TONE: Record<Dash2Scope["status"], Tone> = { PASS: "green", WARN: "neutral", BLOCKED: "red" };
+const TONE_CLASS = (t: Dash2Tone | "idle"): string => (t === "neutral" ? "idle" : t);
+
+const repoHash = (key: string): string => (key === "*" ? "#/" : `#/?repo=${encodeURIComponent(key)}`);
+
+function pickScope(d: Dash2, repo: string | undefined): string {
+  return repo && d.scopes[repo] ? repo : "*";
+}
+
+// ---------------------------------------------------------------- header
+
+function paintHead(ctx: Ctx, d: Dash2, key: string): void {
+  const live = ctx.snap.views.sessions.filter((x) => x.state !== "ended").length;
+  const need = signals(ctx).length;
+  const int = d.scopes["*"].kpis.find((k) => k.id === "INT");
+  const mut = d.global_bars.find((b) => b.label === "Mutation score");
+  const repoLabel = key === "*" ? "All repos" : key;
+  put(head, JSON.stringify([ctx.snap.harness.on, live, need, int?.state, mut?.value, repoLabel, ctx.snap.seq, ctx.snap.host]), () => [
+    h("div", { class: "st-title" }, h("span", { class: "st-name" }, repoLabel), h("span", { class: "dim" }, `${ctx.snap.host} \u00b7 seq ${ctx.snap.seq}`)),
+    h(
+      "div",
+      { class: "st-chips" },
+      chip(ctx.snap.harness.on ? "green" : "red", ctx.snap.harness.on ? "harness on" : "harness off"),
+      chip("neutral", `${live} live ${live === 1 ? "session" : "sessions"}`),
+      need ? h("a", { class: "chip chip-amber st-chip-link", href: hashFor("inbox") }, `${need} need${need === 1 ? "s" : ""} you`) : chip("neutral", "nothing needs you"),
+      int ? chip(STATE_TONE[int.state], `ledger ${int.value}`) : null,
+      mut ? chip("neutral", `mutation ${mut.value}%`) : null,
+      chip("neutral", `window ${Math.round(d.window_ms / 3_600_000)} h`),
+    ),
+  ]);
+}
+
+// ---------------------------------------------------------------- repo rail
+
+function paintRepos(d: Dash2, key: string): void {
+  const rows: { key: string; label: string }[] = [{ key: "*", label: "All repos" }, ...d.repos.map((r) => ({ key: r.key, label: r.label }))];
+  put(repoBody, JSON.stringify([rows.map((r) => [r.key, d.scopes[r.key].score, d.scopes[r.key].status]), key, d.formula]), () =>
+    rows.map((r) => {
+      const sc = d.scopes[r.key];
+      const cur = r.key === key;
+      return h(
+        "a",
+        {
+          class: `st-repo st-${sc.status.toLowerCase()}${cur ? " is-current" : ""}`,
+          href: repoHash(r.key),
+          "aria-current": cur ? "page" : null,
+          "data-k": `repo:${r.key}`,
+          title: `${r.label}: score ${sc.score}. ${d.formula}`,
+        },
+        h("span", { class: "st-repo-name" }, r.label),
+        h("span", { class: "st-repo-score mono" }, String(sc.score)),
+        h("span", { class: "st-repo-bar", "aria-hidden": "true" }, h("span", { class: "st-repo-fill", style: `width:${sc.score}%` })),
+        h("span", { class: "st-repo-meta" }, chip(STATUS_TONE[sc.status], sc.status)),
+        h("span", { class: "st-repo-counts dim" }, `${sc.deny} deny \u00b7 ${sc.sendback} send-back \u00b7 ${sc.red} red \u00b7 ${sc.conflicts} conflict`),
+      );
+    }),
+  );
+}
+
+// ---------------------------------------------------------------- SLO tiles
+
+function paintKpis(d: Dash2, scope: Dash2Scope, key: string): void {
+  put(kpiBody, JSON.stringify([scope.kpis, key === "*"]), () =>
+    scope.kpis.map((k) =>
+      h(
+        "div",
+        { class: `st-kpi st-kpi-${k.state}`, role: "listitem", title: k.detail },
+        h("div", { class: "st-kpi-top" }, h("span", { class: "st-kpi-id mono" }, k.id), chip(STATE_TONE[k.state], STATE_WORD[k.state])),
+        h("div", { class: "st-kpi-label" }, k.label),
+        h("div", { class: "st-kpi-val" }, k.value),
+        h("div", { class: "st-kpi-sub" }, h("span", { class: "dim" }, `target ${k.target}`), key !== "*" && !k.scoped ? h("span", { class: "dim" }, "all repos") : null),
+        h("div", { class: "st-kpi-detail dim" }, k.detail),
+      ),
+    ),
+  );
+}
+
+// ---------------------------------------------------------------- bars
+
+function bar(b: Dash2Bar): HTMLElement {
+  const pct = b.max > 0 ? Math.max(0, Math.min(100, (b.value / b.max) * 100)) : 0;
+  return h(
+    "div",
+    { class: "st-bar", title: b.note },
+    h("div", { class: "st-bar-top" }, h("span", { class: "st-bar-label mono" }, b.label), h("span", { class: "st-bar-val mono" }, Number.isInteger(b.value) ? String(b.value) : b.value.toFixed(1))),
+    h("div", { class: "st-bar-track", role: "img", "aria-label": `${b.label}: ${b.value} of ${b.max}. ${b.note}` }, h("span", { class: `st-bar-fill st-tone-${b.tone}`, style: `width:${pct}%` })),
+    h("div", { class: "st-bar-note dim" }, b.note),
+  );
+}
+
+/** The fail-open bar is 9 cells: one per guard rule, red where it fails open. */
+function cells(b: Dash2Bar): HTMLElement {
+  const deny = b.max - b.value;
+  return h(
+    "div",
+    { class: "st-bar", title: b.note },
+    h("div", { class: "st-bar-top" }, h("span", { class: "st-bar-label mono" }, b.label), h("span", { class: "st-bar-val mono" }, `${b.value} of ${b.max}`)),
+    h(
+      "div",
+      { class: "st-cells", role: "img", "aria-label": `${b.note}. ${b.value} of ${b.max} fail open.` },
+      Array.from({ length: b.max }, (_, i) => h("span", { class: `st-cell ${i < deny ? "is-closed" : "is-open"}` })),
+    ),
+    h("div", { class: "st-bar-note dim" }, `${b.note} (green: still denies, red: fails open)`),
+  );
+}
+
+function paintBars(d: Dash2, scope: Dash2Scope, key: string): void {
+  put(barBudget, JSON.stringify([scope.budget, key]), () =>
+    scope.budget.length ? scope.budget.map(bar) : [h("p", { class: "pb-empty dim" }, "No rule denied or sent anything back in the last 24 h.")],
+  );
+  put(barStrength, JSON.stringify(d.global_bars), () =>
+    d.global_bars.length ? d.global_bars.map((b) => (b.label.includes("fail open") ? cells(b) : bar(b))) : [h("p", { class: "pb-empty dim" }, "docs/specs/harness-faults.md and harness-mutation.md are not readable here.")],
+  );
+}
+
+// ---------------------------------------------------------------- the proof loop
+
+interface Geo {
+  w: number;
+  h: number;
+  nw: number;
+  nh: number;
+  cols: number;
+  gx: number;
+  gy: number;
+}
+
+const WIDE: Geo = { w: 1100, h: 330, nw: 176, nh: 92, cols: 5, gx: 55, gy: 82 };
+const NARROW: Geo = { w: 540, h: 540, nw: 230, nh: 72, cols: 2, gx: 80, gy: 28 };
+
+function place(g: Geo, i: number): { x: number; y: number } {
+  const row = Math.floor(i / g.cols);
+  const c = i % g.cols;
+  const col = row % 2 === 0 ? c : g.cols - 1 - c; // the loop snakes: it reads left to right, then back
+  return { x: 10 + col * (g.nw + g.gx), y: 10 + row * (g.nh + g.gy) };
+}
+
+function nodeEl(g: Geo, wide: boolean, n: Dash2Node, i: number): SVGElement {
+  const { x, y } = place(g, i);
+  const on = view.node === n.id;
+  const el = s(
+    "g",
+    {
+      class: `gn gn-${TONE_CLASS(n.tone)}${on ? " is-on" : ""}`,
+      tabindex: 0,
+      role: "button",
+      "aria-pressed": String(on),
+      "aria-label": `${n.label}: ${n.count}. ${n.sub}. Press to list its items.`,
+      "data-k": `node:${n.id}`,
+    },
+    s("title", null, `${n.label}: ${n.count}. ${n.sub}`),
+    s("rect", { class: "gn-box", x, y, width: g.nw, height: g.nh, rx: 2 }),
+    s("rect", { class: "gn-edge", x, y, width: 4, height: g.nh }),
+    s("text", { class: "gn-label", x: x + 16, y: y + 24 }, n.label),
+    wide ? s("text", { class: "gn-count", x: x + 16, y: y + 58 }, String(n.count)) : s("text", { class: "gn-count", x: x + g.nw - 14, y: y + 30, "text-anchor": "end" }, String(n.count)),
+    s("text", { class: "gn-sub", x: x + 16, y: y + g.nh - 10 }, cut(n.sub, wide ? 26 : 34)),
+  );
+  const pick = (): void => {
+    view.node = view.node === n.id ? null : n.id;
+    repaint();
+  };
+  el.addEventListener("click", pick);
+  el.addEventListener("keydown", (e) => {
+    if ((e as KeyboardEvent).key === "Enter" || (e as KeyboardEvent).key === " ") {
+      e.preventDefault();
+      pick();
+    }
+  });
+  return el;
+}
+
+function edgeEl(g: Geo, from: number, e: Dash2Edge | undefined): SVGElement[] {
+  const a = place(g, from);
+  const b = place(g, from + 1);
+  const tone = e?.tone ?? "idle";
+  const cls = `ge ge-${TONE_CLASS(tone)}`;
+  let x1: number, y1: number, x2: number, y2: number, lx: number, ly: number, anchor = "middle";
+  if (a.y === b.y) {
+    const right = b.x > a.x;
+    x1 = right ? a.x + g.nw : a.x;
+    x2 = right ? b.x : b.x + g.nw;
+    y1 = y2 = a.y + g.nh / 2;
+    lx = (x1 + x2) / 2;
+    ly = y1 - 8;
+  } else {
+    x1 = x2 = a.x + g.nw / 2;
+    y1 = a.y + g.nh;
+    y2 = b.y;
+    lx = x1 + 10;
+    ly = (y1 + y2) / 2 + 4;
+    anchor = "start";
+  }
+  const n = e ? (e.stopped > 0 ? e.stopped : e.waiting > 0 ? e.waiting : e.passed) : 0;
+  const word = e ? (e.stopped > 0 ? "stopped" : e.waiting > 0 ? "waiting" : "passed") : "";
+  return [
+    s("line", { class: cls, x1, y1, x2: x2 - (x2 > x1 ? 2 : x2 < x1 ? -2 : 0), y2: y2 - (y2 > y1 ? 2 : 0), "marker-end": `url(#ga-${TONE_CLASS(tone)})` }, s("title", null, e ? `passed ${e.passed}, stopped ${e.stopped}, waiting ${e.waiting}` : "no data")),
+    n > 0 ? s("text", { class: `ge-n ge-n-${TONE_CLASS(tone)}`, x: lx, y: ly, "text-anchor": anchor }, String(n), s("title", null, word)) : null,
+  ].filter((x): x is SVGElement => x !== null);
+}
+
+function paintGraph(scope: Dash2Scope): void {
+  const wide = isWide();
+  const g = wide ? WIDE : NARROW;
+  const stopped = scope.edges.reduce((t, e) => t + e.stopped, 0);
+  const waiting = scope.edges.reduce((t, e) => t + e.waiting, 0);
+  put(graphMeta, JSON.stringify([stopped, waiting]), () => [
+    h("span", { class: "st-key" }, h("i", { class: "st-sw st-sw-green" }), "passed"),
+    h("span", { class: "st-key" }, h("i", { class: "st-sw st-sw-red" }), `stopped ${stopped}`),
+    h("span", { class: "st-key" }, h("i", { class: "st-sw st-sw-amber" }), `waiting ${waiting}`),
+  ]);
+  put(graphBody, JSON.stringify([scope.nodes, scope.edges, view.node, wide]), () => {
+    const markers = (["green", "red", "amber", "idle"] as const).map((t) =>
+      s("marker", { id: `ga-${t}`, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" }, s("path", { class: `gm gm-${t}`, d: "M0 0L10 5L0 10z" })),
+    );
+    const edges = scope.nodes.slice(0, -1).flatMap((n, i) => edgeEl(g, i, scope.edges.find((e) => e.from === n.id)));
+    const nodes = scope.nodes.map((n, i) => nodeEl(g, wide, n, i));
+    const svg = s("svg", { class: "st-svg", viewBox: `0 0 ${g.w} ${g.h}`, preserveAspectRatio: "xMidYMid meet", role: "group", "aria-label": "The proof loop, from contract to pinned hooks live" }, s("defs", null, ...markers), ...edges, ...nodes);
+    return [svg];
+  });
+}
 
 // ---------------------------------------------------------------- needs you
 
@@ -81,483 +318,123 @@ function paintNeeds(ctx: Ctx): void {
   const ready = ctx.snap.pr_watches.filter((w) => w.state?.toUpperCase() === "OPEN" && w.review === "APPROVED" && !w.failed.length && w.pr !== null && w.session_id);
   const grantedUntil = (w: (typeof ready)[number]) => grantUntil(`merge:${w.pr}:${w.session_id}`, w.granted);
   const total = list.length + ready.filter((w) => grantedUntil(w) === null).length;
-  put(needs.meta, String(total), () => [total ? chip("amber", String(total)) : h("span", { class: "dim" }, "none")]);
-  put(needs.body, JSON.stringify([list, ready.map((w) => [w.id, w.pr, w.session_id, ctx.ui.pending.has(`merge:${w.pr}:${w.session_id}`), grantedUntil(w) === null ? null : Math.ceil(((grantedUntil(w) as number) - ctx.now) / 60_000)])]), () => {
-    const mergeRows = ready.map((w) =>
-      h(
-        "div",
-        { class: "need-merge" },
-        h("span", { class: "need-head" }, chip("green", "ready to merge")),
-        h("span", { class: "need-text" }, `${w.target} is approved and its checks pass.`),
-        grantMergeButton(ctx, w.pr as number, w.session_id as string, w.granted, "Grant merge"),
-      ),
+  put(needsMeta, String(total), () => [total ? chip("amber", String(total)) : h("span", { class: "dim" }, "none")]);
+  put(needsBody, JSON.stringify([list, ready.map((w) => [w.id, w.pr, w.session_id, ctx.ui.pending.has(`merge:${w.pr}:${w.session_id}`), grantedUntil(w) === null ? null : Math.ceil(((grantedUntil(w) as number) - ctx.now) / 60_000)])]), () => {
+    const merges = ready.map((w) =>
+      h("div", { class: "need-merge" }, h("span", { class: "need-head" }, chip("green", "ready to merge")), h("span", { class: "need-text" }, `${w.target} is approved and its checks pass.`), grantMergeButton(ctx, w.pr as number, w.session_id as string, w.granted, "Grant merge")),
     );
-    if (!list.length) return mergeRows.length ? mergeRows : [note("Nothing needs you. A question, a stuck session, a conflict, a red bundle, a harness change or a failed job shows here.")];
+    if (!list.length && !merges.length) return [h("p", { class: "pb-empty dim" }, "Nothing needs you.")];
+    return [
+      ...list.map((x) => {
+        const q = x.view === "inbox" && x.id ? questions.get(x.id) : undefined;
+        return h(
+          "a",
+          { class: `need need-${x.tone}${q ? " need-q" : ""}`, href: hashFor(x.view, x.id), "data-k": `${x.view}:${x.id}` },
+          h("span", { class: "need-head" }, chip(x.tone, x.what), x.at ? timeEl(x.at, ctx.now) : null),
+          h("span", { class: "need-text" }, x.detail),
+        );
+      }),
+      ...merges,
+    ];
+  });
+}
+
+// ---------------------------------------------------------------- violations
+
+const CATS: { id: Dash2Cat | "all"; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "guard", label: "guard" },
+  { id: "stop", label: "stop" },
+  { id: "proof", label: "proof" },
+  { id: "process", label: "process" },
+  { id: "integrity", label: "integrity" },
+];
+const SEVS: { id: SevFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "error", label: "Errors" },
+  { id: "warn", label: "Warnings" },
+];
+const SEV_TONE = { error: "red", warn: "neutral", info: "neutral" } as const;
+const LIMIT = 200;
+
+function inScope(key: string, it: Dash2Item): boolean {
+  return key === "*" || it.repo === key;
+}
+
+function filterBtn(label: string, on: boolean, count: number | null, k: string, pick: () => void): HTMLElement {
+  return h("button", { class: "fchip", type: "button", "aria-pressed": String(on), "data-k": k, onclick: pick }, label, count === null ? null : h("span", { class: "fchip-n" }, ` ${count}`));
+}
+
+function paintViolations(ctx: Ctx, d: Dash2, key: string): void {
+  const scoped = d.items.filter((it) => inScope(key, it));
+  // The list is for violations: a normal event of a node (info) shows only when that node is picked.
+  const byNode = view.node ? scoped.filter((it) => it.node === view.node) : scoped.filter((it) => it.sev !== "info");
+  const catCount = (c: Dash2Cat | "all") => byNode.filter((it) => c === "all" || it.cat === c).length;
+  const sevOk = (it: Dash2Item) => view.sev === "all" || it.sev === view.sev;
+  const rows = byNode.filter((it) => (view.cat === "all" || it.cat === view.cat) && sevOk(it));
+  const nodeLabel = view.node ? d.scopes[key].nodes.find((n) => n.id === view.node)?.label ?? view.node : null;
+
+  put(violMeta, JSON.stringify([rows.length, nodeLabel]), () => [
+    nodeLabel
+      ? h("button", { class: "fchip", type: "button", "data-k": "clear-node", title: "Show every node again", onclick: () => { view.node = null; repaint(); } }, `node: ${nodeLabel} \u00d7`)
+      : null,
+    h("span", null, `${rows.length} ${rows.length === 1 ? "item" : "items"}`),
+  ]);
+  put(violTools, JSON.stringify([view.cat, view.sev, CATS.map((c) => catCount(c.id)), byNode.filter((it) => it.cat === view.cat || view.cat === "all").length]), () => [
+    h("div", { class: "st-tool-row", role: "group", "aria-label": "Category" }, CATS.map((c) => filterBtn(c.label, view.cat === c.id, catCount(c.id), `cat:${c.id}`, () => { view.cat = c.id; repaint(); }))),
+    h(
+      "div",
+      { class: "st-tool-row", role: "group", "aria-label": "Severity" },
+      SEVS.map((v) => filterBtn(v.label, view.sev === v.id, byNode.filter((it) => (view.cat === "all" || it.cat === view.cat) && (v.id === "all" || it.sev === v.id)).length, `sev:${v.id}`, () => { view.sev = v.id; repaint(); })),
+    ),
+  ]);
+  put(violBody, JSON.stringify([rows.slice(0, LIMIT).map((it) => it.id), key, view.node, Math.floor(ctx.now / 60_000)]), () => {
+    if (!rows.length) return [h("p", { class: "pb-empty dim" }, view.node ? "Nothing in the last 24 h for this node." : "Nothing matches these filters.")];
     return [
       h(
         "ul",
-        { class: "needs-list" },
-        list.map((s) => {
-          const q = s.view === "inbox" && s.id ? questions.get(s.id) : undefined;
-          return h(
-            "li",
-            null,
-            h(
-              "a",
-              { class: `need need-${s.tone}${q ? " need-q" : ""}`, href: hashFor(s.view, s.id), "data-k": `${s.view}:${s.id}` },
-              h("span", { class: "need-head" }, chip(s.tone, s.what), s.at ? timeEl(s.at, ctx.now) : null, q ? h("span", { class: "dim" }, count(q.options.length, "option")) : null),
-              h("span", { class: "need-text" }, s.detail),
-            ),
-          );
-        }),
-      ),
-      ...mergeRows,
-    ];
-  });
-}
-
-// ---------------------------------------------------------------- live sessions
-
-const RANK: Record<string, number> = { waiting: 0, stuck: 0, running: 1, idle: 2, ended: 3 };
-
-function toolCall(s: SessionRow): HTMLElement | null {
-  const t = s.last_tool;
-  if (!t) return null;
-  const now = t.event === "tool.before" && s.running;
-  return h(
-    "span",
-    { class: "toolcall mono" },
-    h("span", { class: `tc-when${now ? " is-now" : ""}` }, now ? "now" : "last"),
-    h("span", { class: "tc-name" }, t.name),
-    t.arg ? h("span", { class: "tc-arg dim" }, t.arg) : null,
-    t.outcome === "deny" ? h("span", { class: "tc-deny" }, "denied") : null,
-  );
-}
-
-function paintSessions(ctx: Ctx): void {
-  const all = [...ctx.snap.views.sessions].sort((a, b) => (RANK[a.state] ?? 2) - (RANK[b.state] ?? 2) || (b.last_event_at ?? 0) - (a.last_event_at ?? 0));
-  const live = all.filter((s) => s.state !== "ended");
-  const slugs = new Map(all.map((s) => [s.id, s.slug]));
-  const running = live.filter((s) => s.running).length;
-  const stuck = live.filter((s) => s.stuck).length;
-  put(sessions.meta, JSON.stringify([live.length, running, stuck, all.length - live.length]), () => [
-    plain(`${live.length} live`, `${running} running`, all.length > live.length ? `${all.length - live.length} ended` : null),
-    stuck ? chip("amber", `${stuck} stuck`) : null,
-  ].filter((n): n is Node => n !== null));
-  put(sessions.body, JSON.stringify(all.map((s) => [s.id, s.state, s.goal, s.turn, s.nudges, s.worktree, s.workers, s.last_tool, s.model, s.tool, s.running, s.parent_session_id])), () => {
-    if (!all.length) return [note("No sessions on this host yet. A session shows here from its first prompt.")];
-    return [
-      h(
-        "ul",
-        { class: "sess-list" },
-        all.map((s) =>
-          h(
-            "li",
-            { class: `sess sess-${s.state}` },
-            h(
-              "a",
-              { class: "sess-link", href: hashFor("sessions", s.id), "data-k": s.id },
-              h("span", { class: "sess-id" }, stateChip(s), h("span", { class: "mono strong sess-slug" }, s.slug), h("span", { class: "mono dim sess-model" }, [s.tool, s.model].filter(Boolean).join(" · ")), s.last_event_at ? timeEl(s.last_event_at, ctx.now) : null),
-              h("span", { class: "sess-what" }, h("span", { class: "sess-goal" }, s.goal ?? h("span", { class: "dim" }, "No goal yet")), toolCall(s)),
-              h(
-                "span",
-                { class: "sess-meta mono dim" },
-                `turn ${s.turn}`,
-                s.nudges ? h("span", { class: s.nudges >= 3 ? "warn-text" : "" }, count(s.nudges, "nudge")) : null,
-                s.worktree ? h("span", { class: "sess-wt" }, s.worktree) : null,
-                s.workers ? h("span", null, count(s.workers, "worker")) : null,
-                s.parent_session_id ? h("span", null, `worker of ${slugs.get(s.parent_session_id) ?? "a session"}`) : null,
-              ),
-            ),
-          ),
-        ),
-      ),
-    ];
-  });
-}
-
-// ---------------------------------------------------------------- journal tail
-
-type Filter = "all" | TailKind;
-const FILTERS: Filter[] = ["all", "deny", "advise", "sendback"];
-const tailUi = {
-  list: h("ul", { class: "tail-list", "data-filter": "all", tabindex: "0", "aria-label": "Newest journal rows, oldest first" }),
-  state: h("span", { class: "tail-state dim", role: "status" }),
-  chips: new Map<Filter, HTMLButtonElement>(),
-  filter: "all" as Filter,
-  lastSeq: 0,
-  top: 0,
-  up: false,
-  unseen: 0,
-};
-const TAIL_MAX = 160;
-
-// The pointer is asked, not remembered: a missed mouseleave must never leave the tail paused for good.
-const hovering = () => tailUi.list.matches(":hover");
-const follow = () => !hovering() && !tailUi.up;
-const toBottom = () => {
-  tailUi.list.scrollTop = tailUi.list.scrollHeight;
-};
-
-function paintTailState(): void {
-  const t = tailUi;
-  const text = follow() ? "Following" : t.up ? "Paused: scrolled up" : "Paused while you hover";
-  const full = t.unseen > 0 ? `${text} · ${t.unseen} new` : text;
-  if (t.state.textContent !== full) t.state.textContent = full;
-  jump.hidden = !(t.up || t.unseen > 0);
-}
-
-const jump = btn("Jump to latest", {
-  tone: "quiet",
-  onClick: () => {
-    tailUi.up = false;
-    tailUi.unseen = 0;
-    toBottom();
-    paintTailState();
-  },
-});
-jump.hidden = true;
-
-tailUi.list.addEventListener("mouseenter", paintTailState);
-tailUi.list.addEventListener("mouseleave", () => {
-  if (!tailUi.up) {
-    tailUi.unseen = 0;
-    toBottom();
-  }
-  paintTailState();
-});
-tailUi.list.addEventListener("scroll", () => {
-  const l = tailUi.list;
-  if (!l.isConnected || l.clientHeight === 0) return; // a detached list reports a scroll position of 0
-  tailUi.top = l.scrollTop;
-  tailUi.up = l.scrollHeight - l.scrollTop - l.clientHeight > 24;
-  if (!tailUi.up) tailUi.unseen = 0;
-  paintTailState();
-}, { passive: true });
-
-const chipRow = h(
-  "div",
-  { class: "tail-tools" },
-  h("div", { class: "tail-chips", role: "group", "aria-label": "Show only" }, ...FILTERS.map((f) => {
-    const b = h("button", { type: "button", class: "fchip", "aria-pressed": String(f === "all"), onClick: () => setFilter(f === tailUi.filter ? "all" : f) });
-    tailUi.chips.set(f, b);
-    return b;
-  })),
-  tailUi.state,
-  jump,
-);
-tailP.body.append(tailUi.list);
-tailP.el.insertBefore(chipRow, tailP.body);
-
-function setFilter(f: Filter): void {
-  tailUi.filter = f;
-  tailUi.list.dataset.filter = f;
-  for (const [k, b] of tailUi.chips) b.setAttribute("aria-pressed", String(k === f));
-  if (follow()) toBottom();
-}
-
-function tailRow(r: TailRow, now: number, fresh: boolean): HTMLElement {
-  const li = h(
-    "li",
-    { class: `tl${r.kind ? ` tl-${r.kind}` : ""}${fresh ? " is-new" : ""}`, "data-seq": r.seq, "data-kind": r.kind ?? "", title: `${r.event}${r.outcome ? ` · ${r.outcome}` : ""}${r.rule_id ? ` · ${r.rule_id}` : ""}\n${r.text}` },
-    timeEl(r.time, now, "clock"),
-    h("span", { class: "tl-tag mono" }, r.kind ?? r.event.split(".").pop()),
-    h("span", { class: "tl-who mono" }, r.session_slug ?? "harness"),
-    h("span", { class: "tl-text" }, r.tool ? h("span", { class: "tl-tool mono" }, r.tool) : null, r.text),
-  );
-  if (fresh) setTimeout(() => li.classList.remove("is-new"), 2600);
-  return li;
-}
-
-function paintTail(ctx: Ctx): void {
-  const hl = ctx.snap.dash.health;
-  const label: Record<Filter, string> = { all: "All", deny: `Deny ${hl.deny_1h}`, advise: `Advise ${hl.advise_1h}`, sendback: `Send-back ${hl.sendback_1h}` };
-  for (const [k, b] of tailUi.chips) if (b.textContent !== label[k]) b.textContent = label[k];
-
-  const rows = [...ctx.snap.dash.tail].reverse(); // snapshot is newest first; a tail reads oldest first
-  const first = tailUi.lastSeq === 0;
-  const fresh = rows.filter((r) => r.seq > tailUi.lastSeq);
-  if (fresh.length) {
-    tailUi.list.append(...fresh.map((r) => tailRow(r, ctx.now, !first)));
-    tailUi.lastSeq = fresh[fresh.length - 1].seq;
-    while (tailUi.list.childElementCount > TAIL_MAX) tailUi.list.firstElementChild?.remove();
-    if (follow()) toBottom();
-    else if (!first) tailUi.unseen += fresh.length;
-  }
-  put(tailP.meta, String(ctx.snap.views.journal.per_min), () => [plain(`${ctx.snap.views.journal.per_min.toFixed(1)} rows a minute`)]);
-  paintTailState();
-}
-
-// ---------------------------------------------------------------- harness health
-
-const SVG = "http://www.w3.org/2000/svg";
-
-function spark(series: number[]): SVGSVGElement {
-  const max = Math.max(1, ...series);
-  const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("viewBox", `0 0 ${series.length * 4} 40`);
-  svg.setAttribute("preserveAspectRatio", "none");
-  svg.setAttribute("class", "spark");
-  svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", `Journal rows a minute over the last hour. Peak ${max}. Now ${series[series.length - 1]}.`);
-  series.forEach((n, i) => {
-    const hgt = n === 0 ? 0.6 : Math.max(1.5, (n / max) * 38);
-    const r = document.createElementNS(SVG, "rect");
-    r.setAttribute("x", String(i * 4 + 0.5));
-    r.setAttribute("y", String(40 - hgt));
-    r.setAttribute("width", "3");
-    r.setAttribute("height", String(hgt));
-    if (i === series.length - 1) r.setAttribute("class", "is-partial");
-    svg.append(r);
-  });
-  return svg;
-}
-
-function paintHealth(ctx: Ctx): void {
-  const hl = ctx.snap.dash.health;
-  const on = ctx.snap.harness.on;
-  const peak = Math.max(0, ...hl.series);
-  put(health.body, JSON.stringify([on, ctx.snap.harness.changed_at, hl, ctx.snap.views.journal.per_min]), () => {
-    const chain = hl.chain_ok === null ? ["neutral", "Chain not checked"] : hl.chain_ok ? ["green", "Chain intact"] : ["red", `Chain broken at row ${hl.chain_bad_seq ?? "?"}`];
-    const stat = (n: number, label: string, t: Tone) => h("div", { class: `stat stat-${n > 0 ? t : "zero"}` }, h("span", { class: "stat-n mono" }, String(n)), h("span", { class: "stat-l" }, label));
-    return [
-      h(
-        "div",
-        { class: "health" },
-        h("div", { class: "health-state" }, h("span", { class: `state-dot ${on ? "is-on" : "is-off"}`, "aria-hidden": "true" }), h("span", { class: "strong" }, on ? "Harness on" : "Harness off"), ctx.snap.harness.changed_at ? h("span", { class: "dim" }, "since ", timeEl(ctx.snap.harness.changed_at, ctx.now)) : null),
-        h("div", { class: "health-chain" }, chip(chain[0] as Tone, chain[1]), hl.chain_checked_at ? h("span", { class: "dim" }, "checked ", timeEl(hl.chain_checked_at, ctx.now)) : null),
-        h("div", { class: "stats" }, stat(hl.deny_1h, "deny", "red"), stat(hl.advise_1h, "advise", "amber"), stat(hl.sendback_1h, "send-back", "amber"), h("span", { class: "stats-note dim" }, "in the last hour")),
-        h("div", { class: "spark-box" }, spark(hl.series), h("div", { class: "spark-axis mono dim" }, h("span", null, "60 min ago"), h("span", null, `peak ${peak} a minute`), h("span", null, "now"))),
-      ),
-    ];
-  });
-}
-
-// ---------------------------------------------------------------- machine
-
-function sparkBox(title: string, now: number | null, values: (number | null)[], what: string): HTMLElement {
-  const pk = Math.max(0, ...values.flatMap((v) => (v === null ? [] : [v])));
-  return h(
-    "div",
-    { class: "mach-spark" },
-    h("div", { class: "mach-spark-head" }, h("span", { class: "dim" }, title), h("span", { class: "mach-spark-n mono" }, fmtPct(now))),
-    h("div", { class: "mach-spark-chart" }, lineChart(values, { label: `${what} over the last 60 minutes. Peak ${pk.toFixed(0)} percent. Now ${now === null ? "not known" : `${now.toFixed(0)} percent`}.` })),
-  );
-}
-
-function paintMachine(ctx: Ctx): void {
-  const r = ctx.snap.resources ?? null;
-  put(mach.meta, JSON.stringify(r ? [r.tone, r.os] : null), () => [r ? (r.tone === "ok" ? plain("Within limits") : chip(r.tone, r.tone === "amber" ? "Needs a look" : "Over limit")) : h("span", { class: "dim" }, "no samples")]);
-  put(mach.body, JSON.stringify(r), () => {
-    if (!r) return [note("No samples yet. The machine numbers show here after the first sample.")];
-    const worst = [...r.disks].sort((a, b) => b.used_pct - a.used_pct)[0] ?? null;
-    const stat = (k: string, v: string, sub: string | null) => h("div", { class: "mach-stat" }, h("span", { class: "mach-stat-k dim" }, k), h("span", { class: "mach-stat-v mono" }, v), sub ? h("span", { class: "mach-stat-s mono dim", title: sub }, sub) : null);
-    const top = r.top_cpu.slice(0, 5);
-    return [
-      h(
-        "div",
-        { class: "mach-dash" },
-        reasonsBox(r),
-        h("div", { class: "mach-sparks" }, sparkBox("CPU use", r.cpu.total, r.series.map((p) => p.cpu), "CPU use"), sparkBox("Memory use", memPct(r), r.series.map((p) => p.mem), "Memory use")),
-        h(
-          "div",
-          { class: "mach-stats" },
-          stat("Load 1 min", r.load ? r.load.one.toFixed(2) : "n/a", `${r.cpu.count} ${r.cpu.count === 1 ? "core" : "cores"}`),
-          stat("Swap used", r.memory && r.memory.swap_total_mb > 0 ? fmtPct(r.memory.swap_pct) : "none", r.memory && r.memory.swap_total_mb > 0 ? fmtMem(r.memory.swap_used_mb) : null),
-          stat("Fullest disk", worst ? fmtPct(worst.used_pct) : "n/a", worst ? `${worst.mount}, ${fmtGb(worst.free_gb)} free` : null),
-          stat("Memory pressure", r.pressure ? fmtPct(r.pressure.memory, 1) : "n/a", r.pressure ? "10 s average" : null),
-        ),
-        top.length
-          ? h(
-              "table",
-              { class: "dt" },
-              h("caption", { class: "sr" }, "Five processes using the most CPU"),
-              h("thead", null, h("tr", null, ["PID", "CPU %", "RSS MB", "Command"].map((t, i) => h("th", { scope: "col", class: i < 3 ? "num" : undefined }, t)))),
-              h("tbody", null, top.map((p) => h("tr", null, h("td", { class: "num mono" }, String(p.pid)), h("td", { class: "num mono" }, p.cpu.toFixed(1)), h("td", { class: "num mono" }, String(Math.round(p.rss_mb))), h("td", { class: "mono cmd", title: p.args || p.comm }, p.args || p.comm)))),
-            )
-          : null,
-      ),
-    ];
-  });
-}
-
-// ---------------------------------------------------------------- processes
-
-function paintProcs(ctx: Ctx): void {
-  const rows: ProcessRow[] = ctx.snap.dash.processes;
-  const live = rows.filter((p) => p.ended_at === null);
-  const kept = live.filter((p) => p.keep).length;
-  put(procs.meta, JSON.stringify([live.length, kept]), () => [plain(`${live.length} live`, kept ? `${kept} kept` : null)]);
-  put(procs.body, JSON.stringify(rows), () => {
-    if (!rows.length) return [note("No processes reported. A server or watcher a session starts shows here with its port.")];
-    return [
-      h(
-        "table",
-        { class: "dt" },
-        h("caption", { class: "sr" }, "Processes the sessions started"),
-        h("thead", null, h("tr", null, ["PID", "Command", "Port", "Session", "Keep", "Started", "State"].map((t, i) => h("th", { scope: "col", class: [i === 0 || i === 2 ? "num" : "", i === 3 || i === 4 ? "hide-md" : ""].join(" ").trim() || undefined }, t)))),
-        h(
-          "tbody",
-          null,
-          rows.map((p) =>
-            h(
-              "tr",
-              { class: p.ended_at !== null ? "is-ended" : undefined },
-              h("td", { class: "num mono" }, p.pid === null ? "none" : String(p.pid)),
-              h("td", { class: "mono cmd", title: p.command ?? "" }, p.command ?? ""),
-              h("td", { class: "num mono" }, p.port === null ? "" : String(p.port)),
-              h("td", { class: "hide-md" }, p.session_id ? h("a", { class: "mono link", href: hashFor("sessions", p.session_id) }, p.session_slug ?? p.session_id.slice(-6)) : h("span", { class: "dim" }, "none")),
-              h("td", { class: "hide-md" }, p.keep ? chip("neutral", "keep") : null),
-              h("td", null, p.started_at ? timeEl(p.started_at, ctx.now) : h("span", { class: "dim" }, "unknown")),
-              h("td", null, p.ended_at === null ? chip("green", "live") : h("span", { class: "dim" }, "ended ", timeEl(p.ended_at, ctx.now))),
-            ),
-          ),
-        ),
-      ),
-    ];
-  });
-}
-
-// ---------------------------------------------------------------- worktrees
-
-const SYNC: Record<string, [Tone, string]> = { conflict: ["red", "conflict"], behind: ["amber", "behind"], current: ["green", "current"] };
-const SYNC_RANK: Record<string, number> = { conflict: 0, behind: 1, current: 2 };
-
-function paintTrees(ctx: Ctx): void {
-  const rows = [...ctx.snap.views.worktrees].sort((a, b) => (SYNC_RANK[a.sync_state ?? ""] ?? 3) - (SYNC_RANK[b.sync_state ?? ""] ?? 3) || (b.created_at ?? 0) - (a.created_at ?? 0));
-  const conflict = rows.filter((w) => w.sync_state === "conflict").length;
-  const behind = rows.filter((w) => w.sync_state === "behind").length;
-  put(trees.meta, JSON.stringify([rows.length, conflict, behind]), () => [plain(count(rows.length, "worktree"), behind ? `${behind} behind` : null), conflict ? chip("red", `${conflict} conflict`) : null].filter((n): n is Node => n !== null));
-  put(trees.body, JSON.stringify(rows), () => {
-    if (!rows.length) return [note("No worktrees. A worker's branch shows here with its sync state.")];
-    return [
-      h(
-        "ul",
-        { class: "rows" },
-        rows.map((w: WorktreeRow) => {
-          const [t, text] = SYNC[w.sync_state ?? ""] ?? ["neutral", w.sync_state ?? "unknown"];
-          return h(
-            "li",
-            null,
-            h(
-              "a",
-              { class: "row", href: hashFor("worktrees", w.id), "data-k": w.id },
-              h("span", { class: "row-head" }, chip(t, text), h("span", { class: "mono strong row-main" }, w.branch ?? w.path), h("span", { class: "dim row-side" }, w.state !== "active" ? w.state : null)),
-              h("span", { class: "row-sub mono dim" }, w.owner_slug ?? "no owner", " · ", w.path),
-              w.conflict_files.length ? h("span", { class: "row-conflict mono" }, w.conflict_files.join(", ")) : null,
-            ),
-          );
+        { class: "st-vlist" },
+        rows.slice(0, LIMIT).map((it) => {
+          const body = [
+            h("span", { class: "st-v-head" }, h("span", { class: `st-sev st-sev-${it.sev}`, title: it.sev }, it.sev === "info" ? "info" : it.sev === "warn" ? "warn" : "error"), h("span", { class: "chip chip-neutral st-rule mono" }, it.rule), it.repo ? h("span", { class: "st-v-repo dim" }, it.repo) : null, it.session ? h("span", { class: "st-v-sess dim mono" }, it.session.slice(0, 10)) : null, it.time ? timeEl(it.time, ctx.now) : null),
+            h("span", { class: "st-v-text" }, it.text),
+            it.excerpt ? h("span", { class: "st-v-ex mono dim" }, it.excerpt) : null,
+          ];
+          return h("li", { class: `st-v st-v-${it.sev}` }, it.session ? h("a", { class: "st-v-link", href: hashFor("journal", null, { session: it.session }), title: "Open this session's journal" }, body) : h("div", { class: "st-v-link" }, body));
         }),
       ),
     ];
   });
-}
-
-// ---------------------------------------------------------------- proof bundles
-
-function paintBundles(ctx: Ctx): void {
-  const rows = [...ctx.snap.views.bundles].sort((a, b) => b.time - a.time).slice(0, 12);
-  const green = rows.filter((b) => b.verdict === "green").length;
-  const red = rows.filter((b) => b.verdict === "red").length;
-  put(bundles.meta, JSON.stringify([rows.length, green, red]), () => [plain(`${green} green`), red ? chip("red", `${red} red`) : null].filter((n): n is Node => n !== null));
-  put(bundles.body, JSON.stringify(rows.map((b) => [b.id, b.verdict, b.head_sha, b.summary, b.gate, b.session_slug, b.time])), () => {
-    if (!rows.length) return [note("No proof bundles yet. A worker's bundle shows here with the harness's own re-run verdict.")];
-    return [
-      h(
-        "ul",
-        { class: "rows" },
-        rows.map((b: BundleRow) =>
-          h(
-            "li",
-            null,
-            h(
-              "a",
-              { class: "row", href: hashFor("bundles", b.id), "data-k": b.id },
-              h("span", { class: "row-head" }, chip(b.verdict === "green" ? "green" : b.verdict === "red" ? "red" : "neutral", b.verdict ?? "none"), h("span", { class: "mono strong row-main" }, b.head_sha ? b.head_sha.slice(0, 8) : "no sha"), h("span", { class: "dim row-side" }, b.session_slug, " ", timeEl(b.time, ctx.now))),
-              h("span", { class: "row-sub" }, b.summary ?? "No summary"),
-              b.gate ? h("span", { class: `row-gate mono ${b.gate.outcome === "red" || b.verdict === "red" ? "is-bad" : "dim"}` }, b.gate.reason ?? `push gate: ${b.gate.outcome ?? "unknown"}`) : null,
-            ),
-          ),
-        ),
-      ),
-    ];
-  });
-}
-
-// ---------------------------------------------------------------- jobs
-
-function paintJobs(ctx: Ctx): void {
-  const rows: JobRow[] = ctx.snap.views.jobs;
-  const failed = rows.filter((j) => j.result === "failed").length;
-  put(jobs.meta, JSON.stringify([rows.length, failed]), () => [plain(count(rows.length, "job")), failed ? chip("red", `${failed} failed`) : null].filter((n): n is Node => n !== null));
-  put(jobs.body, JSON.stringify(rows), () => {
-    if (!rows.length) return [note("No scheduled jobs.")];
-    return [
-      h(
-        "table",
-        { class: "dt" },
-        h("caption", { class: "sr" }, "Scheduled jobs"),
-        h("thead", null, h("tr", null, ["Job", "Last run", "Result", "Next run"].map((t) => h("th", { scope: "col" }, t)))),
-        h(
-          "tbody",
-          null,
-          rows.map((j) =>
-            h(
-              "tr",
-              null,
-              h("td", { class: "mono strong" }, h("a", { class: "link", href: hashFor("jobs", j.name) }, j.name), j.schedule ? h("span", { class: "sub" }, j.schedule) : null),
-              h("td", null, timeEl(j.last_run_at, ctx.now)),
-              h("td", { title: j.last_result ?? "" }, chip(j.result === "failed" ? "red" : j.result === "ok" ? "green" : "neutral", j.result)),
-              h("td", null, j.next_run_at ? timeEl(j.next_run_at, ctx.now) : h("span", { class: "dim" }, "none")),
-            ),
-          ),
-        ),
-      ),
-    ];
-  });
-}
-
-// ---------------------------------------------------------------- the office figure
-
-let figureRoot: HTMLElement | null = null;
-let wasConnected = false;
-
-/**
- * The figure carries its own frame and caption, so it goes in bare. office.ts builds the figure's mount root and
- * wraps it in its own page; take the root out of that wrapper once and keep it. The stream's snapshot hook
- * (main.ts) feeds the figure from then on.
- */
-function mountFigure(ctx: Ctx): void {
-  if (!figureRoot) {
-    figureRoot = renderOffice(ctx).querySelector<HTMLElement>("#figure");
-    if (figureRoot) figSlot.append(figureRoot);
-  } else if (!wasConnected) onThemeChange(ctx);
 }
 
 // ---------------------------------------------------------------- entry
 
+function paint(ctx: Ctx): void {
+  lastCtx = ctx;
+  const d = ctx.snap.dash2;
+  const key = pickScope(d, ctx.route.q.repo);
+  const scope = d.scopes[key];
+  if (view.node && !scope.nodes.some((n) => n.id === view.node)) view.node = null;
+  paintHead(ctx, d, key);
+  paintRepos(d, key);
+  paintKpis(d, scope, key);
+  paintBars(d, scope, key);
+  paintGraph(scope);
+  paintNeeds(ctx);
+  paintViolations(ctx, d, key);
+}
+
+window.addEventListener("resize", () => {
+  const w = isWide();
+  if (w !== lastWide) {
+    lastWide = w;
+    repaint();
+  }
+});
+
 /** Patch the dashboard with the snapshot in `ctx` and return the one persistent root. */
 export function renderDashboard(ctx: Ctx): HTMLElement {
-  const returning = !root.isConnected;
-  paintNeeds(ctx);
-  paintSessions(ctx);
-  paintTail(ctx);
-  paintHealth(ctx);
-  paintMachine(ctx);
-  paintProcs(ctx);
-  paintTrees(ctx);
-  paintBundles(ctx);
-  paintJobs(ctx);
-  mountFigure(ctx);
-  wasConnected = root.isConnected;
-  // A detached element forgets its scroll position: put each panel back once main.ts attaches the root.
-  if (returning) {
-    requestAnimationFrame(() => {
-      for (const p of [needs, sessions, procs, trees, bundles, jobs, health, mach]) p.body.scrollTop = p.scroll;
-      if (follow()) toBottom();
-      else tailUi.list.scrollTop = tailUi.top;
-      wasConnected = root.isConnected;
-    });
-  }
+  lastWide = isWide();
+  paint(ctx);
   return root;
 }

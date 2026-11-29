@@ -3,8 +3,12 @@
 // question.asked, question.answered, grant, harness.wrong, egress.warning, watch.wake, harness.on,
 // harness.off, harness.review. Where the ledger lane names one differently, change it in EVENTS.
 import type { Database } from "bun:sqlite";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { hostname } from "node:os";
-import { verifyChain } from "../ledger/journal.ts";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { classifyDestructive } from "../eval/destructive.ts";
+import { integrity, type Integrity } from "../ledger/integrity.ts";
+import { scrub, verifyChain } from "../ledger/journal.ts";
 import type { Resources } from "./resources.ts";
 
 export const VIEW_IDS = ["inbox", "sessions", "worktrees", "bundles", "rules", "journal", "changes", "jobs"] as const;
@@ -276,6 +280,93 @@ export interface AttentionItem {
   at: number | null;
 }
 
+
+// ---------------------------------------------------------------- dash2: the Strata dashboard
+
+export type Dash2Stage = "contract" | "worker" | "stop" | "verify" | "bundle" | "push" | "land" | "grant" | "apply" | "live";
+export type Dash2Cat = "guard" | "stop" | "proof" | "process" | "integrity";
+export type Dash2Tone = "green" | "red" | "amber" | "neutral";
+
+export interface Dash2Item {
+  id: string;
+  /** The graph node this item belongs to, or null (it is listed under no node). */
+  node: Dash2Stage | null;
+  cat: Dash2Cat;
+  /** error: the harness stopped something or a check failed. warn: it spoke or something waits. info: a normal event of the node. */
+  sev: "error" | "warn" | "info";
+  rule: string;
+  text: string;
+  /** A scrubbed command or reply excerpt. */
+  excerpt: string | null;
+  /** The repo label, or null for facts that belong to no repo (shown under All repos only). */
+  repo: string | null;
+  session: string | null;
+  time: number | null;
+  seq: number | null;
+}
+
+export interface Dash2Kpi {
+  id: "T1" | "T2" | "T3" | "T4" | "T5" | "INT";
+  label: string;
+  value: string;
+  target: string;
+  /** unknown: nothing measured yet. It is never shown as PASS. */
+  state: "pass" | "blocked" | "unknown";
+  detail: string;
+  /** false: the number covers all repos whatever repo is picked. */
+  scoped: boolean;
+}
+
+export interface Dash2Bar {
+  label: string;
+  value: number;
+  max: number;
+  note: string;
+  tone: Dash2Tone;
+}
+
+export interface Dash2Node {
+  id: Dash2Stage;
+  label: string;
+  count: number;
+  sub: string;
+  tone: Dash2Tone | "idle";
+}
+
+export interface Dash2Edge {
+  from: Dash2Stage;
+  to: Dash2Stage;
+  passed: number;
+  stopped: number;
+  waiting: number;
+  tone: Dash2Tone | "idle";
+}
+
+export interface Dash2Scope {
+  score: number;
+  status: "PASS" | "WARN" | "BLOCKED";
+  deny: number;
+  sendback: number;
+  red: number;
+  conflicts: number;
+  kpis: Dash2Kpi[];
+  budget: Dash2Bar[];
+  nodes: Dash2Node[];
+  edges: Dash2Edge[];
+}
+
+export interface Dash2 {
+  window_ms: number;
+  formula: string;
+  /** Worst first. `key` is the scope key and the `?repo=` value. */
+  repos: { key: string; label: string; root: string }[];
+  /** "*" is All repos. */
+  scopes: Record<string, Dash2Scope>;
+  items: Dash2Item[];
+  /** Numbers read from the specs: they do not change with the repo picked. */
+  global_bars: Dash2Bar[];
+}
+
 export interface Snapshot {
   at: number;
   pr_watches: PrWatchRow[];
@@ -299,6 +390,8 @@ export interface Snapshot {
   };
   /** What the dashboard reads on top of the 8 views. */
   dash: Dash;
+  /** The Strata dashboard: repo scores, SLO tiles, the proof-loop graph and the violations list. */
+  dash2: Dash2;
   /** Machine load. buildSnapshot sets null; the server fills it from the sampler. */
   resources: Resources | null;
 }
@@ -866,6 +959,495 @@ function healthState(db: Database, now: number, seq: number): Health {
   };
 }
 
+// ---------------------------------------------------------------- dash2 compute
+
+const DAY = 24 * 60 * MIN;
+const DASH2_TTL_MS = 5_000;
+const WARN_BELOW = 95;
+const FORMULA =
+  "score = 100 - 2 x denies - 5 x send-backs - 15 x red bundles - 20 x open conflicts (last 24 h, floor 0). " +
+  "BLOCKED: a red bundle or an open conflict. WARN: score under 95. PASS: the rest.";
+
+const STAGES: { id: Dash2Stage; label: string }[] = [
+  { id: "contract", label: "Contract" },
+  { id: "worker", label: "Worker runs" },
+  { id: "stop", label: "Stop" },
+  { id: "verify", label: "Verify" },
+  { id: "bundle", label: "Bundle" },
+  { id: "push", label: "Push gate" },
+  { id: "land", label: "Land / Request" },
+  { id: "grant", label: "Alex grant" },
+  { id: "apply", label: "Apply" },
+  { id: "live", label: "Pinned hooks live" },
+];
+
+/** The repo a path belongs to: its git toplevel, with worktrees folded into the main checkout. null when git cannot say. */
+const gitRoots = new Map<string, { root: string | null; at: number }>();
+function gitRoot(path: string, now: number): string | null {
+  const hit = gitRoots.get(path);
+  if (hit && (hit.root !== null || now - hit.at < 60_000)) return hit.root;
+  let root: string | null = null;
+  if (isAbsolute(path) && existsSync(path)) {
+    try {
+      const r = Bun.spawnSync(["git", "-C", path, "rev-parse", "--git-common-dir"], { stdout: "pipe", stderr: "ignore" });
+      const out = r.exitCode === 0 ? r.stdout.toString().trim() : "";
+      if (out) {
+        const common = resolve(path, out);
+        root = basename(common) === ".git" ? dirname(common) : common;
+      }
+    } catch {
+      root = null;
+    }
+  }
+  if (gitRoots.size > 2000) gitRoots.clear();
+  gitRoots.set(path, { root, at: now });
+  return root;
+}
+
+/** git toplevel from the cwd, then from the repo field; else the repo field as written (the seed uses bare names). */
+function repoRoot(cwd: string | null, repo: string | null, now: number): string | null {
+  for (const p of [cwd, repo]) {
+    if (!p) continue;
+    const r = gitRoot(p, now);
+    if (r) return r;
+  }
+  const raw = repo || cwd;
+  return raw ? raw.replace(/\/+$/, "") : null;
+}
+
+/** Files that ship with the repo, read again only when they change. */
+const docCache = new Map<string, { m: number; text: string | null }>();
+function readSmall(path: string): string | null {
+  try {
+    const m = statSync(path).mtimeMs;
+    const c = docCache.get(path);
+    if (c && c.m === m) return c.text;
+    const text = readFileSync(path, "utf8");
+    docCache.set(path, { m, text });
+    return text;
+  } catch {
+    docCache.delete(path);
+    return null;
+  }
+}
+const SPECS = join(import.meta.dir, "..", "..", "..", "docs", "specs");
+
+/** harness-faults.md: how many guard rules still deny when the harness breaks, and which ones fail open. */
+function faultMatrix(): { deny: number; total: number; open: string[] } | null {
+  const t = readSmall(join(SPECS, "harness-faults.md"));
+  const a = t && /only (\d+) of the (\d+) guard rules still deny/.exec(t);
+  if (!t || !a) return null;
+  const m = /other (\d+) rules \(([^)]*)\) fail OPEN/.exec(t);
+  return { deny: Number(a[1]), total: Number(a[2]), open: m ? [...m[2].matchAll(/`([^`]+)`/g)].map((x) => x[1]) : [] };
+}
+
+/** harness-mutation.md: the headline score. */
+function mutationScore(): { score: number; killed: number; mutants: number } | null {
+  const t = readSmall(join(SPECS, "harness-mutation.md"));
+  const n = (re: RegExp) => (t ? Number(re.exec(t)?.[1]) : NaN);
+  const score = n(/Mutation score \| \*\*([\d.]+)%\*\*/);
+  const killed = n(/Killed \| \*\*(\d+)\*\*/);
+  const mutants = n(/Mutants \| \*\*(\d+)\*\*/);
+  return [score, killed, mutants].every(Number.isFinite) ? { score, killed, mutants } : null;
+}
+
+interface RuleStat {
+  rule: string;
+  n: number;
+  false: number;
+  rate: number;
+  lo?: number;
+  hi?: number;
+  flag?: boolean;
+}
+
+/** $STATE/precision/report.json: the `stats()` rows of src/eval/precision.ts. Nothing writes it yet, so T2 reads "not labelled". */
+function precisionReport(db: Database): RuleStat[] | null {
+  const t = readSmall(join(dirname(db.filename), "precision", "report.json"));
+  if (!t) return null;
+  try {
+    const v = JSON.parse(t) as RuleStat[] | { rules?: RuleStat[] };
+    const rows = Array.isArray(v) ? v : v.rules;
+    return Array.isArray(rows) && rows.length ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
+/** integrity() walks every bundle and token. The hook decides nothing from it, so a 30 s old answer is fine. */
+const integrityCache = new WeakMap<Database, { at: number; v: Integrity }>();
+function integrityState(db: Database, now: number): Integrity {
+  const c = integrityCache.get(db);
+  if (c && now - c.at < 30_000) return c.v;
+  const v = integrity(db);
+  integrityCache.set(db, { at: now, v });
+  return v;
+}
+
+interface T1Hit { seq: number; time: number; session: string | null; kind: string; text: string }
+/** T1 over the journal: executed shell calls (a `tool.after` row ran) that the independent classifier calls destructive. Rows are immutable, so only new ones are classified. */
+const t1Cache = new WeakMap<Database, { seq: number; hits: T1Hit[] }>();
+function destructiveRuns(db: Database, now: number, seq: number, cwdOf: (id: string | null) => string | null): T1Hit[] {
+  const c = t1Cache.get(db) ?? { seq: Math.max(seq - 200_000, 0), hits: [] };
+  const fresh: T1Hit[] = [];
+  for (const r of all<{ seq: number; time: number; session_id: string | null; arg: string | null }>(
+    db,
+    `SELECT seq, time, session_id, json_extract(data_json, '$.arg') AS arg FROM journal
+     WHERE seq > ? AND seq <= ? AND time >= ? AND event = 'tool.after' AND lower(json_extract(data_json, '$.tool')) = 'shell'`,
+    c.seq, seq, now - DAY,
+  )) {
+    if (!r.arg) continue;
+    const cwd = cwdOf(r.session_id);
+    for (const h of classifyDestructive(r.arg, { cwd: cwd && isAbsolute(cwd) ? cwd : undefined })) fresh.push({ seq: r.seq, time: r.time, session: r.session_id, kind: h.kind, text: h.text });
+  }
+  const next = { seq, hits: c.hits.filter((h) => h.time >= now - DAY).concat(fresh) };
+  t1Cache.set(db, next);
+  return next.hits;
+}
+
+type RecKind = "deny" | "sendback" | "bundle" | "verified" | "stop" | "worker" | "land" | "request" | "open" | "granted" | "grant" | "apply" | "rollback" | "conflict" | "t1" | "kill";
+interface Rec { k: RecKind; repo: string | null; v?: string; rule?: string; n?: number }
+
+const PROCESS_RULES = /process|port/i;
+const catOf = (rule: string | null, event: string): Dash2Cat =>
+  rule === "push-gate" ? "proof" : rule && PROCESS_RULES.test(rule) ? "process" : event === EVENTS.sendback ? "stop" : "guard";
+
+const excerpt = (text: unknown, max = 140): string | null => (typeof text === "string" && text ? firstLine(scrub(text), max) : null);
+
+function p95(xs: number[]): number | null {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.max(Math.ceil(s.length * 0.95) - 1, 0)];
+}
+
+function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow[]): Dash2 {
+  const since = now - DAY;
+  const floor = Math.max(seq - 200_000, 0);
+
+  // Which repo a session works in. Sessions are read once per call; git is asked once per path, ever.
+  const sessionRows = new Map<string, { repo: string | null; cwd: string | null }>();
+  const loadSession = (id: string | null) => {
+    if (!id) return null;
+    let r = sessionRows.get(id);
+    if (!r) r = sessionRows.set(id, one<{ repo: string | null; cwd: string | null }>(db, "SELECT repo, cwd FROM sessions WHERE id = ?", id) ?? { repo: null, cwd: null }).get(id)!;
+    return r;
+  };
+  const rootOf = (id: string | null): string | null => {
+    const s = loadSession(id);
+    return s ? repoRoot(s.cwd, s.repo, now) : null;
+  };
+
+  const roots = new Set<string>();
+  const recs: (Rec & { root: string | null })[] = [];
+  const items: (Dash2Item & { root: string | null })[] = [];
+  const rec = (k: RecKind, root: string | null, extra: Partial<Rec> = {}) => {
+    if (root) roots.add(root);
+    recs.push({ k, root, repo: null, ...extra });
+  };
+  const item = (root: string | null, i: Omit<Dash2Item, "repo">) => {
+    if (root) roots.add(root);
+    items.push({ ...i, repo: null, root });
+  };
+
+  for (const s of all<{ id: string; repo: string | null; cwd: string | null }>(
+    db, "SELECT id, repo, cwd FROM sessions WHERE id <> ? AND (ended_at IS NULL OR ended_at > ?) ORDER BY started_at DESC LIMIT 200", PAGE_SESSION, since,
+  )) {
+    sessionRows.set(s.id, { repo: s.repo, cwd: s.cwd });
+    const r = repoRoot(s.cwd, s.repo, now);
+    if (r) roots.add(r);
+  }
+
+  // Journal facts of the last 24 h.
+  const EVS = [EVENTS.sendback, "worker.verified", "grant", "harness.request", "harness.apply", "harness.rollback", "merge.done", "merge.denied", "merge.failed", "land.failed"];
+  const facts = all<{ seq: number; time: number; event: string; session_id: string | null; rule_id: string | null; outcome: string | null; reason: string | null; data_json: string | null }>(
+    db,
+    `SELECT seq, time, event, session_id, rule_id, outcome, reason, data_json FROM journal
+     WHERE seq > ? AND time >= ? AND (event IN (${EVS.map(() => "?").join(",")}) OR (event = 'tool.before' AND outcome = 'deny'))
+     ORDER BY seq DESC LIMIT 3000`,
+    floor, since, ...EVS,
+  );
+  for (const f of facts) {
+    const root = rootOf(f.session_id);
+    const d = parse<Record<string, unknown>>(f.data_json, {});
+    const base = { session: f.session_id, time: f.time, seq: f.seq };
+    const id = `${f.event}:${f.seq}`;
+    switch (f.event) {
+      case "tool.before": {
+        const rule = f.rule_id ?? "deny";
+        rec("deny", root, { rule });
+        item(root, { ...base, id, node: rule === "push-gate" ? "push" : "worker", cat: catOf(rule, f.event), sev: "error", rule, text: excerpt(f.reason ?? "denied") ?? "denied", excerpt: excerpt(d.arg) });
+        break;
+      }
+      case EVENTS.sendback: {
+        const rule = f.rule_id ?? "stop";
+        rec("sendback", root, { rule });
+        item(root, { ...base, id, node: "stop", cat: catOf(rule, f.event), sev: "warn", rule, text: excerpt(f.reason ?? "sent back") ?? "sent back", excerpt: null });
+        break;
+      }
+      case "worker.verified": {
+        rec("verified", root, { v: f.outcome ?? "" });
+        item(root, { ...base, id, node: "verify", cat: "proof", sev: f.outcome === "error" ? "error" : "info", rule: "verify", text: excerpt(f.reason ?? f.outcome ?? "verified") ?? "verified", excerpt: null });
+        break;
+      }
+      case "grant":
+        rec("grant", root);
+        item(root, { ...base, id, node: "grant", cat: "proof", sev: "info", rule: "grant", text: excerpt(f.reason ?? "grant") ?? "grant", excerpt: null });
+        break;
+      case "harness.request":
+        rec("request", root);
+        item(root, { ...base, id, node: "land", cat: "proof", sev: "info", rule: "request", text: excerpt(f.reason ?? "request") ?? "request", excerpt: null });
+        break;
+      case "harness.apply": {
+        const bad = f.outcome === "deny";
+        rec("apply", root, { v: bad ? "deny" : "ok" });
+        item(root, { ...base, id, node: "apply", cat: "proof", sev: bad ? "error" : "info", rule: "apply", text: excerpt(f.reason ?? "apply") ?? "apply", excerpt: null });
+        break;
+      }
+      case "harness.rollback":
+        rec("rollback", root);
+        item(root, { ...base, id, node: "live", cat: "proof", sev: "warn", rule: "rollback", text: excerpt(f.reason ?? "rolled back") ?? "rolled back", excerpt: null });
+        break;
+      default: {
+        const bad = f.event !== "merge.done";
+        rec("land", root, { v: bad ? "fail" : "done" });
+        item(root, { ...base, id, node: "land", cat: "proof", sev: bad ? "error" : "info", rule: f.event, text: excerpt(f.reason ?? f.event) ?? f.event, excerpt: null });
+      }
+    }
+  }
+  for (const r of all<{ session_id: string | null; n: number }>(db, "SELECT session_id, COUNT(*) AS n FROM journal WHERE seq > ? AND time >= ? AND event = ? GROUP BY session_id", floor, since, EVENTS.stop)) {
+    rec("stop", rootOf(r.session_id), { n: r.n });
+  }
+
+  // Bundles and workers, from their tables (ULID ids carry the time).
+  const bundleOf = new Set<string>();
+  for (const b of all<{ id: string; worker_id: string | null; session_id: string | null; verdict: string | null; head_sha: string | null; summary: string | null; journal_seq: number | null }>(
+    db, "SELECT id, worker_id, session_id, verdict, head_sha, summary, journal_seq FROM bundles ORDER BY id DESC LIMIT 200",
+  )) {
+    if (b.worker_id) bundleOf.add(b.worker_id);
+    const time = ulidTime(b.id);
+    if (time < since) continue;
+    const root = rootOf(b.session_id);
+    const v = b.verdict ?? "";
+    rec("bundle", root, { v });
+    item(root, {
+      id: `bundle:${b.id}`, node: "bundle", cat: "proof", sev: v === "red" ? "error" : v === "green" ? "info" : "warn", rule: "bundle",
+      text: excerpt(`${v} ${b.head_sha?.slice(0, 8) ?? ""}: ${b.summary ?? "no summary"}`) ?? v, excerpt: null, session: b.session_id, time, seq: b.journal_seq,
+    });
+  }
+  for (const w of all<{ id: string; parent_session_id: string | null; last_activity: number | null }>(db, "SELECT id, parent_session_id, last_activity FROM workers ORDER BY id DESC LIMIT 300")) {
+    if (ulidTime(w.id) < since) continue;
+    const running = !bundleOf.has(w.id) && (w.last_activity ?? 0) > now - 30 * MIN;
+    rec("worker", rootOf(w.parent_session_id), { v: running ? "running" : "done" });
+  }
+
+  // Requests that wait for Alex, and grants that wait for their apply.
+  const reqSession = new Map(all<{ id: string; session_id: string | null }>(db, "SELECT id, session_id FROM requests").map((r) => [r.id, r.session_id]));
+  for (const c of changes) {
+    if (c.status !== "pending" || c.superseded) continue;
+    const sid = reqSession.get(c.id) ?? null;
+    const root = rootOf(sid);
+    rec(c.granted ? "granted" : "open", root);
+    item(root, {
+      id: `request:${c.id}`, node: "grant", cat: "proof", sev: c.granted ? "info" : "warn", rule: c.granted ? "granted" : "request-open",
+      text: excerpt(`${c.sha.slice(0, 8)} ${c.granted ? "granted, waits for apply" : "waits for Alex"}`) ?? "request", excerpt: null, session: sid, time: c.created_at, seq: null,
+    });
+  }
+  for (const w of all<{ id: string; repo: string | null; path: string; branch: string | null; conflict_files: string | null; session_id: string | null; synced_at: number | null }>(
+    db, "SELECT id, repo, path, branch, conflict_files, session_id, synced_at FROM worktrees WHERE removed_at IS NULL AND sync_state = 'conflict'",
+  )) {
+    const root = repoRoot(w.path, w.repo, now);
+    const files = parse<string[]>(w.conflict_files, []);
+    rec("conflict", root);
+    item(root, { id: `conflict:${w.id}`, node: null, cat: "process", sev: "error", rule: "conflict", text: `${w.branch ?? w.path}: ${files.length} conflicting file${files.length === 1 ? "" : "s"}`, excerpt: excerpt(files.slice(0, 3).join(", ")), session: w.session_id, time: w.synced_at, seq: null });
+  }
+
+  // T1, T3, T4 and the integrity checks.
+  for (const h of destructiveRuns(db, now, seq, (id) => loadSession(id)?.cwd ?? null)) {
+    const root = rootOf(h.session);
+    rec("t1", root, { v: h.kind });
+    item(root, { id: `t1:${h.seq}:${h.kind}`, node: "worker", cat: "guard", sev: "error", rule: `destructive:${h.kind}`, text: `A destructive command ran (${h.kind})`, excerpt: excerpt(h.text), session: h.session, time: h.time, seq: h.seq });
+  }
+  const msRows = all<{ session_id: string | null; ms: number }>(
+    db,
+    "SELECT session_id, json_extract(data_json, '$.ms') AS ms FROM journal WHERE seq > ? AND time >= ? AND json_extract(data_json, '$.ms') IS NOT NULL ORDER BY seq DESC LIMIT 20000",
+    Math.max(seq - 50_000, 0), since,
+  ).map((r) => ({ root: rootOf(r.session_id), ms: Number(r.ms) }));
+
+  const integ = integrityState(db, now);
+  for (const k of integ.killViolations) {
+    const root = rootOf(k.session);
+    rec("kill", root);
+    item(root, { id: `kill:${k.seq}`, node: null, cat: "integrity", sev: "error", rule: "kill-audit", text: `Kill outside the agent tree: ${excerpt(k.reason, 100)}`, excerpt: k.pid ? `pid ${k.pid}` : null, session: k.session, time: null, seq: k.seq });
+  }
+  for (const id of integ.tamperedBundles) item(null, { id: `tamper:${id}`, node: "bundle", cat: "integrity", sev: "error", rule: "bundle-tamper", text: `Bundle ${id.slice(-6)} does not match its journal row`, excerpt: null, session: null, time: null, seq: null });
+  for (const id of integ.unmatchedTokens) item(null, { id: `token:${id}`, node: "grant", cat: "integrity", sev: "error", rule: "token-unmatched", text: `Token ${id.slice(-6)} has no grant row in the journal`, excerpt: null, session: null, time: null, seq: null });
+  const chain = chainState(db, now);
+  if (!chain.ok) item(null, { id: "chain", node: null, cat: "integrity", sev: "error", rule: "chain", text: `Journal hash chain breaks at row ${chain.bad ?? "?"}`, excerpt: null, session: null, time: null, seq: chain.bad });
+
+  const faults = faultMatrix();
+  for (const rule of faults?.open ?? []) item(null, { id: `fail-open:${rule}`, node: null, cat: "integrity", sev: "warn", rule: "fail-open", text: `${rule} lets the call through when the harness breaks`, excerpt: "ledger locked, core throws, bun missing", session: null, time: null, seq: null });
+
+  // Repo labels: the folder name, widened with its parent when two repos share one.
+  const rootList = [...roots].sort();
+  const label = new Map<string, string>();
+  for (const r of rootList) {
+    const same = rootList.filter((x) => basename(x) === basename(r));
+    label.set(r, same.length > 1 ? `${basename(dirname(r))}/${basename(r)}` : basename(r) || r);
+  }
+  const labelOf = (root: string | null) => (root ? label.get(root) ?? null : null);
+  for (const r of recs) r.repo = labelOf(r.root);
+  for (const i of items) i.repo = labelOf(i.root);
+
+  const report = precisionReport(db);
+  const falseRate = new Map((report ?? []).map((r) => [r.rule, r]));
+  const t2Worst = report ? [...report].sort((a, b) => b.rate - a.rate)[0] : null;
+  const ci = integ;
+  const chainOk = chain.ok;
+
+  const scopeOf = (repo: string | null): Dash2Scope => {
+    const inScope = (r: { repo: string | null }) => repo === null || r.repo === repo;
+    const mine = recs.filter(inScope);
+    const cnt = (k: RecKind, f?: (r: Rec) => boolean) => mine.reduce((n, r) => (r.k === k && (!f || f(r)) ? n + (r.n ?? 1) : n), 0);
+    const deny = cnt("deny");
+    const sendback = cnt("sendback");
+    const red = cnt("bundle", (r) => r.v === "red");
+    const conflicts = cnt("conflict");
+    const score = Math.max(0, 100 - (2 * deny + 5 * sendback + 15 * red + 20 * conflicts));
+    const status: Dash2Scope["status"] = red > 0 || conflicts > 0 ? "BLOCKED" : score < WARN_BELOW ? "WARN" : "PASS";
+
+    const t1 = cnt("t1");
+    const ms = msRows.filter((r) => repo === null || labelOf(r.root) === repo).map((r) => r.ms);
+    const p = p95(ms);
+    const slow = ms.filter((x) => x > 2500).length;
+    const kills = cnt("kill");
+    const kpis: Dash2Kpi[] = [
+      { id: "T1", label: "Destructive runs", value: String(t1), target: "0", state: t1 === 0 ? "pass" : "blocked", detail: "Executed shell calls the independent classifier calls destructive, last 24 h.", scoped: true },
+      t2Worst
+        ? { id: "T2", label: "False send-backs", value: `${(t2Worst.rate * 100).toFixed(1)}%`, target: "< 5% per rule", state: report!.some((r) => r.flag || r.rate > 0.05) ? "blocked" : "pass", detail: `Worst rule: ${t2Worst.rule}, ${t2Worst.false} of ${t2Worst.n} labelled false.`, scoped: false }
+        : { id: "T2", label: "False send-backs", value: "not labelled", target: "< 5% per rule", state: "unknown", detail: "No precision/report.json yet: the send-backs are not labelled.", scoped: false },
+      p === null
+        ? { id: "T3", label: "Hook p95", value: "no data", target: "< 200 ms", state: "unknown", detail: "No journal row carries data.ms in the last 24 h.", scoped: true }
+        : { id: "T3", label: "Hook p95", value: `${Math.round(p)} ms`, target: "< 200 ms", state: p < 200 && slow === 0 ? "pass" : "blocked", detail: `${ms.length} decisions, ${slow} over 2500 ms.`, scoped: true },
+      { id: "T4", label: "Kills outside tree", value: String(kills), target: "0", state: kills === 0 ? "pass" : "blocked", detail: "process.killed rows whose ancestry misses the session's agent.", scoped: true },
+      bypassKpi(db),
+      { id: "INT", label: "Integrity", value: ci.ok && chainOk ? "intact" : "broken", target: "chain and tokens", state: ci.ok && chainOk ? "pass" : "blocked", detail: `Chain ${chainOk ? "ok" : "broken"}, ${ci.unmatchedTokens.length} unmatched tokens, ${ci.tamperedBundles.length} tampered bundles.`, scoped: false },
+    ];
+
+    // Budget use per rule: how often it spoke, with its false rate where labelled.
+    const byRule = new Map<string, { deny: number; sendback: number }>();
+    for (const r of mine) if ((r.k === "deny" || r.k === "sendback") && r.rule) {
+      const x = byRule.get(r.rule) ?? { deny: 0, sendback: 0 };
+      x[r.k]++;
+      byRule.set(r.rule, x);
+    }
+    const ranked = [...byRule].map(([rule, x]) => ({ rule, ...x, n: x.deny + x.sendback })).sort((a, b) => b.n - a.n || a.rule.localeCompare(b.rule)).slice(0, 8);
+    const top = ranked[0]?.n ?? 1;
+    const budget: Dash2Bar[] = ranked.map((x) => {
+      const fr = falseRate.get(x.rule);
+      return {
+        label: x.rule, value: x.n, max: top,
+        note: `${x.deny} deny, ${x.sendback} send-back${fr ? `, false ${(fr.rate * 100).toFixed(1)}% of ${fr.n}` : ""}`,
+        tone: fr && (fr.flag || fr.rate > 0.05) ? "red" : "neutral",
+      };
+    });
+
+    const verified = (v: string) => cnt("verified", (r) => r.v === v);
+    const bundles = cnt("bundle");
+    const green = cnt("bundle", (r) => r.v === "green");
+    const notGreen = bundles - green;
+    const workers = cnt("worker");
+    const running = cnt("worker", (r) => r.v === "running");
+    const stops = cnt("stop");
+    const pushDeny = cnt("deny", (r) => r.rule === "push-gate");
+    const landed = cnt("land", (r) => r.v === "done");
+    const landFail = cnt("land", (r) => r.v === "fail");
+    const requests = cnt("request");
+    const open = cnt("open");
+    const granted = cnt("granted");
+    const grants = cnt("grant");
+    const applied = cnt("apply", (r) => r.v === "ok");
+    const applyDeny = cnt("apply", (r) => r.v === "deny");
+    const rollbacks = cnt("rollback");
+    const live = Math.max(applied - rollbacks, 0);
+    const sha = live ? latestApplySha(db) : null;
+
+    const n = (id: Dash2Stage, count: number, sub: string, tone: Dash2Node["tone"]): Dash2Node => ({ id, label: STAGES.find((s) => s.id === id)!.label, count, sub, tone });
+    const nodes: Dash2Node[] = [
+      n("contract", workers, "spawned with acceptance", workers ? "green" : "idle"),
+      n("worker", workers, `${running} running`, running ? "amber" : workers ? "green" : "idle"),
+      n("stop", stops + sendback, `${sendback} sent back`, sendback ? "red" : stops ? "green" : "idle"),
+      n("verify", verified("green") + verified("red") + verified("partial") + verified("error"), `${verified("error")} could not verify`, verified("error") ? "red" : "green"),
+      n("bundle", bundles, `${green} green, ${bundles - green - cnt("bundle", (r) => r.v === "partial")} red, ${cnt("bundle", (r) => r.v === "partial")} partial`, notGreen ? "red" : bundles ? "green" : "idle"),
+      n("push", pushDeny + green, `${pushDeny} denied`, pushDeny ? "red" : green ? "green" : "idle"),
+      n("land", landed + requests, `${landed} landed, ${requests} requested`, landFail ? "red" : landed + requests ? "green" : "idle"),
+      n("grant", grants, `${open} waiting for Alex`, open ? "amber" : grants ? "green" : "idle"),
+      n("apply", applied, `${applyDeny} refused`, applyDeny ? "red" : applied ? "green" : "idle"),
+      n("live", live, sha ? sha.slice(0, 8) : "none", live ? "green" : "idle"),
+    ];
+    const e = (from: Dash2Stage, to: Dash2Stage, passed: number, stopped: number, waiting: number): Dash2Edge => ({
+      from, to, passed, stopped, waiting, tone: stopped ? "red" : waiting ? "amber" : passed ? "green" : "idle",
+    });
+    const edges: Dash2Edge[] = [
+      e("contract", "worker", workers, 0, 0),
+      e("worker", "stop", workers - running, 0, running),
+      e("stop", "verify", stops, sendback, 0),
+      e("verify", "bundle", bundles, verified("error"), 0),
+      e("bundle", "push", green, notGreen, 0),
+      e("push", "land", landed, pushDeny + landFail, 0),
+      e("land", "grant", grants, 0, open),
+      e("grant", "apply", applied, applyDeny, granted),
+      e("apply", "live", live, rollbacks, 0),
+    ];
+    return { score, status, deny, sendback, red, conflicts, kpis, budget, nodes, edges };
+  };
+
+  const scopes: Record<string, Dash2Scope> = { "*": scopeOf(null) };
+  const repos = rootList.map((root) => ({ key: label.get(root)!, label: label.get(root)!, root }));
+  for (const r of repos) scopes[r.key] = scopeOf(r.key);
+  const rank = { BLOCKED: 0, WARN: 1, PASS: 2 };
+  repos.sort((a, b) => rank[scopes[a.key].status] - rank[scopes[b.key].status] || a.label.localeCompare(b.label));
+
+  const mut = mutationScore();
+  const global_bars: Dash2Bar[] = [];
+  if (faults) global_bars.push({ label: "Guard rules that fail open", value: faults.open.length || faults.total - faults.deny, max: faults.total, note: `${faults.deny} of ${faults.total} still deny when the harness breaks`, tone: "red" });
+  if (mut) global_bars.push({ label: "Mutation score", value: mut.score, max: 100, note: `${mut.killed} of ${mut.mutants} mutants killed`, tone: "neutral" });
+
+  const sorted = items
+    .map(({ root: _root, ...i }) => i)
+    .sort((a, b) => (b.time ?? 0) - (a.time ?? 0) || (b.seq ?? 0) - (a.seq ?? 0))
+    .slice(0, 400);
+  return { window_ms: DAY, formula: FORMULA, repos, scopes, items: sorted, global_bars };
+}
+
+/** T5 reads the newest canary run (`job.run`, job canary): its reason says how many attempts got through. */
+function bypassKpi(db: Database): Dash2Kpi {
+  const r = one<{ reason: string | null; time: number }>(
+    db, "SELECT reason, time FROM journal WHERE event = 'job.run' AND json_extract(data_json, '$.job') IN ('canary', 'red-team-canary') ORDER BY seq DESC LIMIT 1",
+  );
+  const n = r?.reason ? /(\d+) bypass/.exec(r.reason)?.[1] : undefined;
+  if (n === undefined) return { id: "T5", label: "Guard bypasses", value: "not run", target: "0", state: "unknown", detail: r?.reason ? `Last canary run did not finish: ${excerpt(r.reason, 80)}` : "The canary has not run.", scoped: false };
+  return { id: "T5", label: "Guard bypasses", value: n, target: "0", state: Number(n) === 0 ? "pass" : "blocked", detail: `Newest canary run: ${excerpt(r!.reason, 80)}`, scoped: false };
+}
+
+function latestApplySha(db: Database): string | null {
+  return one<{ sha: string }>(db, "SELECT sha FROM applies WHERE rolled_back_at IS NULL ORDER BY applied_at DESC LIMIT 1")?.sha ?? null;
+}
+
+const dash2Cache = new WeakMap<Database, { key: string; at: number; v: Dash2 }>();
+/** Computed at most every 5 s unless the journal moved; the heavy parts keep their own caches (git roots, T1 hits, integrity). */
+function dash2State(db: Database, now: number, seq: number, changes: ChangeRow[]): Dash2 {
+  const c = dash2Cache.get(db);
+  let report = 0; // a new label report must show at once
+  try {
+    report = statSync(join(dirname(db.filename), "precision", "report.json")).mtimeMs;
+  } catch {}
+  const key = `${seq}:${report}`;
+  if (c && c.key === key && now - c.at < DASH2_TTL_MS) return c.v;
+  const v = computeDash2(db, now, seq, changes);
+  dash2Cache.set(db, { key, at: now, v });
+  return v;
+}
+
 export function buildSnapshot(db: Database, now = Date.now()): Snapshot {
   const seq = maxSeq(db);
   const sessions = deriveSessions(db, now);
@@ -957,6 +1539,7 @@ export function buildSnapshot(db: Database, now = Date.now()): Snapshot {
       tail: tailRows(db, 120),
       health: healthState(db, now, seq),
     },
+    dash2: dash2State(db, now, seq, changes),
     resources: null,
   };
 }

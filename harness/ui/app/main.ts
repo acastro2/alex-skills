@@ -12,7 +12,7 @@ import { renderInbox } from "./views/inbox.ts";
 import { emptyJournal, renderJournal } from "./views/journal.ts";
 import { renderJobs } from "./views/jobs.ts";
 import { renderMachine } from "./views/machine.ts";
-import { onThemeChange, signals } from "./views/office.ts";
+import { signals } from "./views/office.ts";
 import { renderRules } from "./views/rules.ts";
 import { renderSessions } from "./views/sessions.ts";
 import { renderWorktrees } from "./views/worktrees.ts";
@@ -269,7 +269,7 @@ function signature(): string {
   const v = route.view;
   const base = `${v}|${route.id}|${JSON.stringify(route.q)}|${uiRev}|${ui.pending.size}|${ui.sent.size}|${ui.expanded.size}`;
   // The dashboard patches itself on each snapshot, so anything the snapshot carries is part of its signature.
-  if (v === "office") return `${base}|${JSON.stringify([snap.seq, snap.counts, snap.alerts, snap.host, snap.harness, snap.views, snap.dash, snap.resources ?? null])}`;
+  if (v === "office") return `${base}|${JSON.stringify([snap.seq, snap.counts, snap.alerts, snap.host, snap.harness, snap.views, snap.dash, snap.dash2, snap.resources ?? null])}`;
   if (v === "journal") return `${base}|${JSON.stringify([snap.views.sessions.map((s) => s.id), snap.views.rules.map((r) => r.id)])}`;
   if (v === "machine") return `${base}|${JSON.stringify(snap.resources ?? null)}`;
   return `${base}|${JSON.stringify(snap.views[v])}`;
@@ -436,7 +436,6 @@ function accept(next: Snapshot): void {
   paintTopbar();
   ui.pulse?.(next);
   paint();
-  if (route.view === "office" && lastCtx) onThemeChange(makeCtx());
 }
 
 async function loadSnapshot(): Promise<void> {
@@ -551,7 +550,6 @@ window.addEventListener("hashchange", () => {
 });
 window.addEventListener("harness-theme", () => {
   paintTopbar();
-  if (route.view === "office") onThemeChange(makeCtx());
 });
 
 paint(true);
