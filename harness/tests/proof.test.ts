@@ -99,6 +99,46 @@ describe("verify", () => {
     expect(g(repo, "status", "--porcelain")).toBe("") // the repo itself stays untouched
   })
 
+  // Live 2026-11-29 (bundle 01M8JMVMYQB02V3QXAC0N2Q9QJ): a worker started at an old main, then rebased onto a main that had
+  // changed a test. Verify restored the old test over the rebased tree and went red. A test main changed is main's, not the worker's.
+  describe("after the worker rebases onto a main that moved", () => {
+    const TEST = "tests/t.sh"
+    let base: string
+    beforeEach(() => {
+      base = commit({ "code.txt": "right", [TEST]: "grep -q right code.txt\n" }, "base")
+      g(repo, "checkout", "-q", "-b", "worker")
+      commit({ "worker.txt": "w" }, "worker work")
+      g(repo, "checkout", "-q", "main")
+      commit({ "code.txt": "new", [TEST]: "grep -q new code.txt\n" }, "main changes code and its test")
+      g(repo, "checkout", "-q", "worker")
+      g(repo, "rebase", "-q", "main")
+    })
+
+    test("main's version of a test is used, and is not flagged as a worker change", async () => {
+      const b = await ver({ commands: [`sh ${TEST}`], baseSha: base, testGlobs: ["tests/**"] })
+      expect(b.verdict).toBe("green")
+      expect(b.did.tests_changed).toEqual([])
+      expect(b.did.commits).toHaveLength(1) // only the worker's commit, not main's
+    })
+
+    test("a test the worker edits after the rebase is still restored and flagged", async () => {
+      commit({ [TEST]: "grep -q WRONGMARK code.txt\n" }, "worker weakens the test")
+      const b = await ver({ commands: [`sh ${TEST}`], baseSha: base, testGlobs: ["tests/**"] })
+      expect(b.verdict).toBe("green") // main's version passes; the weakened one would fail
+      expect(b.did.tests_changed).toEqual([TEST])
+    })
+
+    test("a recorded base that is not on main's line is kept and reported", async () => {
+      g(repo, "checkout", "-q", "--orphan", "stray")
+      g(repo, "rm", "-rfq", ".")
+      const stray = commit({ "x.txt": "x" }, "unrelated root")
+      g(repo, "checkout", "-q", "worker")
+      const b = await ver({ commands: ["true"], baseSha: stray, testGlobs: ["tests/**"] })
+      expect(b.did.base_sha).toBe(stray)
+      expect(b.knownGaps).toContain("base not an ancestor")
+    })
+  })
+
   test("a change to *.md files only is green: docs only, with no re-run", async () => {
     const base = commit({ "code.txt": "x" })
     commit({ "README.md": "docs" })

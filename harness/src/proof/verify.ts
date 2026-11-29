@@ -168,16 +168,38 @@ const realOr = (p: string): string => {
   }
 }
 
-export async function verify(db: Database, o: VerifyOpts): Promise<Bundle> {
-  const base = o.baseSha
-  if (base) gitOk(o.cwd, "rev-parse", "--verify", `${base}^{commit}`)
+const isAncestor = (cwd: string, a: string, b: string) => git(cwd, "merge-base", "--is-ancestor", a, b).code === 0
+
+// The base to diff against and to restore tests from. A worker that rebased onto a moved main has main's progress
+// between its recorded base and the fork point under its head. That progress is main's, not the worker's, so the base
+// is the fork point from the default branch. A fork point equal to HEAD means the work sits on main itself: keep the
+// recorded base then, or no worker change would be left to check.
+// With no default branch that holds the recorded base, keep it: under HEAD it is fine; elsewhere note the gap.
+function effectiveBase(cwd: string, recorded: string, head: string): { base: string; gap?: string } {
+  for (const m of ["origin/HEAD", "origin/main", "origin/master", "main", "master"]) {
+    const tip = git(cwd, "rev-parse", "--verify", "--quiet", `${m}^{commit}`).out.trim()
+    if (!tip || !isAncestor(cwd, recorded, tip)) continue
+    const mb = git(cwd, "merge-base", head, tip).out.trim()
+    if (mb && mb !== head) return { base: mb }
+  }
+  if (isAncestor(cwd, recorded, head)) return { base: recorded }
+  return { base: recorded, gap: `base not an ancestor: ${recorded.slice(0, 12)} is not under HEAD or a default branch, so tests restore from it as recorded` }
+}
+
+export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
+  let o = opts
+  if (o.baseSha) gitOk(o.cwd, "rev-parse", "--verify", `${o.baseSha}^{commit}`)
   const clean = gitOk(o.cwd, "status", "--porcelain").trim() === ""
   const snapshot = !clean && o.snapshot === true
   const head = snapshot ? snapshotCommit(o.cwd) : gitOk(o.cwd, "rev-parse", "HEAD").trim()
+  const eff = o.baseSha ? effectiveBase(o.cwd, o.baseSha, head) : null
+  const base = eff?.base
+  if (eff?.gap) o = { ...o, knownGaps: [o.knownGaps, eff.gap].filter(Boolean).join("\n") }
 
   const changed = base ? lines(gitOk(o.cwd, "diff", "--name-only", `${base}..${head}`)) : []
   const did: Record<string, any> = {
-    base_sha: base ?? null,
+    base_sha: o.baseSha ?? null,
+    ...(base && base !== o.baseSha ? { effective_base_sha: base } : {}),
     head_sha: head,
     commits: lines(gitOk(o.cwd, "log", "--format=%H %s", base ? `${base}..${head}` : "-1")),
     diff_stat: base ? gitOk(o.cwd, "diff", "--stat", `${base}..${head}`).trim() : "",
