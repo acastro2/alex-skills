@@ -664,6 +664,8 @@ textarea.field { width: 100%; height: auto; min-height: 64px; padding: 8px; resi
 .st-v-link { display: grid; gap: 3px; padding: 9px 12px 9px 10px; border-left: 3px solid transparent; color: var(--text); text-decoration: none; }
 a.st-v-link:hover { background: var(--rail); }
 .st-v-error .st-v-link { border-left-color: var(--red); }
+.st-v.is-superseded { opacity: 0.6; }
+.st-v.is-superseded .st-sev { color: var(--muted); font-weight: 400; }
 .st-v-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; font-size: 12.5px; }
 .st-v-head time { margin-left: auto; color: var(--muted); white-space: nowrap; }
 .st-sev { font-size: 12px; font-weight: 600; text-transform: lowercase; }
@@ -696,7 +698,8 @@ a.st-v-link:hover { background: var(--rail); }
   .strata { flex: 1 1 auto; min-height: 0; align-items: stretch; grid-template-columns: 280px minmax(0, 1fr) 640px; grid-template-rows: auto minmax(0, 1fr); }
   .st-repopanel, .st-p-viol { height: auto; min-height: 0; }
   .st-p-graph { flex: 1 1 auto; min-height: 0; }
-  .st-svg { height: 100%; }
+  .st-graph { position: relative; }
+  .st-svg { position: absolute; inset: 8px 12px 10px; width: calc(100% - 24px); height: calc(100% - 18px); }
   .st-bars { max-height: none; overflow: visible; }
   .st-needs { max-height: 120px; }
   .st-p-needs { flex: none; }

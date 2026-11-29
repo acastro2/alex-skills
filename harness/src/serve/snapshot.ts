@@ -303,6 +303,8 @@ export interface Dash2Item {
   session: string | null;
   time: number | null;
   seq: number | null;
+  /** A red bundle that a later green bundle replaced. Shown muted; it is not a fault. */
+  superseded?: boolean;
 }
 
 export interface Dash2Kpi {
@@ -323,6 +325,8 @@ export interface Dash2Bar {
   max: number;
   note: string;
   tone: Dash2Tone;
+  /** The value as shown, when a bare number is not enough ("12 of 108"). */
+  shown?: string;
 }
 
 export interface Dash2Node {
@@ -1032,13 +1036,76 @@ function readSmall(path: string): string | null {
 }
 const SPECS = join(import.meta.dir, "..", "..", "..", "docs", "specs");
 
-/** harness-faults.md: how many guard rules still deny when the harness breaks, and which ones fail open. */
-function faultMatrix(): { deny: number; total: number; open: string[] } | null {
+const SHA = /^[0-9a-f]{7,40}$/;
+/**
+ * Red bundles that a later green bundle replaced: the same session or worker went green on another head, or the red
+ * head is an ancestor of a later green head in the same repo. Such a red bundle is history, not a fault.
+ */
+function supersededBundles(db: Database, rootOf: (sessionId: string | null) => string | null): Set<string> {
+  const rows = all<{ id: string; session_id: string | null; worker_id: string | null; verdict: string | null; head_sha: string | null }>(
+    db, "SELECT id, session_id, worker_id, verdict, head_sha FROM bundles ORDER BY id DESC LIMIT 200",
+  );
+  const greens = rows.filter((r) => r.verdict === "green");
+  const out = new Set<string>();
+  for (const b of rows) {
+    if (b.verdict !== "red") continue;
+    const later = greens.filter((g) => g.id > b.id && g.head_sha !== b.head_sha);
+    if (later.some((g) => (g.session_id && g.session_id === b.session_id) || (g.worker_id && g.worker_id === b.worker_id))) {
+      out.add(b.id);
+      continue;
+    }
+    const root = rootOf(b.session_id);
+    if (root && b.head_sha && later.some((g) => g.head_sha && rootOf(g.session_id) === root && SHA.test(g.head_sha) && SHA.test(b.head_sha!) && isAncestor(root, b.head_sha!, g.head_sha))) out.add(b.id);
+  }
+  return out;
+}
+
+type FaultMatrix = { open: number; total: number; faults: { id: string; title: string; open: number }[]; source: "faults.json" | "harness-faults.md" };
+
+/** Parse the markdown matrix: every C or O cell of a fault column counts (the control column and DEAD cells do not). */
+function faultsFromDoc(t: string): FaultMatrix | null {
+  const by = new Map<string, { id: string; title: string; open: number }>();
+  let total = 0;
+  let head: string[] | null = null;
+  for (const line of t.split("\n")) {
+    if (!line.startsWith("|")) {
+      head = null;
+      continue;
+    }
+    const cells = line.split("|").slice(1, -1).map((c) => c.trim());
+    if (cells[0] === "Rule" && cells[1]?.startsWith("0 ")) {
+      head = cells;
+      continue;
+    }
+    if (!head || /^-+$/.test(cells[0].replace(/:/g, "")) || cells.length !== head.length) continue;
+    cells.forEach((c, i) => {
+      if (i < 2) return;
+      const state = c.replace(/\*/g, "");
+      if (state !== "C" && state !== "O") return;
+      const title = head![i];
+      const id = title.split(" ")[0];
+      const f = by.get(title) ?? { id, title: title.replace(/^\S+\s+/, ""), open: 0 };
+      by.set(title, f);
+      total++;
+      if (state === "O") f.open++;
+    });
+  }
+  if (!total) return null;
+  const faults = [...by.values()].filter((f) => f.open > 0);
+  return { open: faults.reduce((n, f) => n + f.open, 0), total, faults, source: "harness-faults.md" };
+}
+
+/** $STATE/faults.json (written by `scripts/faults.ts --json`) when present, else the matrix in docs/specs/harness-faults.md. */
+function faultMatrix(db: Database): FaultMatrix | null {
+  const j = readSmall(join(dirname(db.filename), "faults.json"));
+  if (j) {
+    try {
+      const v = JSON.parse(j) as { open?: number; total?: number; faults?: { id: string; title: string; open: number }[] };
+      if (typeof v.open === "number" && typeof v.total === "number" && Array.isArray(v.faults)) return { open: v.open, total: v.total, faults: v.faults.filter((f) => f.open > 0), source: "faults.json" };
+    } catch {}
+  }
   const t = readSmall(join(SPECS, "harness-faults.md"));
-  const a = t && /only (\d+) of the (\d+) guard rules still deny/.exec(t);
-  if (!t || !a) return null;
-  const m = /other (\d+) rules \(([^)]*)\) fail OPEN/.exec(t);
-  return { deny: Number(a[1]), total: Number(a[2]), open: m ? [...m[2].matchAll(/`([^`]+)`/g)].map((x) => x[1]) : [] };
+  return t ? faultsFromDoc(t) : null;
 }
 
 /** harness-mutation.md: the headline score. */
@@ -1220,6 +1287,7 @@ function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow
 
   // Bundles and workers, from their tables (ULID ids carry the time).
   const bundleOf = new Set<string>();
+  const superseded = supersededBundles(db, rootOf);
   for (const b of all<{ id: string; worker_id: string | null; session_id: string | null; verdict: string | null; head_sha: string | null; summary: string | null; journal_seq: number | null }>(
     db, "SELECT id, worker_id, session_id, verdict, head_sha, summary, journal_seq FROM bundles ORDER BY id DESC LIMIT 200",
   )) {
@@ -1228,10 +1296,12 @@ function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow
     if (time < since) continue;
     const root = rootOf(b.session_id);
     const v = b.verdict ?? "";
-    rec("bundle", root, { v });
+    const sup = superseded.has(b.id);
+    rec("bundle", root, { v: sup ? "superseded" : v });
     item(root, {
-      id: `bundle:${b.id}`, node: "bundle", cat: "proof", sev: v === "red" ? "error" : v === "green" ? "info" : "warn", rule: "bundle",
-      text: excerpt(`${v} ${b.head_sha?.slice(0, 8) ?? ""}: ${b.summary ?? "no summary"}`) ?? v, excerpt: null, session: b.session_id, time, seq: b.journal_seq,
+      id: `bundle:${b.id}`, node: "bundle", cat: "proof", sev: sup ? "info" : v === "red" ? "error" : v === "green" ? "info" : "warn", rule: sup ? "bundle-superseded" : "bundle",
+      text: excerpt(`${sup ? "superseded" : v} ${b.head_sha?.slice(0, 8) ?? ""}: ${b.summary ?? "no summary"}`) ?? v, excerpt: null, session: b.session_id, time, seq: b.journal_seq,
+      ...(sup ? { superseded: true } : {}),
     });
   }
   for (const w of all<{ id: string; parent_session_id: string | null; last_activity: number | null }>(db, "SELECT id, parent_session_id, last_activity FROM workers ORDER BY id DESC LIMIT 300")) {
@@ -1284,8 +1354,8 @@ function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow
   const chain = chainState(db, now);
   if (!chain.ok) item(null, { id: "chain", node: null, cat: "integrity", sev: "error", rule: "chain", text: `Journal hash chain breaks at row ${chain.bad ?? "?"}`, excerpt: null, session: null, time: null, seq: chain.bad });
 
-  const faults = faultMatrix();
-  for (const rule of faults?.open ?? []) item(null, { id: `fail-open:${rule}`, node: null, cat: "integrity", sev: "warn", rule: "fail-open", text: `${rule} lets the call through when the harness breaks`, excerpt: "ledger locked, core throws, bun missing", session: null, time: null, seq: null });
+  const faults = faultMatrix(db);
+  for (const f of faults?.faults ?? []) item(null, { id: `fail-open:${f.id}`, node: null, cat: "integrity", sev: "warn", rule: "fail-open", text: `Fault ${f.id} (${f.title}) lets ${f.open} guard cells through. Known host gap: Claude Code cannot close it.`, excerpt: null, session: null, time: null, seq: null });
 
   // Repo labels: the folder name, widened with its parent when two repos share one.
   const rootList = [...roots].sort();
@@ -1354,7 +1424,8 @@ function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow
     const verified = (v: string) => cnt("verified", (r) => r.v === v);
     const bundles = cnt("bundle");
     const green = cnt("bundle", (r) => r.v === "green");
-    const notGreen = bundles - green;
+    const supersededN = cnt("bundle", (r) => r.v === "superseded");
+    const notGreen = bundles - green - supersededN;
     const workers = cnt("worker");
     const running = cnt("worker", (r) => r.v === "running");
     const stops = cnt("stop");
@@ -1377,7 +1448,7 @@ function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow
       n("worker", workers, `${running} running`, running ? "amber" : workers ? "green" : "idle"),
       n("stop", stops + sendback, `${sendback} sent back`, sendback ? "red" : stops ? "green" : "idle"),
       n("verify", verified("green") + verified("red") + verified("partial") + verified("error"), `${verified("error")} could not verify`, verified("error") ? "red" : "green"),
-      n("bundle", bundles, `${green} green, ${bundles - green - cnt("bundle", (r) => r.v === "partial")} red, ${cnt("bundle", (r) => r.v === "partial")} partial`, notGreen ? "red" : bundles ? "green" : "idle"),
+      n("bundle", bundles, `${green} green, ${cnt("bundle", (r) => r.v === "red")} red, ${cnt("bundle", (r) => r.v === "partial")} partial${supersededN ? `, ${supersededN} superseded` : ""}`, notGreen ? "red" : bundles ? "green" : "idle"),
       n("push", pushDeny + green, `${pushDeny} denied`, pushDeny ? "red" : green ? "green" : "idle"),
       n("land", landed + requests, `${landed} landed, ${requests} requested`, landFail ? "red" : landed + requests ? "green" : "idle"),
       n("grant", grants, `${open} waiting for Alex`, open ? "amber" : grants ? "green" : "idle"),
@@ -1409,7 +1480,10 @@ function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow
 
   const mut = mutationScore();
   const global_bars: Dash2Bar[] = [];
-  if (faults) global_bars.push({ label: "Guard rules that fail open", value: faults.open.length || faults.total - faults.deny, max: faults.total, note: `${faults.deny} of ${faults.total} still deny when the harness breaks`, tone: "red" });
+  if (faults) {
+    const names = faults.faults.map((f) => `${f.id} ${f.title}`).join(", ");
+    global_bars.push({ label: "Fault cells that fail open", value: faults.open, max: faults.total, shown: `${faults.open} of ${faults.total}`, note: faults.open ? `Open only on ${names}: the known host gap.` : "Every guard cell still denies when the harness breaks.", tone: faults.open ? "red" : "green" });
+  }
   if (mut) global_bars.push({ label: "Mutation score", value: mut.score, max: 100, note: `${mut.killed} of ${mut.mutants} mutants killed`, tone: "neutral" });
 
   const sorted = items
@@ -1433,15 +1507,25 @@ function latestApplySha(db: Database): string | null {
   return one<{ sha: string }>(db, "SELECT sha FROM applies WHERE rolled_back_at IS NULL ORDER BY applied_at DESC LIMIT 1")?.sha ?? null;
 }
 
+/** Files beside the ledger that dash2 reads: a new one must show at once, so the stamp is part of the cache key. */
+export function stateFilesStamp(db: Database): string {
+  const dir = dirname(db.filename);
+  return ["precision/report.json", "faults.json"]
+    .map((f) => {
+      try {
+        return statSync(join(dir, f)).mtimeMs;
+      } catch {
+        return 0;
+      }
+    })
+    .join(",");
+}
+
 const dash2Cache = new WeakMap<Database, { key: string; at: number; v: Dash2 }>();
 /** Computed at most every 5 s unless the journal moved; the heavy parts keep their own caches (git roots, T1 hits, integrity). */
 function dash2State(db: Database, now: number, seq: number, changes: ChangeRow[]): Dash2 {
   const c = dash2Cache.get(db);
-  let report = 0; // a new label report must show at once
-  try {
-    report = statSync(join(dirname(db.filename), "precision", "report.json")).mtimeMs;
-  } catch {}
-  const key = `${seq}:${report}`;
+  const key = `${seq}:${stateFilesStamp(db)}`;
   if (c && c.key === key && now - c.at < DASH2_TTL_MS) return c.v;
   const v = computeDash2(db, now, seq, changes);
   dash2Cache.set(db, { key, at: now, v });
@@ -1479,7 +1563,11 @@ export function buildSnapshot(db: Database, now = Date.now()): Snapshot {
   for (const q of inbox) attention.push({ view: "inbox", id: String(q.seq), tone: "amber", what: "Question waiting", detail: `${q.session_slug}: ${q.text}`, at: q.asked_at });
   for (const x of live) if (x.stuck) attention.push({ view: "sessions", id: x.id, tone: "amber", what: "Stuck", detail: `${x.slug} after ${x.nudges} nudges`, at: x.last_event_at });
   for (const w of worktrees) if (w.sync_state === "conflict") attention.push({ view: "worktrees", id: w.id, tone: "red", what: "Conflict", detail: `${w.branch ?? w.path}: ${w.conflict_files.length} file${w.conflict_files.length === 1 ? "" : "s"}${w.owner_session_id ? "" : ", no owner"}`, at: w.synced_at });
-  for (const b of bundles) if (b.verdict === "red") attention.push({ view: "bundles", id: b.id, tone: "red", what: "Red proof bundle", detail: `${b.head_sha?.slice(0, 8) ?? "no sha"}: ${b.summary ?? "no summary"}`, at: b.time });
+  const supersededRed = supersededBundles(db, (sid) => {
+    const s = sid ? one<{ repo: string | null; cwd: string | null }>(db, "SELECT repo, cwd FROM sessions WHERE id = ?", sid) : null;
+    return s ? repoRoot(s.cwd, s.repo, now) : null;
+  });
+  for (const b of bundles) if (b.verdict === "red" && !supersededRed.has(b.id)) attention.push({ view: "bundles", id: b.id, tone: "red", what: "Red proof bundle", detail: `${b.head_sha?.slice(0, 8) ?? "no sha"}: ${b.summary ?? "no summary"}`, at: b.time });
   for (const c of changes) if (c.status === "pending" && !c.superseded && !c.granted) attention.push({ view: "changes", id: c.id, tone: "amber", what: "Harness change waiting", detail: `${c.sha.slice(0, 8)} asked by ${c.session_slug ?? "unknown"}`, at: c.created_at });
   for (const j of jobs) if (j.result === "failed") attention.push({ view: "jobs", id: j.name, tone: "red", what: "Job failed", detail: `${j.name}: ${j.last_result ?? ""}`, at: j.last_run_at });
   const alerts: Record<ViewId, number> = { inbox: 0, sessions: 0, worktrees: 0, bundles: 0, rules: 0, journal: 0, changes: 0, jobs: 0 };

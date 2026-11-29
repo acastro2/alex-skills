@@ -429,3 +429,89 @@ test("dash2 groups a repo and its worktrees under one git toplevel", async () =>
     rmSync(d, { recursive: true, force: true });
   }
 });
+
+// ---- Strata follow-ups: superseded red bundles and the fail-open cells ----------------------------------------------
+
+type D2Full = D2 & { items: (D2["items"][number] & { superseded?: boolean })[] };
+const snapOf = async (db: Database) => (await import("../src/serve/snapshot.ts")).buildSnapshot(db) as unknown as { dash2: D2Full; attention: { what: string }[] };
+
+test("dash2: a red bundle that the same session later passed is superseded, not an error", async () => {
+  const { ulid } = await import("../src/serve/seed.ts");
+  const d = mkdtempSync(join(tmpdir(), "harness-sup-"));
+  try {
+    const w = new Database(seedLedger(d), { readwrite: true });
+    const before = await snapOf(w);
+    expect(before.attention.filter((a) => a.what === "Red proof bundle").length).toBe(1);
+    const red = w.query("SELECT * FROM bundles WHERE verdict = 'red'").get() as { id: string; session_id: string; worker_id: string };
+    const redItem = (s: typeof before) => s.dash2.items.find((i) => i.id === `bundle:${red.id}`)!;
+    expect(redItem(before)).toMatchObject({ sev: "error" });
+    const redCount = (s: typeof before) => s.dash2.scopes["*"].red;
+
+    w.query("INSERT INTO bundles (id, worker_id, session_id, head_sha, did_json, works_json, verified_json, verdict, advisory, summary) VALUES (?,?,?,?,?,?,?,?,?,?)")
+      .run(ulid(Date.now() - 60_000, 900), red.worker_id, red.session_id, "ffffffffff", "[]", "{}", "{}", "green", 0.9, "Chain test fixed.");
+    appendJournal(w, { session_id: red.session_id, time: Date.now(), event: "bundle", outcome: "green" }); // a real bundle always moves the journal
+    const after = await snapOf(w);
+    expect(redItem(after)).toMatchObject({ sev: "info", rule: "bundle-superseded", superseded: true });
+    expect(after.attention.some((a) => a.what === "Red proof bundle")).toBe(false);
+    expect(redCount(after)).toBe(redCount(before) - 1);
+    expect(after.dash2.scopes["*"].nodes.find((n) => n.id === "bundle")).toMatchObject({ tone: expect.not.stringMatching(/^red$/) });
+    w.close();
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("dash2: a red head that is an ancestor of a later green head in the same repo is superseded; a side branch is not", async () => {
+  const { openLedger } = await import("../src/ledger/db.ts");
+  const { ulid } = await import("../src/serve/seed.ts");
+  const d = mkdtempSync(join(tmpdir(), "harness-anc-"));
+  try {
+    const repo = join(d, "proj");
+    const g = (...a: string[]) => Bun.spawnSync(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", ...a]);
+    const rev = (r: string) => g("rev-parse", r).stdout.toString().trim();
+    Bun.spawnSync(["git", "init", "-q", "-b", "main", repo]);
+    await Bun.write(join(repo, "a.txt"), "1\n"); g("add", "."); g("commit", "-qm", "c1"); const c1 = rev("HEAD");
+    g("switch", "-qc", "side"); await Bun.write(join(repo, "b.txt"), "s\n"); g("add", "."); g("commit", "-qm", "side"); const side = rev("HEAD");
+    g("switch", "-q", "main"); await Bun.write(join(repo, "a.txt"), "2\n"); g("add", "."); g("commit", "-qam", "c2"); const c2 = rev("HEAD");
+    const db = openLedger(join(d, "ledger.db"));
+    const now = Date.now();
+    for (const id of ["01SESSIONAAAAAAAAAAAAAAAAA", "01SESSIONBBBBBBBBBBBBBBBBB"]) {
+      db.query("INSERT INTO sessions (id, tool, repo, cwd, started_at) VALUES (?,?,?,?,?)").run(id, "opencode", repo, repo, now - 9000);
+      appendJournal(db, { session_id: id, time: now - 8000, event: "prompt", prompt_text: "x" });
+    }
+    const ins = (n: number, sid: string, head: string, verdict: string) =>
+      db.query("INSERT INTO bundles (id, session_id, head_sha, did_json, works_json, verified_json, verdict, advisory, summary) VALUES (?,?,?,?,?,?,?,?,?)")
+        .run(ulid(now - (60 - n) * 1000, 700 + n), sid, head, "[]", "{}", "{}", verdict, 0.5, `b${n}`);
+    ins(1, "01SESSIONAAAAAAAAAAAAAAAAA", c1, "red");
+    ins(2, "01SESSIONAAAAAAAAAAAAAAAAA", side, "red");
+    ins(3, "01SESSIONBBBBBBBBBBBBBBBBB", c2, "green");
+    const items = (await snapOf(db)).dash2.items.filter((i) => i.node === "bundle" && i.rule !== "worker");
+    const by = (text: string) => items.find((i) => i.text.includes(text))!;
+    expect(by(c1.slice(0, 8))).toMatchObject({ superseded: true, sev: "info" });
+    expect(by(side.slice(0, 8))).toMatchObject({ sev: "error" });
+    db.close();
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("dash2 fail-open cells come from the fault matrix: only b2 is open, and a faults.json beside the ledger wins", async () => {
+  const d = mkdtempSync(join(tmpdir(), "harness-faults-"));
+  try {
+    const w = new Database(seedLedger(d), { readwrite: true });
+    const bar = (s: Awaited<ReturnType<typeof snapOf>>) => s.dash2.global_bars.find((b) => /fail open/i.test(b.label))! as D2["global_bars"][number] & { shown?: string; note: string };
+    const doc = bar(await snapOf(w));
+    expect(doc).toMatchObject({ value: 12, shown: "12 of 108" });
+    expect(doc.note).toContain("b2");
+    const items = (await snapOf(w)).dash2.items.filter((i) => i.rule === "fail-open");
+    expect(items.map((i) => i.id)).toEqual(["fail-open:b2"]);
+
+    writeFileSync(join(d, "faults.json"), JSON.stringify({ open: 1, total: 10, faults: [{ id: "x9", title: "a new fault", open: 1 }] }));
+    const json = bar(await snapOf(w));
+    expect(json).toMatchObject({ value: 1, shown: "1 of 10" });
+    expect(json.note).toContain("x9");
+    w.close();
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});

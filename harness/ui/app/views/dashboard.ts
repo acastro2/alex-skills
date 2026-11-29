@@ -173,25 +173,9 @@ function bar(b: Dash2Bar): HTMLElement {
   return h(
     "div",
     { class: "st-bar", title: b.note },
-    h("div", { class: "st-bar-top" }, h("span", { class: "st-bar-label mono" }, b.label), h("span", { class: "st-bar-val mono" }, Number.isInteger(b.value) ? String(b.value) : b.value.toFixed(1))),
+    h("div", { class: "st-bar-top" }, h("span", { class: "st-bar-label mono" }, b.label), h("span", { class: "st-bar-val mono" }, b.shown ?? (Number.isInteger(b.value) ? String(b.value) : b.value.toFixed(1)))),
     h("div", { class: "st-bar-track", role: "img", "aria-label": `${b.label}: ${b.value} of ${b.max}. ${b.note}` }, h("span", { class: `st-bar-fill st-tone-${b.tone}`, style: `width:${pct}%` })),
     h("div", { class: "st-bar-note dim" }, b.note),
-  );
-}
-
-/** The fail-open bar is 9 cells: one per guard rule, red where it fails open. */
-function cells(b: Dash2Bar): HTMLElement {
-  const deny = b.max - b.value;
-  return h(
-    "div",
-    { class: "st-bar", title: b.note },
-    h("div", { class: "st-bar-top" }, h("span", { class: "st-bar-label mono" }, b.label), h("span", { class: "st-bar-val mono" }, `${b.value} of ${b.max}`)),
-    h(
-      "div",
-      { class: "st-cells", role: "img", "aria-label": `${b.note}. ${b.value} of ${b.max} fail open.` },
-      Array.from({ length: b.max }, (_, i) => h("span", { class: `st-cell ${i < deny ? "is-closed" : "is-open"}` })),
-    ),
-    h("div", { class: "st-bar-note dim" }, `${b.note} (green: still denies, red: fails open)`),
   );
 }
 
@@ -200,7 +184,7 @@ function paintBars(d: Dash2, scope: Dash2Scope, key: string): void {
     scope.budget.length ? scope.budget.map(bar) : [h("p", { class: "pb-empty dim" }, "No rule denied or sent anything back in the last 24 h.")],
   );
   put(barStrength, JSON.stringify(d.global_bars), () =>
-    d.global_bars.length ? d.global_bars.map((b) => (b.label.includes("fail open") ? cells(b) : bar(b))) : [h("p", { class: "pb-empty dim" }, "docs/specs/harness-faults.md and harness-mutation.md are not readable here.")],
+    d.global_bars.length ? d.global_bars.map(bar) : [h("p", { class: "pb-empty dim" }, "docs/specs/harness-faults.md and harness-mutation.md are not readable here.")],
   );
 }
 
@@ -289,9 +273,30 @@ function edgeEl(g: Geo, from: number, e: Dash2Edge | undefined): SVGElement[] {
   ].filter((x): x is SVGElement => x !== null);
 }
 
+const fixedLayout = (): boolean => window.matchMedia("(min-width: 2000px) and (min-height: 860px)").matches;
+let fitTries = 0;
+
+/** In the no-scroll layout the panel has a fixed height: spread the node rows over it, so no dead band is left. */
+function fitted(base: Geo): Geo {
+  if (!fixedLayout()) return base;
+  const cw = graphBody.clientWidth - 24;
+  const ch = graphBody.clientHeight - 18;
+  if (cw <= 0 || ch <= 0) {
+    if (fitTries++ < 5) requestAnimationFrame(repaint); // not laid out yet
+    return base;
+  }
+  fitTries = 0;
+  const rows = Math.ceil(10 / base.cols);
+  const want = (base.w * ch) / cw; // the viewBox height that has the panel's aspect
+  const extra = want - 20 - rows * base.nh - (rows - 1) * base.gy;
+  const nh = base.nh + Math.max(0, Math.min((extra * 0.4) / rows, 40));
+  const gy = Math.max(30, Math.min(170, (want - 20 - rows * nh) / (rows - 1)));
+  return { ...base, nh, gy, h: Math.round(20 + rows * nh + (rows - 1) * gy) };
+}
+
 function paintGraph(scope: Dash2Scope): void {
   const wide = isWide();
-  const g = wide ? WIDE : NARROW;
+  const g = wide ? fitted(WIDE) : NARROW;
   const stopped = scope.edges.reduce((t, e) => t + e.stopped, 0);
   const waiting = scope.edges.reduce((t, e) => t + e.waiting, 0);
   put(graphMeta, JSON.stringify([stopped, waiting]), () => [
@@ -299,7 +304,7 @@ function paintGraph(scope: Dash2Scope): void {
     h("span", { class: "st-key" }, h("i", { class: "st-sw st-sw-red" }), `stopped ${stopped}`),
     h("span", { class: "st-key" }, h("i", { class: "st-sw st-sw-amber" }), `waiting ${waiting}`),
   ]);
-  put(graphBody, JSON.stringify([scope.nodes, scope.edges, view.node, wide]), () => {
+  put(graphBody, JSON.stringify([scope.nodes, scope.edges, view.node, wide, g.h, g.nh]), () => {
     const markers = (["green", "red", "amber", "idle"] as const).map((t) =>
       s("marker", { id: `ga-${t}`, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" }, s("path", { class: `gm gm-${t}`, d: "M0 0L10 5L0 10z" })),
     );
@@ -368,7 +373,7 @@ function filterBtn(label: string, on: boolean, count: number | null, k: string, 
 function paintViolations(ctx: Ctx, d: Dash2, key: string): void {
   const scoped = d.items.filter((it) => inScope(key, it));
   // The list is for violations: a normal event of a node (info) shows only when that node is picked.
-  const byNode = view.node ? scoped.filter((it) => it.node === view.node) : scoped.filter((it) => it.sev !== "info");
+  const byNode = view.node ? scoped.filter((it) => it.node === view.node) : scoped.filter((it) => it.sev !== "info" || it.superseded);
   const catCount = (c: Dash2Cat | "all") => byNode.filter((it) => c === "all" || it.cat === c).length;
   const sevOk = (it: Dash2Item) => view.sev === "all" || it.sev === view.sev;
   const rows = byNode.filter((it) => (view.cat === "all" || it.cat === view.cat) && sevOk(it));
@@ -396,11 +401,11 @@ function paintViolations(ctx: Ctx, d: Dash2, key: string): void {
         { class: "st-vlist" },
         rows.slice(0, LIMIT).map((it) => {
           const body = [
-            h("span", { class: "st-v-head" }, h("span", { class: `st-sev st-sev-${it.sev}`, title: it.sev }, it.sev === "info" ? "info" : it.sev === "warn" ? "warn" : "error"), h("span", { class: "chip chip-neutral st-rule mono" }, it.rule), it.repo ? h("span", { class: "st-v-repo dim" }, it.repo) : null, it.session ? h("span", { class: "st-v-sess dim mono" }, it.session.slice(0, 10)) : null, it.time ? timeEl(it.time, ctx.now) : null),
+            h("span", { class: "st-v-head" }, h("span", { class: `st-sev st-sev-${it.sev}`, title: it.superseded ? "A later green bundle replaced this one" : it.sev }, it.superseded ? "superseded" : it.sev), h("span", { class: "chip chip-neutral st-rule mono" }, it.rule), it.repo ? h("span", { class: "st-v-repo dim" }, it.repo) : null, it.session ? h("span", { class: "st-v-sess dim mono" }, it.session.slice(0, 10)) : null, it.time ? timeEl(it.time, ctx.now) : null),
             h("span", { class: "st-v-text" }, it.text),
             it.excerpt ? h("span", { class: "st-v-ex mono dim" }, it.excerpt) : null,
           ];
-          return h("li", { class: `st-v st-v-${it.sev}` }, it.session ? h("a", { class: "st-v-link", href: hashFor("journal", null, { session: it.session }), title: "Open this session's journal" }, body) : h("div", { class: "st-v-link" }, body));
+          return h("li", { class: `st-v st-v-${it.sev}${it.superseded ? " is-superseded" : ""}` }, it.session ? h("a", { class: "st-v-link", href: hashFor("journal", null, { session: it.session }), title: "Open this session's journal" }, body) : h("div", { class: "st-v-link" }, body));
         }),
       ),
     ];
@@ -425,11 +430,8 @@ function paint(ctx: Ctx): void {
 }
 
 window.addEventListener("resize", () => {
-  const w = isWide();
-  if (w !== lastWide) {
-    lastWide = w;
-    repaint();
-  }
+  lastWide = isWide();
+  repaint();
 });
 
 /** Patch the dashboard with the snapshot in `ctx` and return the one persistent root. */

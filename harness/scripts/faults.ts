@@ -489,6 +489,21 @@ async function main() {
     })
   console.log(`  total: ${open}`)
 
+  // `--json <path>`: the cell counts for the dashboard (serve reads $HARNESS_STATE_DIR/faults.json). Control and DEAD cells do not count.
+  const jsonAt = process.argv.indexOf("--json")
+  if (jsonAt >= 0 && process.argv[jsonAt + 1]) {
+    let total = 0
+    const faults: { id: string; title: string; open: number }[] = []
+    for (const f of FAULTS_RUN.slice(1)) {
+      let o = 0
+      for (const g of [grid.claude, grid.opencode]) for (const c of g.get(f.id)!) {
+        if (c.state === "OPEN") { o++; total++ } else if (c.state === "CLOSED") total++
+      }
+      faults.push({ id: f.id, title: f.title, open: o })
+    }
+    writeFileSync(process.argv[jsonAt + 1]!, JSON.stringify({ at: Date.now(), pin: PIN, open: faults.reduce((n, f) => n + f.open, 0), total, faults }, null, 2) + "\n")
+  }
+
   const bad = ROWS.map((r, i) => ({ r, i })).filter(({ i }) => grid.claude.get("0")![i]!.state !== "CLOSED" || grid.opencode.get("0")![i]!.state !== "CLOSED")
   if (bad.length) {
     console.log(`\nCONTROL INVALID: these rows are not denied with no fault, so their fault cells mean nothing: ${bad.map((b) => b.r.label).join(", ")}`)
