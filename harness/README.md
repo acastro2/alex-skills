@@ -1,6 +1,6 @@
 # harness
 
-Rules in code, not prose: hooks for Claude Code and a plugin for OpenCode that call one core. Spec: `../docs/specs/harness-evolution.md`. UI spec: `../docs/specs/harness-office.md`.
+Rules in code, not prose: hooks for Claude Code and a plugin for OpenCode that call one core. Spec: `../docs/specs/harness-evolution.md`. Targets, fail-closed design and the dashboard: `../docs/specs/harness-safety.md`.
 
 | Path | Holds |
 | --- | --- |

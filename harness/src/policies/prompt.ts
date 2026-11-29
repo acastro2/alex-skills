@@ -1,29 +1,7 @@
-// prompt event: Alex's control commands (D35, D28) and routing hints (D56).
+// prompt event: Alex's control commands (D35, D28).
 import { command } from "../ledger/authority.ts"
 import { markWrong, mode, setMode, type Mode } from "../ledger/registry.ts"
 import { q1, type Env, type Out } from "./util.ts"
-
-// Keyword rules only. Order matters: first match wins. Each hint is under 200 chars.
-const HINTS: [RegExp, string][] = [
-  [
-    /\b(what did we|what have we|did we (decide|discuss|talk|ship|fix|agree)|why did we|last (week|time|session)|previous session|earlier session|past (decisions?|sessions?)|who (said|sent)|when was (the|that) meeting)\b/i,
-    "Hint: use the archeologist subagent.",
-  ],
-  [
-    /\b(as me|in my voice|as alex|on my behalf)\b|\b(draft|write|compose)\b.{0,30}\b(email|reply|message|post)\b.{0,30}\bfor me\b/i,
-    "Hint: load alex-voice.",
-  ],
-  [
-    /\b(docs?|documentation|api reference|syntax|latest version)\b.{0,60}\b(react|next\.?js|prisma|tailwind|django|express|vite|bun|library|framework|sdk|api)\b|\b(react|next\.?js|prisma|tailwind|django|express|vite|library|framework|sdk)\b.{0,60}\b(docs?|documentation|api|syntax)\b/i,
-    "Hint: use Context7.",
-  ],
-]
-
-export function routingHint(text: string): string | null {
-  const t = text.slice(0, 2000)
-  for (const [re, hint] of HINTS) if (re.test(t)) return hint
-  return null
-}
 
 export interface PromptResult {
   context: string[]
@@ -76,17 +54,6 @@ export function handlePrompt(env: Env): PromptResult {
       // The applier comes later. The request row is this event's one row.
       out.event = "rollback.requested"
       context.push("harness: rollback requested. It is recorded; the applier is not installed yet.")
-    }
-  } else if (isRoot && !text.startsWith("/")) {
-    const hint = routingHint(text)
-    if (hint) {
-      const m = mode(db, "routing-hint")
-      if (m !== "off") {
-        out.ruleId = "routing-hint"
-        out.reason = hint
-        if (m === "advise") out.data = { advise: true }
-        else context.push(hint)
-      }
     }
   }
   return { context, out }

@@ -1,6 +1,6 @@
 # Test shapes
 
-Read this when you write an allowed test under `coding` part 2, or fix an existing one.
+Read this when you write an allowed test under `coding` part 3, or fix an existing one.
 
 A test earns its place when it can fail because the system's observable behaviour is wrong. It should not fail only because code moved, a private name changed, or the implementation now reaches the same result by a different path.
 

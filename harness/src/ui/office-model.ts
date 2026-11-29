@@ -1,4 +1,4 @@
-// Pure truth module for the office floor (spec: docs/specs/harness-office.md, "The office").
+// Pure truth module for the office floor (spec: docs/specs/harness-safety.md, "The office").
 // Ledger rows in, figure state out. No I/O, no clock: `now` comes from the snapshot.
 // The figure (ui/office) draws this state; every number on its card is made here.
 

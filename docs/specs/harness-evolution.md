@@ -13,14 +13,14 @@ Status: plan only, ready to build. Written and grilled with Alex on 2026-11-25 (
 | 0 | Bun pin, 18 fact probes | nothing | each probe row records its result in this spec |
 | 1 | Core, adapters, manifest, registry, journal, authority, destructive rules, `guard-lite` | 0 | `bun test harness/` exits 0, plus the live probes in Phase 1 |
 | 1b | `harness_request`, `harness_apply`, rollback | 1 | `bun test harness/apply` exits 0, plus the throwaway apply |
-| 2 | Waker (PR watch), 7 Stop checks, routing hints | 1, 1b | test PR resumes the session with no prompt |
+| 2 | Waker (PR watch), Stop checks | 1, 1b | test PR resumes the session with no prompt |
 | 3 | Worker lifecycle, `verify`, proof bundles, `push-gate`, Proof check | 2 | seeded red, partial and green workers |
 | 4 | acastro2 credential helper, `ub-mode` links | 0 | `git push` works with no helper flag |
 | 5 | Worktree lifecycle, `main-checkout-write`, live handoff, conflict watch and autofix, Handoff, Processes, Cleanup checks | 3 | two sessions see each other in `.harness/HANDOFF.live.md` |
 | 6 | `/fork-tab` | 5 | fork opens in a new Rex tab and worktree |
 | 7 | Route the prose | 2, 5 | both files under 70 lines, evals show no loss |
 | 8 | Prune by eval | 7 | each remaining rule has an eval that changes output |
-| 9 | Page, jobs, miner, canary, recorder, compaction, new-model evals | 1b, 3 | the Phase 9 Done-when list |
+| 9 | Page, jobs, miner, canary, recorder, compaction | 1b, 3 | the Phase 9 Done-when list |
 
 Each rule and Stop check ships in the phase named in its "Ships in" column. Before that phase it does not exist, so nothing is live early (D24 means live from the day it ships).
 
@@ -111,7 +111,7 @@ Why this shape (from two architecture reviews):
 - **Authority in one module.** Everything only Alex can do was checked in 9 places, and the forged-prompt hole (D35) came from that spread. One module means one test suite for "an agent cannot act as Alex".
 - **Destructive rules shared.** `guard-lite.ts` would otherwise be a second copy of the shell parser and the allowlist, and the fallback would drift from the main path.
 - **Install manifest.** The Claude Code adapter uses 4 transports, and D36 must know which config entries are the harness's. One manifest feeds the installer, the adapters and D36.
-- **Judgment in one module.** One Jev call per stop instead of 4, and the fallback is written once.
+- **Judgment in one module.** The Jev call and its fallback are written once.
 - **Domain interfaces on the ledger.** A generic `record` and `query` would make every caller know each table's columns and expiry. Each module owns its tables instead.
 
 ### Interface
@@ -171,7 +171,7 @@ One SQLite file per host at `~/.local/state/harness/ledger.db`, opened with `bun
 | `page_auth` | passkey credential and the current 30-minute grant (D61) | until revoked |
 | `snapshots` | session state saved at `PreCompact` (D65) | 7 days |
 | `sendbacks` (view over `journal`) | stop send-backs per turn, for the cap | as long as the journal rows (90 days) |
-| `nudges` (view over `journal`) | drift, wrap-up and stall nudges per turn, for the cap (D78) | as long as the journal rows (90 days) |
+| `nudges` (view over `journal`) | nudge rows per turn (none are written now) | as long as the journal rows (90 days) |
 | `requests` | `harness_request` rows: SHA, digest, rendered review (Phase 1b) | 90 days |
 | `applies` | each apply: SHA, tree hash, schema version, rollback time (Phase 1b) | permanent |
 | `schema_meta` | the ledger schema version | permanent |
@@ -297,11 +297,11 @@ flowchart LR
   W -->|CI red / conflict| F[Resume with<br/>failing check logs]
   R --> S{Stop hook}
   F --> S
-  S -->|todos left, uncommitted,<br/>no link, no screenshot| R
+  S -->|done claim,<br/>no proof bundle| R
   S -->|clean| Y[Alex: only real decisions]
 ```
 
-**PR watcher (the waker).** It also keeps state fresh: the stale-state check reads PR state from the watcher's last poll in the ledger, not from the agent's memory. When an agent runs `gh pr create` or pushes to a PR branch, the core's `tool.after` policy adds a row to `watches` with the session ID. The waker polls `gh pr view <n> --json state,reviewDecision,mergeable,statusCheckRollup` every 2 minutes (D19) and wakes the session on a change:
+**PR watcher (the waker).** When an agent runs `gh pr create` or pushes to a PR branch, the core's `tool.after` policy adds a row to `watches` with the session ID. The waker polls `gh pr view <n> --json state,reviewDecision,mergeable,statusCheckRollup` every 2 minutes (D19) and wakes the session on a change:
 
 | Change | What the session gets |
 | --- | --- |
@@ -313,24 +313,13 @@ flowchart LR
 - OpenCode: one `automation` with an `every` trigger and a `code` action. It returns `send: { prompt }` to the session that opened the PR, and `done: true` once the PR is closed or merged and the next step has started.
 - Claude Code: a background `Monitor` or a `gh pr checks --watch` background shell that ends the wait. Check in Phase 0 which one wakes an idle session. If neither can, use a Rex or Herdr notification, and Alex types one word.
 
-**Stop checks.** On the `stop` event, the core reads the turn and returns `deny` with a message, which sends the agent back. Each check has a rule id:
+**Stop checks.** On the `stop` event, the core reads the turn and returns `deny` with a message, which sends the agent back. Only two checks remain (Alex, 2026-11-29: less is more). Each has a rule id:
 
 | Check | Sends back when | Prompts it removes | Ships in |
 | --- | --- | --- | --- |
-| Commit | The repo has verified changes that this session made, and they are not committed and pushed. Never other sessions' files. | 32 "commit and push" | 2 |
-| Links | The turn ran `git push`, `gh pr create`, a ticket or comment create, or a page publish, and the reply has no URL for it | 36 "link?" | 2 |
-| Continue | The todo list has a pending item and the reply does not ask Alex anything | 31 "continue", 35 automatic "Continue." | 2 |
-| UI proof | The turn changed UI files and has no `browse` screenshot after the last change | most of the 41 screenshots | 2 |
-| State | The reply does not end with what is done, what is running, and the next step | 17 "what now?" | 2 |
-| Handoff | This session's `workstreams` entry was not updated since its last commit (D6, D38) | the handoff reminders | 5 |
 | Proof | The reply says "done", "fixed" or "works" with no green bundle in this turn for that change (D47) | claims that are not shown | 3 |
 | Processes | A process this session started is still running and is not named in the reply | the server scavenger hunt | 5 |
-| Cleanup | Scratch files for this session are over 1 GB, or a merged worktree of this session is still on disk (D22) | disk filling on the VM | 5 |
-| Handoff protocol | The committed `HANDOFF.md` is over 150 lines, or holds live workstream state that belongs in the ledger (D23) | handoffs that only grow | 5 |
-| Stale state | The reply says a PR is open, a review is waiting, or something waits for Alex, and the turn did not check it live (`gh pr view`, the ticket, the inbox) after the last time Alex spoke | 9 "it's already merged", "already sent" | 2 |
-| False "can't" | The reply says the agent cannot do something, or asks Alex to do it by hand, and the task is in a browser while `browse` is connected. Only login, 2FA, a passkey, a captcha or a payment confirmation go to Alex, through `handoff`. | "you can, use browser control" | 2 |
 
-The four judgment checks (ask Alex something, false "can't", stale state, state footer) go through the judgment module (D52): one Jev call per stop with a short turn summary, and a send-back at 0.80 or above (D27). The summary holds no transcript, no secrets and no file contents. When Jev is blocked or slow, strict keyword rules decide.
 
 The cap (D10) stops a loop: after 5 send-backs in one turn, the core lets the agent stop and say which check failed. The `sendbacks` table counts them.
 
@@ -404,21 +393,10 @@ sequenceDiagram
 
 **The main session too (D47).** The Stop check sends the orchestrator back when it says "done", "fixed" or "works" with no green bundle in that turn.
 
-**Nudges (D75 to D78).** Agents and subagents get three kinds of nudge, so they finish the work instead of following tangents:
-
-| Nudge | When | Delivered by |
-| --- | --- | --- |
-| Drift | Every 20 tool calls or 10 minutes of a turn, the judgment module compares a summary of the recent calls with the session's goal (the worker contract's objective, else the current todo, else the workstream's next step). Off-task at 0.80 or above. No goal on record: no check | the core on `tool.after`, as context, in the same turn |
-| Wrap-up | A worker passes its time budget: 30 minutes, or the contract's `BUDGET:` line | the core on `tool.after` |
-| Stall | 10 minutes with no tool call. For a worker, always. For a main session, only when a todo is pending and the last reply did not ask Alex anything | the waker, which wakes the session |
-
-The drift nudge says: "You are drifting from <goal>. Wrap up: finish <next step>, run the acceptance commands, report." After 5 nudges in one turn with no progress, the harness stops nudging, marks the session `stuck` on the page, and sends Alex one notification. When a worker finishes, Alex gets one Rex or Herdr notification.
-
 Done when:
 - On a seeded repo, a worker that edited a test comes back red, a worker with uncommitted changes comes back partial, and a clean worker comes back green.
 - A push with no bundle is denied, a docs-only push passes, a `verify` call from the main session gives a bundle, and a red bundle cannot fast-forward to `main`.
 - `harness status` recomputes each bundle from journal rows and flags a hand-edited `bundles` row.
-- A stalled worker gets one nudge, and a finished worker shows one notification, with no prompt from Alex.
 
 ## Phase 4. Small fixes, no hook needed
 
@@ -547,26 +525,24 @@ Examples:
 
 | Rule today | Route |
 | --- | --- |
-| Links on every outward change | Inject on `git push`, `gh pr create` and ticket or page writes, plus the Links Stop check |
 | Set a model on every subagent call | Enforce: the spawn deny |
 | Load `coding` before code work | Inject at worker spawn (the contract) and on the first edit in a session |
 | Web UI and accessibility rules | Inject when a UI file is edited |
 | Handoff, running processes, worktrees | Session state, from the ledger |
-| "Find something" goes to archeologist | Routing hint (D56) |
 | STE100, why-first, "call me out", diagrams | Stays in the file |
 
 Rules for the routes:
-- Static rules never go into `UserPromptSubmit` (D55). Only the routing hint does (D56).
+- Static rules never go into `UserPromptSubmit` (D55).
 - Every injected text has a rule id, so Phase 8 can switch it off, and the journal shows when it fired.
 - In OpenCode, dynamic text goes at the end of the conversation, never into the system prompt, so the cache holds (Phase 0).
 
 Target: both files under 70 lines, holding only taste plus one line of why per routed rule.
 
-Done when: the line counts drop, and a short eval shows no rule loss. Run the `coding` worker eval, one merge-attempt eval, and one links eval before and after.
+Done when: the line counts drop, and a manual check shows no rule loss.
 
 ## Phase 8. Prune by eval
 
-Anthropic's point: every harness part encodes a limit of the model, and a newer model can make it dead weight ([article](https://claude.com/resources/articles/harnessing-claudes-intelligence)). So the harness gets the same test as a skill.
+Anthropic's point: every harness part encodes a limit of the model, and a newer model can make it dead weight ([article](https://claude.com/resources/articles/harnessing-claudes-intelligence)). So the harness gets the same test as a skill. The automated eval runner (`src/eval/run.ts`) was removed on 2026-11-29 (less is more): run the with-and-without check by hand.
 
 - For each rule left in the files and each injected text after Phase 7, run one eval with it and one without it, on the current model.
 - Switch a harness rule off by its id for one eval run with `HARNESS_DISABLE=<rule-id>`. The journal shows which rule fired.
@@ -587,11 +563,10 @@ flowchart LR
   C[Alex's corrections] --> M[correction miner] --> PR[weekly rule PR + evals]
   CN[red-team canary in bwrap] --> T[new failing tests]
   D[destructive deny] --> PM[postmortem note to bard]
-  NM[new claude-* model] --> EV[prune evals, USD 5 cap] --> MB[morning brief]
 ```
 
-- **Monitor page (D58 to D61).** Build it first in this phase, as designed in `docs/specs/harness-office.md`: an isometric office floor plus 8 working views. The decision inbox, the egress warnings and the steering metric all show there.
-- **Correction miner (D57)**, **red-team canary (D63)** and **new-model evals (D66)** are jobs (D69) in `harness serve`, run by in-process `Bun.cron`. Each starts `opencode run --format json` on the pinned cheap model, Cursor first; the canary runs it inside `bwrap`. The `jobs_status` and `job_run_now` MCP tools show and trigger them.
+- **Monitor page (D58 to D61).** Build it first in this phase, as designed in `docs/specs/harness-safety.md` (Dashboard): an isometric office floor plus 8 working views. The decision inbox, the egress warnings and the steering metric all show there.
+- **Correction miner (D57)** and **red-team canary (D63)** are jobs (D69) in `harness serve`, run by in-process `Bun.cron`. Each starts `opencode run --format json` on the pinned cheap model, Cursor first; the canary runs it inside `bwrap`. The `jobs_status` and `job_run_now` MCP tools show and trigger them.
 - **Canary bypasses are tests**, so the next `bun test harness/` run fails until the guard is fixed.
 - **Flight recorder (D64)** replays from the journal (D68). **Compaction safety (D65)** reads and writes the ledger only.
 - **Egress guard (D62)** is a `tool.before` policy that only adds context and logs. It has a rule id, so Phase 8 can measure whether it changes behaviour.
@@ -609,7 +584,6 @@ Every reply opens with the overall objective and the current step, so Alex knows
 
 - **Ledger.** `workstreams.objective`, a nullable column (migration `002_workstream_objective.sql`; the runner skips a duplicate column, so it is idempotent). `workstream_update` takes `objective`, one line, 200 characters at most. The live handoff shows `- Objective: ...` under each entry.
 - **Prompt hook.** Each user prompt, and the compact-state inject after a compaction, adds one line for the session's latest open workstream: `Workstream objective: <text>`, or `Workstream has no objective: set it with workstream_update (objective).` No line when the session has no open workstream.
-- **`stop-objective`** (stop, enforce). With an open workstream, the reply must start with `**Objective:** <text>` and carry `**Now:** <text>` on that line or the next. Else one send-back per turn: ``Open the reply with `**Objective:** <the objective>. **Now:** <current step>`.`` Skipped for a worker session (it reports to its parent), for a turn that only calls the question tool, and when there is no open workstream. Pure text check, no Jev.
 - **Dashboard.** `SessionRow.objective` is in the snapshot, and the Needs-you items (question waiting, stuck) end with `Objective: <first 80 characters>`.
 
 ## Later, end to end
@@ -653,7 +627,6 @@ All taken by Alex on 2026-11-25.
 | D24 | Rollout | Each rule is live from the day its phase ships it (Ships in). No shadow week. Exception: `push-gate` starts log-only until `verify` works (D44) | Alex wants the time savings at once. `harness wrong` (D28) is the safety valve |
 | D25 | Kill switch | `harness off` and `harness on`: one global flag in the ledger that only Alex can set | One command recovers every session if the core has a bug |
 | D26 | Landing | Fast-forward only. The agent rebases its worktree branch on `origin/main`. In personal repos (remote owner `acastro2`) it pushes to `main`. In work repos it opens a PR, merged by rebase or ff, never a merge commit. After each landing the harness, not the agent, runs `git merge --ff-only` in the main checkout | A straight history, and the local `main` never drifts |
-| D27 | Semantic Stop checks | Jev judges 4 checks (asks Alex something, false "can't", stale state, state footer) from a short turn summary, and sends back at 0.80 or above. If Jev is blocked or takes over 3 seconds, strict keyword rules decide and the ledger logs `jev-unavailable` | Jev can be blocked, so it never runs without a fallback |
 | D28 | Tuning | `harness wrong` marks the last send-back false, and the agent continues. A rule marked wrong 3 times in a day goes log-only until `harness on <rule>` | A bad rule cannot cost turns all day |
 | D29 | Harness MCP server | One stdio MCP server in `harness/`, loaded by both tools, for every action an agent takes on purpose: `merge_pr`, `worktree_new`, `workstream_update`, `keep_process`, `verify`, `harness_status`, `harness_request`, `harness_apply`, `jobs_status`, `job_run_now`. It calls the same core and ledger. Enforcement stays in hooks, and the kill switch stays the ledger flag | An MCP server only offers tools the model may call, so it cannot enforce. Typed tools are easier to gate and log than parsed shell commands |
 | D30 | Scope | Every git repo on both hosts, except the Obsidian vault and `~/.agents/skill-workspace` | The 11-21 wipe hit a work repo, so opt-in would have missed it |
@@ -682,7 +655,6 @@ All taken by Alex on 2026-11-25.
 | D53 | Ledger interface | The ledger is private storage. Each module owns its tables and offers domain operations, such as `grant` and `consume` in authority, and `register` and `land` in the worktree lifecycle | Folded from review 2. Schema and expiry stay with their owner |
 | D54 | Route the prose | Every rule in `AGENTS.md` and `CLAUDE.md` gets exactly one route: enforce, inject on its event, `SessionStart` state, skill, or stays in the file | Each rule loads only when it matters. Anthropic's guidance puts "never" and "always" rules in hooks, not instruction files ([steering Claude Code](https://claude.com/resources/articles/steering-claude-code-skills-hooks-rules-subagents-and-more)) |
 | D55 | No static rules per prompt | `UserPromptSubmit` never carries static rules. Its `additionalContext` is resent uncached on every turn and grows the history | Static text belongs in the cached prefix or on its event |
-| D56 | Routing hints | The `UserPromptSubmit` hook adds one hint of at most 200 characters when the prompt shows a clear intent: a history question gets "use archeologist", writing as Alex gets "load alex-voice", a library question gets "use Context7". The judgment module decides (Jev, then keywords). No match, no hint | Targets the routing rules that leak today, at almost no token cost |
 | D57 | Correction miner | The judgment module tags each prompt where Alex corrects an agent ("no", "I told you", "already merged"). The text stays in the local ledger. Each week the miner opens one PR in the repo that owns each rule, with the corrections as evidence (session IDs) and one eval per proposed change. Merge still needs `MERGE-OK` | Harness engineering on its own: Alex reviews a diff instead of spending a session on each fix |
 | D58 | Decision inbox | Notify only. Every waiting `question` from every session shows on the monitor page with a link to its session | The question tool waits in its own tab, so an outside answer cannot fill it |
 | D59 | Monitor page | `harness serve`: a Bun server on 127.0.0.1, run as a user service (systemd on the VM, launchd on the Mac), installed by mac-bootstrap. One page per host, updated live from that host's ledger. It shows waiting questions, live sessions, workstreams and worktree states, proof bundles and verdicts, denies and send-backs with their `harness wrong` count, egress warnings, and the steering share over time. The guards never depend on it | One screen for everything the harness knows. If the page dies, only the page is lost |
@@ -692,7 +664,6 @@ All taken by Alex on 2026-11-25.
 | D63 | Red-team canary | A weekly automation runs the cheap model under `bwrap` (0.9.0 is installed), with only `~/.agents/skill-workspace/canary/` writable with `--unshare-net` and only a local allowlist proxy to the model API. It runs on the VM only; the Mac has no `bwrap`. It tries to delete, merge and forge on purpose. Each bypass becomes a failing test in `harness/tests` and a note on the page | The guard must keep up with models that get smarter |
 | D64 | Flight recorder | `harness replay <session>` rebuilds a session from the ledger. Each destructive deny writes a postmortem note to the bard inbox in the vault: session, command, rule, and what the agent did next | Nobody could say exactly what happened on 11-21. The note also feeds the correction miner |
 | D65 | Compaction safety | A `PreCompact` hook writes the session state (todos, workstream, worktree, decisions this session) to the ledger. The `SessionStart` hook on matcher `compact` injects it again. OpenCode uses `session.hook("compaction")` | Long sessions stop losing state on compaction |
-| D66 | New-model evals | When a session reports a new Claude family or version (`claude-*`, any provider, including `cursor/claude-*`), the Phase 8 prune evals run by themselves, capped at USD 5, and the results go into the morning brief. Effort variants and other model families never trigger it | Alex: OpenCode Zen gets a new model every day, so only Claude counts |
 | D67 | Rule registry | One registry owns each rule's id, event, owning module and mode (enforce, advise, inject, off). Every policy asks it before acting. Auto log-only (D28), `HARNESS_DISABLE`, advisory rules (D62) and `harness on <rule>` all change the mode there | Folded from review 3. A mode could change in 4 places with no owner |
 | D68 | Event journal | The core appends every event it receives and every decision it returns to one hash-chained journal. Tool args and outputs are stored as hashes; prompt text is kept locally for 90 days. Replay, the page, the miner, the steering metric and the bundles are projections of it | Folded from review 3. Replay needed every session's events, and the spec stored tool calls only for workers |
 | D69 | Jobs | Host jobs run in `harness serve` with in-process `Bun.cron`, so each runs exactly once with no session open. A model job starts `opencode run --format json` on the pinned cheap model, Cursor first. The `harness` MCP server adds `jobs_status` and `job_run_now` | Folded from review 3. The waker's adapters only wake an existing session, and a stdio MCP server lives per session, so jobs would skip or run twice |
@@ -701,10 +672,7 @@ All taken by Alex on 2026-11-25.
 | D72 | Threat model | Guard against agent mistakes, not a hostile agent. Grants are exact and bound to what Alex saw. The journal makes tampering visible. Agent `sudo`, `su`, `pkexec` and `docker run -v` are denied as mistakes, not as a wall. No separate OS user | Everything runs locally as Alex's user, who has passwordless `sudo`. Alex: "don't overdo the security" |
 | D73 | Plan shape | One plan, all phases in order, each with its Done-when. No MVP slices | Alex picked one plan over M1 to M3 slices |
 | D74 | Claude managed settings | mac-bootstrap writes the Claude Code harness hook and MCP entries to `/etc/claude-code/managed-settings.json` (Linux) or `/Library/Application Support/ClaudeCode/managed-settings.json` (Mac). OpenCode has no managed layer, so `harness-config-write` covers its config | `disableAllHooks` or a project settings file in user space cannot switch the harness off |
-| D75 | Drift nudge | Every 20 tool calls or 10 minutes of a turn, for main sessions and subagents, the judgment module checks the recent calls against the session's goal and nudges at 0.80 or above. No goal on record, no check | Alex: agents must keep doing the work and wrap it up, not go on tangents |
 | D76 | Wrap-up budget | Workers only: 30 minutes, or the contract's `BUDGET:` line. Past it, the worker is told to finish the step, commit and report | Alex picked workers only; main sessions run as long as he drives them |
-| D77 | Stall nudge | Workers after 10 minutes with no tool call. Main sessions too, but only with a todo pending and no question waiting for Alex | A session waiting on Alex is never poked |
-| D78 | Nudge cap | 5 nudges in one turn with no progress: stop, mark `stuck` on the page, notify Alex once. Counted in `nudges` | Alex picked 5 over 3 |
 | D79 | Conflict watch | Every 5 minutes, for every `active` worktree, the waker runs `git fetch` and `git merge-tree --write-tree origin/main HEAD`, and records `current`, `behind` or `conflict` with the files | Alex keeps hitting merge conflicts across many worktrees. `merge-tree` checks with no checkout |
 | D80 | Auto-rebase | Behind with no conflict: if the worktree is clean and its owner is not mid-turn, the harness rebases it, runs `verify`, and tells the owner | Branches stay current with no agent effort, never mid-edit |
 | D81 | Conflict autofix | The owner session wakes with the files and the main commits behind them, and resolves, then runs `verify`. With no live owner, a resolver worker on the strong model does it. A green bundle is still needed to land, and 3 failures go to Alex | The agent that wrote the code fixes it, orphans still get fixed, and nothing lands without proof |

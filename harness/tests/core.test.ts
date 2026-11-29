@@ -99,13 +99,6 @@ describe("prompt commands", () => {
     expect(d.outcome).toBe("allow")
     expect(holds(db, { kind: "merge", session: "sub1", pr: 42 })).toBeNull()
   })
-
-  test("a history question gets the archeologist hint, other prompts get none", async () => {
-    const a = await decide(ev({ event: "prompt", prompt: "what did we decide about the retry policy last week?" }))
-    expect(a.context).toBe("Hint: use the archeologist subagent.")
-    const b = await decide(ev({ event: "prompt", prompt: "rename the variable foo to bar" }))
-    expect(b.outcome).toBe("allow")
-  })
 })
 
 describe("spawn rules", () => {

@@ -68,8 +68,6 @@ test("turnOf answers what this session did this turn, and only this turn", async
   expect(t.edited).toEqual(["/r/a.ts", "/r/ui/app.css"])
   expect(t.shell.map((s) => s.command)).toEqual(["git commit -qam x", "git push origin main"])
   expect(t.shell.map((s) => s.failed)).toEqual([false, true])
-  expect(t.browsed).toBe(true)
-  expect(t.triedHandoff).toBe(true)
   expect(t.kinds()).toEqual(new Set(["edit", "shell", "browse", "harness"]))
   expect(t.calls.length).toBe(7)
   // Nothing from the earlier turn or the other session.
@@ -81,6 +79,5 @@ test("a fresh session has an empty turn, not an error", () => {
   const t = turnOf(db, "nobody")
   expect(t.calls).toEqual([])
   expect(t.edited).toEqual([])
-  expect(t.browsed).toBe(false)
   expect(t.prompt).toBeNull()
 })

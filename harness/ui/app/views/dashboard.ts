@@ -56,7 +56,6 @@ const repoBody = h("nav", { class: "st-repos", "aria-label": "Repos" });
 const repoPanel = h("section", { class: "panel st-repopanel", "aria-labelledby": "st-repos-h" }, h("header", { class: "ph" }, h("h2", { class: "ph-title", id: "st-repos-h" }, "Repos"), h("span", { class: "ph-meta dim" }, "last 24 h")), repoBody);
 const kpiBody = h("div", { class: "st-kpis", role: "list" });
 const barBudget = h("div", { class: "pb st-bars" });
-const barStrength = h("div", { class: "pb st-bars" });
 const graphMeta = h("span", { class: "ph-meta" });
 const graphBody = h("div", { class: "st-graph" });
 const needsMeta = h("span", { class: "ph-meta" });
@@ -78,7 +77,7 @@ const root = h(
     "div",
     { class: "st-center" },
     kpiBody,
-    h("div", { class: "st-bar-row" }, plate("st-p-budget", "st-budget-h", "Rule budget use", null, barBudget), plate("st-p-strength", "st-strength-h", "Harness strength", null, barStrength)),
+    h("div", { class: "st-bar-row" }, plate("st-p-budget", "st-budget-h", "Rule budget use", null, barBudget)),
     plate("st-p-graph", "st-graph-h", "Proof loop", graphMeta, graphBody),
     plate("st-p-needs", "st-needs-h", "Needs you", needsMeta, needsBody),
   ),
@@ -104,9 +103,8 @@ function paintHead(ctx: Ctx, d: Dash2, key: string): void {
   const live = ctx.snap.views.sessions.filter((x) => x.state !== "ended").length;
   const need = signals(ctx).length;
   const int = d.scopes["*"].kpis.find((k) => k.id === "INT");
-  const mut = d.global_bars.find((b) => b.label === "Mutation score");
   const repoLabel = key === "*" ? "All repos" : key;
-  put(head, JSON.stringify([ctx.snap.harness.on, live, need, int?.state, mut?.value, repoLabel, ctx.snap.seq, ctx.snap.host]), () => [
+  put(head, JSON.stringify([ctx.snap.harness.on, live, need, int?.state, repoLabel, ctx.snap.seq, ctx.snap.host]), () => [
     h("div", { class: "st-title" }, h("span", { class: "st-name" }, repoLabel), h("span", { class: "dim" }, `${ctx.snap.host} \u00b7 seq ${ctx.snap.seq}`)),
     h(
       "div",
@@ -115,7 +113,6 @@ function paintHead(ctx: Ctx, d: Dash2, key: string): void {
       chip("neutral", `${live} live ${live === 1 ? "session" : "sessions"}`),
       need ? h("a", { class: "chip chip-amber st-chip-link", href: hashFor("inbox") }, `${need} need${need === 1 ? "s" : ""} you`) : chip("neutral", "nothing needs you"),
       int ? chip(STATE_TONE[int.state], `ledger ${int.value}`) : null,
-      mut ? chip("neutral", `mutation ${mut.value}%`) : null,
       chip("neutral", `window ${Math.round(d.window_ms / 3_600_000)} h`),
     ),
   ]);
@@ -179,12 +176,9 @@ function bar(b: Dash2Bar): HTMLElement {
   );
 }
 
-function paintBars(d: Dash2, scope: Dash2Scope, key: string): void {
+function paintBars(scope: Dash2Scope, key: string): void {
   put(barBudget, JSON.stringify([scope.budget, key]), () =>
     scope.budget.length ? scope.budget.map(bar) : [h("p", { class: "pb-empty dim" }, "No rule denied or sent anything back in the last 24 h.")],
-  );
-  put(barStrength, JSON.stringify(d.global_bars), () =>
-    d.global_bars.length ? d.global_bars.map(bar) : [h("p", { class: "pb-empty dim" }, "docs/specs/harness-faults.md and harness-mutation.md are not readable here.")],
   );
 }
 
@@ -423,7 +417,7 @@ function paint(ctx: Ctx): void {
   paintHead(ctx, d, key);
   paintRepos(d, key);
   paintKpis(d, scope, key);
-  paintBars(d, scope, key);
+  paintBars(scope, key);
   paintGraph(scope);
   paintNeeds(ctx);
   paintViolations(ctx, d, key);

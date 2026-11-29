@@ -1,7 +1,7 @@
 // Claude Code PreToolUse hook that runs with no healthy core: the pure guard rules, no judge, no network, and no write to the ledger.
 // Reads {tool_name, tool_input, cwd} on stdin. Prints a deny decision, or nothing. It always exits 0: a broken guard must not block the session.
 //
-// What it decides (docs/specs/harness-faults.md, fail closed):
+// What it decides (docs/specs/harness-safety.md, fail closed):
 //   - the destructive shell rules, always, with no ledger at all;
 //   - the pure rules ledger-write, harness-self, harness-config-write, page-port and main-checkout-write (git only).
 //     They follow the ledger when it can be read (kill switch, a rule set to advise or off). When it cannot, they enforce.

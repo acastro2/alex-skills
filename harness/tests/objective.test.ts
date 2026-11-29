@@ -1,6 +1,5 @@
-// Workstream objective (decided with Alex 2026-11-28): every reply opens with the objective and the current step.
-// Seams: openLedger (migration), workstreamUpdate and renderLive (ledger and handoff), decide() (prompt, session.start and
-// stop events), buildSnapshot (dashboard). Every test uses a temp HARNESS_STATE_DIR.
+// Workstream objective (decided with Alex 2026-11-28): stored, shown in the prompt inject, the handoff and the dashboard.
+// Seams: openLedger (migration), workstreamUpdate and renderLive (ledger and handoff), decide() (prompt and session.start), buildSnapshot (dashboard). Every test uses a temp HARNESS_STATE_DIR.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
@@ -9,9 +8,7 @@ import { join } from "node:path"
 import { closeCore, decide } from "../src/core.ts"
 import { openLedger } from "../src/ledger/db.ts"
 import { append, verifyChain } from "../src/ledger/journal.ts"
-import { RULES } from "../src/ledger/registry.ts"
 import { buildSnapshot } from "../src/serve/snapshot.ts"
-import { STOP_CHECKS } from "../src/policies/table.ts"
 import { renderLive } from "../src/worktree/handoff.ts"
 import { workstreamUpdate } from "../src/worktree/lifecycle.ts"
 import type { HarnessEvent } from "../src/types.ts"
@@ -47,7 +44,6 @@ const ev = (over: Partial<HarnessEvent>): HarnessEvent => ({
   ...over,
 })
 const prompt = (over: Partial<HarnessEvent> = {}) => decide(ev({ event: "prompt", prompt: "go", ...over }))
-const stop = (reply: string, over: Partial<HarnessEvent> = {}) => decide(ev({ event: "stop", reply, ...over }))
 const OBJ = "Ship the objective line"
 const columns = (d: Database) => (d.query("pragma table_info(workstreams)").all() as { name: string }[]).map((c) => c.name)
 
@@ -196,107 +192,6 @@ describe("prompt inject", () => {
     workstreamUpdate(db, { session: "s1", objective: OBJ })
     const d = await decide(ev({ event: "session.start", source: "compact" }))
     expect(d.context).toContain(LINE(OBJ))
-  })
-})
-
-describe("stop-objective", () => {
-  const MSG = "Open the reply with `**Objective:** <the objective>. **Now:** <current step>`."
-  const open = () => workstreamUpdate(db, { session: "s1", objective: OBJ })
-
-  test("is registered: stop event, enforce, and a stop check owns it", () => {
-    const r = RULES.find((x) => x.id === "stop-objective")
-    expect([r?.event, r?.default_mode]).toEqual(["stop", "enforce"])
-    expect(STOP_CHECKS.some((c) => c.rules.includes("stop-objective"))).toBe(true)
-  })
-
-  test("a reply that opens with Objective and Now on one line passes", async () => {
-    open()
-    await prompt()
-    const d = await stop(`**Objective:** ${OBJ}. **Now:** writing tests.\n\nDetails.`)
-    expect(d.outcome).toBe("allow")
-  })
-
-  test("Now on the second line passes", async () => {
-    open()
-    await prompt()
-    const d = await stop(`**Objective:** ${OBJ}\n**Now:** writing tests.\nDetails.`)
-    expect(d.outcome).toBe("allow")
-  })
-
-  test("a reply with no opening is sent back with the fixed message", async () => {
-    open()
-    await prompt()
-    const d = await stop("All done.")
-    expect(d.outcome).toBe("deny")
-    expect(d.ruleId).toBe("stop-objective")
-    expect(d.message).toContain(MSG)
-  })
-
-  test("Objective with no Now, an empty Objective, or an Objective that is not first are sent back", async () => {
-    open()
-    for (const bad of [`**Objective:** ${OBJ}.\nDetails.`, "**Objective:** \n**Now:** x", `Hi.\n**Objective:** ${OBJ}. **Now:** x`, `**Objective:** ${OBJ}\n\n**Now:** x`]) {
-      db.query("delete from journal where event = 'stop.sendback'").run()
-      await prompt()
-      const d = await stop(bad)
-      expect([bad, d.ruleId]).toEqual([bad, "stop-objective"])
-    }
-  })
-
-  test("no open workstream, or only a done one: skipped", async () => {
-    await prompt()
-    expect((await stop("All done.")).outcome).toBe("allow")
-    workstreamUpdate(db, { session: "s1", objective: OBJ, state: "done" })
-    await prompt()
-    expect((await stop("All done again.")).outcome).toBe("allow")
-  })
-
-  test("a worker session is skipped: it reports to the parent", async () => {
-    workstreamUpdate(db, { session: "w1", objective: OBJ })
-    await decide(ev({ event: "prompt", prompt: "go", session: "w1", parentSession: "s1" }))
-    const d = await stop("Done.", { session: "w1", parentSession: "s1" })
-    expect(d.outcome).toBe("allow")
-  })
-
-  test("a turn that only asks a question with the question tool is skipped", async () => {
-    open()
-    await prompt()
-    await decide(ev({ event: "tool.before", toolName: "question", input: { questions: [{ question: "Which?", options: [{ label: "a" }, { label: "b" }] }] } }))
-    expect((await stop("")).outcome).toBe("allow")
-    // text with it is still a reply: it must open right
-    await prompt()
-    await decide(ev({ event: "tool.before", toolName: "question", input: { questions: [{ question: "Which?", options: [{ label: "a" }, { label: "b" }] }] } }))
-    expect((await stop("Here is the status.")).ruleId).toBe("stop-objective")
-  })
-
-  test("sends back at most once per turn: the same bad reply passes the second time", async () => {
-    open()
-    await prompt()
-    const first = await stop("All done.")
-    expect(first.ruleId).toBe("stop-objective")
-    const second = await stop("All done.", { stopActive: true })
-    expect(second.outcome).toBe("allow")
-    expect(db.query("select count(*) n from journal where event = 'stop.sendback' and rule_id = 'stop-objective'").get()).toEqual({ n: 1 })
-    // a new turn is checked again
-    await prompt()
-    expect((await stop("All done.")).ruleId).toBe("stop-objective")
-  })
-
-  test("HARNESS_DISABLE=stop-objective switches it off", async () => {
-    open()
-    process.env.HARNESS_DISABLE = "stop-objective"
-    await prompt()
-    expect((await stop("All done.")).outcome).toBe("allow")
-  })
-
-  test("the check is a pure text check and costs under 5 ms", async () => {
-    open()
-    await prompt()
-    const { objectiveCheck } = await import("../src/policies/objective.ts")
-    const env = { db, ev: ev({ event: "stop", reply: "All done." }), turn: 1 }
-    objectiveCheck(env, "All done.", false)
-    const t0 = performance.now()
-    for (let i = 0; i < 100; i++) objectiveCheck(env, "All done.", false)
-    expect((performance.now() - t0) / 100).toBeLessThan(5)
   })
 })
 

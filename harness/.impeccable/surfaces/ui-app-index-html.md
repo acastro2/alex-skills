@@ -9,7 +9,7 @@ related_targets: []
 
 Scope: Operate. The dashboard (home), the 8 working views behind it, the top bar and the left rail of `harness serve`.
 
-Audience and job: Alex, beside his terminals. He opens the page to see what needs him, acts in seconds (answer, wrong, apply, off), and leaves. Frequency: many glances a day, a few actions. Constraints: built for 2560x1440 (27 inch) and 3840x2160 at 1.5x (32 inch), where the home page does not scroll; 1920 and 1440 degrade to fewer columns; 390 stacks; local only, keyboard reachable, light and dark. Answers to the new-work interview came from `docs/specs/harness-office.md` (O1 to O14) and from Alex's brief for the dashboard ("I want to see as much as I can, and data and processes following"), not from a live interview: this run had no way to ask.
+Audience and job: Alex, beside his terminals. He opens the page to see what needs him, acts in seconds (answer, wrong, apply, off), and leaves. Frequency: many glances a day, a few actions. Constraints: built for 2560x1440 (27 inch) and 3840x2160 at 1.5x (32 inch), where the home page does not scroll; 1920 and 1440 degrade to fewer columns; 390 stacks; local only, keyboard reachable, light and dark. Answers to the new-work interview came from `docs/specs/harness-safety.md` (O1 to O14) and from Alex's brief for the dashboard ("I want to see as much as I can, and data and processes following"), not from a live interview: this run had no way to ask.
 
 Decision: code-led (Operate is always code-led; `.impeccable/config.json` agrees). Established world: O12 fixes it as the anatomy paper and ink palette, one lit accent, the anatomy type.
 

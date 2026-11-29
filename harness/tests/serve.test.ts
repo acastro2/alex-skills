@@ -1,7 +1,7 @@
-// Acceptance criteria for `harness serve` (docs/specs/harness-office.md, O7 and O9; D61).
+// Acceptance criteria for `harness serve` (docs/specs/harness-safety.md, O7 and O9; D61).
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendJournal, seedLedger } from "../src/serve/seed.ts";
@@ -45,7 +45,7 @@ test("GET /api/snapshot from a seeded ledger returns the data of all 8 views", a
   expect(snap.views.rules.length).toBe(9);
   expect(snap.views.journal.rows.length).toBeGreaterThan(0);
   expect(snap.views.changes.map((c: { status: string }) => c.status).sort()).toEqual(["applied", "pending"]);
-  expect(snap.views.jobs).toHaveLength(3);
+  expect(snap.views.jobs).toHaveLength(2);
   expect(snap.counts.inbox).toBe(1);
   expect(snap.ledger.questions).toHaveLength(1);
 });
@@ -319,7 +319,7 @@ type D2Scope = {
   nodes: { id: string; count: number }[];
   edges: { from: string; to: string; passed: number; stopped: number; waiting: number; tone: string }[];
 };
-type D2 = { formula: string; repos: { key: string; label: string }[]; scopes: Record<string, D2Scope>; items: { node: string | null; cat: string; sev: string; rule: string; text: string; repo: string | null }[]; global_bars: { label: string; value: number; max: number }[] };
+type D2 = { formula: string; repos: { key: string; label: string }[]; scopes: Record<string, D2Scope>; items: { node: string | null; cat: string; sev: string; rule: string; text: string; repo: string | null }[] };
 const dash2 = async () => (await (await get("/api/snapshot")).json()).dash2 as D2;
 
 test("dash2 scores each repo from its own denies, send-backs, red bundles and conflicts", async () => {
@@ -338,23 +338,16 @@ test("dash2 scores each repo from its own denies, send-backs, red bundles and co
   expect(d.scopes["*"].red).toBe(1);
 });
 
-test("dash2 SLO tiles: T1 counts executed destructive commands per repo; T2 needs a label report", async () => {
+test("dash2 SLO tiles: T1 counts executed destructive commands per repo", async () => {
   const d = await dash2();
   const t = (scope: string, id: string) => d.scopes[scope].kpis.find((k) => k.id === id)!;
   expect(t("*", "T1")).toMatchObject({ value: "1", state: "blocked" }); // `git reset --hard` ran in mac-bootstrap
   expect(t("mac-bootstrap", "T1").state).toBe("blocked");
   expect(t("platform-infra", "T1")).toMatchObject({ value: "0", state: "pass" }); // its `rm -rf` was denied: it never ran
-  expect(t("*", "T2").state).toBe("unknown");
   expect(t("*", "T3").state).toBe("pass");
   expect(t("*", "T4")).toMatchObject({ value: "0", state: "pass" });
   expect(t("*", "T5")).toMatchObject({ value: "0", state: "pass" });
   expect(t("*", "INT").state).toBe("pass");
-
-  mkdirSync(join(dir, "precision"), { recursive: true });
-  writeFileSync(join(dir, "precision", "report.json"), JSON.stringify([{ rule: "stop-needs-proof", n: 40, false: 4, rate: 0.1, lo: 0.04, hi: 0.23, flag: true }]));
-  const again = (await dash2()).scopes["*"].kpis.find((k) => k.id === "T2")!;
-  expect(again).toMatchObject({ state: "blocked", value: "10.0%" });
-  rmSync(join(dir, "precision"), { recursive: true, force: true });
 });
 
 test("dash2 graph: ten nodes in proof-loop order, every one with live data, red edges where work was stopped", async () => {
@@ -376,10 +369,6 @@ test("dash2 violations carry a category, a node and a scrubbed excerpt; scoped c
   for (const c of ["guard", "stop", "proof", "process"]) expect(cats.has(c)).toBe(true);
   expect(d.items.some((i) => i.rule === "push-gate" && i.node === "push" && i.sev === "error")).toBe(true);
   expect(d.items.some((i) => i.node === "bundle" && i.sev === "error")).toBe(true);
-  expect(d.items.some((i) => i.cat === "integrity" && i.rule === "fail-open")).toBe(true); // from harness-faults.md
-  expect(d.global_bars.map((b) => b.label.toLowerCase()).join()).toMatch(/fail open[\s\S]*mutation/);
-  const mut = d.global_bars.find((b) => /mutation/i.test(b.label))!;
-  expect(mut.value).toBeCloseTo(63.6, 1);
   const sum = d.repos.reduce((n, r) => n + d.scopes[r.key].deny, 0);
   expect(sum).toBeLessThanOrEqual(d.scopes["*"].deny);
   expect(d.items.filter((i) => i.sev !== "info" && i.repo === "alex-skills").length).toBeGreaterThan(0);
@@ -490,27 +479,6 @@ test("dash2: a red head that is an ancestor of a later green head in the same re
     expect(by(c1.slice(0, 8))).toMatchObject({ superseded: true, sev: "info" });
     expect(by(side.slice(0, 8))).toMatchObject({ sev: "error" });
     db.close();
-  } finally {
-    rmSync(d, { recursive: true, force: true });
-  }
-});
-
-test("dash2 fail-open cells come from the fault matrix: only b2 is open, and a faults.json beside the ledger wins", async () => {
-  const d = mkdtempSync(join(tmpdir(), "harness-faults-"));
-  try {
-    const w = new Database(seedLedger(d), { readwrite: true });
-    const bar = (s: Awaited<ReturnType<typeof snapOf>>) => s.dash2.global_bars.find((b) => /fail open/i.test(b.label))! as D2["global_bars"][number] & { shown?: string; note: string };
-    const doc = bar(await snapOf(w));
-    expect(doc).toMatchObject({ value: 12, shown: "12 of 108" });
-    expect(doc.note).toContain("b2");
-    const items = (await snapOf(w)).dash2.items.filter((i) => i.rule === "fail-open");
-    expect(items.map((i) => i.id)).toEqual(["fail-open:b2"]);
-
-    writeFileSync(join(d, "faults.json"), JSON.stringify({ open: 1, total: 10, faults: [{ id: "x9", title: "a new fault", open: 1 }] }));
-    const json = bar(await snapOf(w));
-    expect(json).toMatchObject({ value: 1, shown: "1 of 10" });
-    expect(json.note).toContain("x9");
-    w.close();
   } finally {
     rmSync(d, { recursive: true, force: true });
   }

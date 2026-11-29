@@ -53,8 +53,6 @@ export interface Turn {
   calls: Call[]
   edited: string[] // paths of edit/write calls that did not fail, in order, unique
   shell: { command: string; failed: boolean }[]
-  browsed: boolean // this SESSION used a browse tool (any turn): the browser is there for the agent to use
-  triedHandoff: boolean // a tool this turn has "handoff" in its name
   kinds(): Set<Kind>
 }
 
@@ -63,11 +61,10 @@ const CALL_EVENTS = "'tool.after', 'nudge', 'stuck', 'question.answered'"
 // turn: a number, "all" (every turn of the session), or omitted for the latest turn. One journal query.
 export function turnOf(db: Database, session: string, turn?: number | "all"): Turn {
   const inTurn = (a: string) => (turn === "all" ? "1" : typeof turn === "number" ? `${a}.turn = ?2` : `${a}.turn = (select max(turn) from journal where session_id = ?1)`)
-  // The left join keeps one row when the turn is empty, so the session-wide `browsed` still comes back.
+  // The left join keeps one row when the turn is empty, so `started` still comes back.
   const sql = `
     select j.seq, j.time, j.event, j.prompt_text, j.data_json,
-           (select min(time) from journal m where m.session_id = ?1 and ${inTurn("m")}) as started,
-           exists(select 1 from journal b where b.session_id = ?1 and b.data_json like '%"tool":"mcp:browse:%') as browsed
+           (select min(time) from journal m where m.session_id = ?1 and ${inTurn("m")}) as started
     from (select 1) left join journal j
       on j.session_id = ?1 and ${inTurn("j")}
      and (j.event = 'prompt' or (j.event in (${CALL_EVENTS}) and j.data_json is not null))
@@ -79,7 +76,6 @@ export function turnOf(db: Database, session: string, turn?: number | "all"): Tu
     prompt_text: string | null
     data_json: string | null
     started: number | null
-    browsed: number
   }[]
 
   let prompt: string | null = null
@@ -112,8 +108,6 @@ export function turnOf(db: Database, session: string, turn?: number | "all"): Tu
     calls,
     edited: [...new Set(calls.filter((c) => c.kind === "edit" && !c.failed && c.path !== undefined).map((c) => c.path!))],
     shell: calls.filter((c) => c.kind === "shell").map((c) => ({ command: c.arg, failed: c.failed })),
-    browsed: !!rows[0]?.browsed,
-    triedHandoff: calls.some((c) => /handoff/i.test(c.tool)),
     kinds: () => new Set(calls.map((c) => c.kind)),
   }
 }

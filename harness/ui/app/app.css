@@ -593,7 +593,7 @@ textarea.field { width: 100%; height: auto; min-height: 64px; padding: 8px; resi
 .st-kpi-detail { font-size: 12px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 /* thin bars */
-.st-bar-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.st-bar-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .st-bar-row .panel { min-width: 0; }
 .st-bars { display: grid; align-content: start; gap: 11px; padding: 10px 12px 12px; max-height: none; overflow: visible; }
 .st-bar { display: grid; gap: 3px; min-width: 0; }

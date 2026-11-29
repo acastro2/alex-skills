@@ -1,5 +1,4 @@
-// Process sampling for stop-resources and the session-end sweep: one `ps` call, the agent's process tree,
-// and the limits an agent's processes may not pass.
+// Process sampling for the session-end sweep: one `ps` call and the agent's process tree.
 import type { Database } from "bun:sqlite"
 
 export interface Sample {
@@ -10,23 +9,6 @@ export interface Sample {
   ageS: number
   comm: string
 }
-
-export interface Limits {
-  idleMin: number
-  rssMb: number
-  cpuPct: number
-}
-
-const num = (name: string, dflt: number): number => {
-  const n = Number(process.env[name])
-  return process.env[name] !== undefined && process.env[name] !== "" && Number.isFinite(n) ? n : dflt
-}
-
-export const limits = (): Limits => ({
-  idleMin: num("HARNESS_RESOURCE_IDLE_MIN", 10),
-  rssMb: num("HARNESS_RESOURCE_RSS_MB", 500),
-  cpuPct: num("HARNESS_RESOURCE_CPU_PCT", 50),
-})
 
 // [[dd-]hh:]mm:ss, what macOS prints for `etime`
 function etimeSeconds(s: string): number {
@@ -92,41 +74,6 @@ export function keptPids(db: Database, all: Sample[]): Set<number> {
   for (const r of rows) {
     out.add(r.pid)
     for (const d of descendants(all, r.pid)) out.add(d)
-  }
-  return out
-}
-
-export const ageText = (s: number): string => (s >= 3600 ? `${Math.floor(s / 3600)}h${Math.floor((s % 3600) / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m` : `${s}s`)
-
-export interface Over {
-  pid: number
-  program: string
-  rssMb: number
-  cpu: number
-  ageS: number
-  line: string
-}
-
-// This session's live processes over a limit: unended, unkept rows of the processes table, then live
-// descendants of the agent. Kept ones are left out.
-export function overLimit(db: Database, session: string): Over[] {
-  const all = sampleProcesses()
-  if (!all.length) return []
-  const by = new Map(all.map((s) => [s.pid, s]))
-  const skip = new Set([...selfAndAncestors(all), ...keptPids(db, all)])
-  const agent = agentPid(all)
-  skip.add(agent)
-  const rows = db.query("select pid from processes where session_id = ? and ended_at is null and coalesce(keep, 0) = 0 order by id").all(session) as { pid: number }[]
-  const mine = [...new Set([...rows.map((r) => r.pid), ...(agent > 1 ? descendants(all, agent) : [])])]
-  const lim = limits()
-  const out: Over[] = []
-  for (const pid of mine) {
-    const s = by.get(pid)
-    if (!s || skip.has(pid)) continue
-    const rssMb = Math.round(s.rssKb / 1024)
-    if (!(s.ageS >= lim.idleMin * 60 || rssMb > lim.rssMb || s.cpu > lim.cpuPct)) continue
-    const program = s.comm.split("/").pop() ?? s.comm
-    out.push({ pid, program, rssMb, cpu: s.cpu, ageS: s.ageS, line: `${pid} ${program} ${rssMb}MB ${s.cpu}% ${ageText(s.ageS)} → kill ${pid}` })
   }
   return out
 }

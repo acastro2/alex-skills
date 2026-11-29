@@ -92,10 +92,10 @@ describe("registry", () => {
   beforeEach(() => seed(db))
 
   test("mode honors HARNESS_DISABLE", () => {
-    expect(mode(db, "stop-commit")).toBe("enforce")
-    process.env.HARNESS_DISABLE = "stop-links, stop-commit"
-    expect(mode(db, "stop-commit")).toBe("off")
-    expect(mode(db, "stop-state")).toBe("enforce")
+    expect(mode(db, "stop-proof")).toBe("enforce")
+    process.env.HARNESS_DISABLE = "egress, stop-proof"
+    expect(mode(db, "stop-proof")).toBe("off")
+    expect(mode(db, "egress")).toBe("off")
   })
 
   test("mode honors the kill switch for every rule", () => {
@@ -106,12 +106,12 @@ describe("registry", () => {
 
   test("3 harness wrong in a day flips the rule to advise", () => {
     const sendback = (n: number) =>
-      append(db, { session_id: "s1", event: "stop.sendback", rule_id: "stop-commit", outcome: "deny", turn: n })
+      append(db, { session_id: "s1", event: "stop.sendback", rule_id: "stop-proof", outcome: "deny", turn: n })
     markWrong(db, sendback(1))
     markWrong(db, sendback(2))
-    expect(mode(db, "stop-commit")).toBe("enforce")
+    expect(mode(db, "stop-proof")).toBe("enforce")
     expect(markWrong(db, sendback(3))).toBe(3)
-    expect(mode(db, "stop-commit")).toBe("advise")
+    expect(mode(db, "stop-proof")).toBe("advise")
   })
 })
 

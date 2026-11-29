@@ -1,4 +1,4 @@
-// Kill audit (postmortem 2026-11-28, T4 in docs/specs/harness-slo.md): every kill is journaled before the
+// Kill audit (postmortem 2026-11-28, T4 in docs/specs/harness-safety.md): every kill is journaled before the
 // signal, with the process's identity and its ancestry, and a kill outside the session's agent tree shows up
 // in integrity() as a violation. The processes here are real; the hand-written rows are the shapes the
 // incident produced (agent = systemd --user).

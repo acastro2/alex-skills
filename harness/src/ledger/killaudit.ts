@@ -1,4 +1,4 @@
-// Invariant over the journal (T4, docs/specs/harness-slo.md): the harness kills only inside its session's agent tree.
+// Invariant over the journal (T4, docs/specs/harness-safety.md): the harness kills only inside its session's agent tree.
 // Each `process.killed` row is written before the signal (src/policies/processes.ts) and carries the victim's
 // ancestry, so the check needs no live process. It is evidence for the same fact `journalctl --user` shows from the OS.
 import type { Database } from "bun:sqlite"

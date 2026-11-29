@@ -51,7 +51,6 @@ describe("registry", () => {
       "compact-state": ["inject", "9"],
       "inject-ui": ["inject", "7"],
       "inject-coding": ["inject", "7"],
-      "inject-links": ["inject", "7"],
     }
     for (const [id, [m, ships]] of Object.entries(want)) {
       const r = RULES.find((x) => x.id === id)
@@ -282,34 +281,9 @@ describe("Phase 7 injections", () => {
     expect(rows("inject-coding")).toHaveLength(0)
   })
 
-  test.each([
-    ["git push", "git push -u origin feat/x"],
-    ["gh pr create", "gh pr create --fill"],
-    ["gh pr merge", "gh pr merge 12 --squash"],
-  ])("inject-links fires after %s, once", async (_n, cmd) => {
-    const d = await decide(sh(cmd, { event: "tool.after", output: "done" }))
-    expect(d.context).toBe("Outward change: put its direct URL in your reply.")
-    expect(rows("inject-links")).toHaveLength(1)
-    // The links text comes once. A second `gh pr create` gets the one-PR-per-job text instead (Alex, 2026-11-28).
-    const again = (await decide(sh(cmd, { event: "tool.after", output: "done" }))).context
-    if (cmd.startsWith("gh pr create")) expect(again).toContain("One PR per job")
-    else expect(again).toBeUndefined()
-    expect(rows("inject-links")).toHaveLength(1)
-  })
-
-  test("inject-links fires for an Atlassian create, not for a read or a failed push", async () => {
-    const read = await decide(ev({ event: "tool.after", toolName: "mcp:atlassian:getJiraIssue", input: {}, output: "x" }))
-    expect(read.context).toBeUndefined()
-    const failed = await decide(sh("git push", { event: "tool.after", failed: true, output: "rejected" }))
-    expect(failed.context).toBeUndefined()
-    const created = await decide(ev({ event: "tool.after", toolName: "mcp:atlassian:createJiraIssue", input: {}, output: "ok" }))
-    expect(created.context).toBe("Outward change: put its direct URL in your reply.")
-  })
-
   test("HARNESS_DISABLE switches each injection off", async () => {
-    process.env.HARNESS_DISABLE = "inject-ui,inject-coding,inject-links"
+    process.env.HARNESS_DISABLE = "inject-ui,inject-coding"
     expect((await decide(edit("/r/a.tsx"))).context).toBeUndefined()
-    expect((await decide(sh("git push", { event: "tool.after", output: "" }))).context).toBeUndefined()
   })
 })
 
@@ -352,12 +326,4 @@ describe("Claude adapter", () => {
     const plain = await handle("session.start", JSON.stringify({ session_id: "c1", cwd: "/tmp", source: "resume" }))
     expect(plain.stdout).toBeUndefined()
   })
-})
-
-// Alex 2026-11-28: one PR per job. A second `gh pr create` in a session that already opened one gets the rule.
-test("a second gh pr create in the session is told: one PR per job", async () => {
-  const sh = (command: string) => decide(ev({ event: "tool.after", toolName: "shell", input: { command, cwd: "/tmp" }, output: "https://github.com/o/r/pull/1" }))
-  await sh("gh pr create --title a --body b")
-  const second = await sh("gh pr create --title c --body d")
-  expect(second.context ?? "").toContain("One PR per job")
 })

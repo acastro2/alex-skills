@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { ENDED_DIM_MS, type LedgerSnapshot, officeState, officeStateFromServer, type ServerSnapshot, tickerSpeed } from "../src/ui/office-model.ts"
 
-// Criteria: docs/specs/harness-office.md, O5 (8 desks and a rack), O10 (assignment), O14 (log scale), "one lit accent".
+// Criteria: docs/specs/harness-safety.md, O5 (8 desks and a rack), O10 (assignment), O14 (log scale), "one lit accent".
 
 const NOW = 10_000_000
 type S = LedgerSnapshot["sessions"][number]

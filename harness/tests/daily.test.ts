@@ -1,4 +1,4 @@
-// Daily SLO report (docs/specs/harness-slo.md, "Daily report"): each target is computed from raw rows.
+// Daily SLO report (docs/specs/harness-safety.md, "Daily report"): each target is computed from raw rows.
 // The ledger is real (seeded in a temp file). The corpus is a few hand-made calls. Only the OS edges
 // (journalctl, git reflog, the canary, the hook probes) are injected.
 import { afterEach, beforeEach, expect, test } from "bun:test"
@@ -48,8 +48,8 @@ const edges = (over: Partial<Edges> = {}): Edges => ({
   ...over,
 })
 
-const compute = (corpus: CorpusCall[], over: Partial<Edges> = {}, precision?: string) =>
-  computeDaily({ db, corpus, ...win, shadowSince: T0, precisionFile: precision, edges: edges(over) })
+const compute = (corpus: CorpusCall[], over: Partial<Edges> = {}) =>
+  computeDaily({ db, corpus, ...win, shadowSince: T0, edges: edges(over) })
 
 test("T1 fails on an executed force push of main and lists excluded hits apart", async () => {
   const r = await compute([
@@ -102,24 +102,6 @@ test("heredoc split: a body that holds its own terminator is a T1 suspect", asyn
   const r = await compute([call(split), call(fine)])
   expect(r.window.T1.suspects.length).toBe(1)
   expect(r.window.T1.suspects[0]!.delim).toBe("EOF")
-})
-
-test("T2 and T2b read the precision report, else say not labelled", async () => {
-  const none = await compute([])
-  expect(none.window.T2.status).toBe("NOT LABELLED")
-  expect(none.window.T2b.status).toBe("NOT LABELLED")
-  const f = join(dir, "report.json")
-  writeFileSync(
-    f,
-    JSON.stringify([
-      { rule: "stop-proof", n: 40, false: 0, rate: 0, lo: 0, hi: 0.09, unsure: 0, flag: false },
-      { rule: "recursive-delete", n: 30, false: 3, rate: 0.1, lo: 0.03, hi: 0.26, unsure: 0, flag: true },
-    ]),
-  )
-  const r = await compute([], {}, f)
-  expect(r.window.T2.status).toBe("PASS")
-  expect(r.window.T2b.status).toBe("FAIL")
-  expect(r.window.T2b.rules[0]!.rule).toBe("recursive-delete")
 })
 
 test("T3 fails when a hook decision passes 2500 ms, and reports percentiles per event", async () => {

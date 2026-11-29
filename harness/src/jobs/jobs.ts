@@ -3,7 +3,6 @@ import { append, prune } from "../ledger/journal.ts"
 import { checkConflicts } from "../waker/conflicts.ts"
 import { wakerTick } from "../waker/waker.ts"
 import { runCanary } from "./canary.ts"
-import { runEvals } from "./evals.ts"
 import { runMiner } from "./miner.ts"
 
 export interface JobDef {
@@ -48,7 +47,6 @@ export function builtinJobs(db: Database): JobDef[] {
     },
     { name: "correction-miner", schedule: "0 9 * * 1", run: () => runMiner(db) }, // D57
     { name: "canary", schedule: "0 10 * * 1", run: () => runCanary(db) }, // D63
-    { name: "new-model-evals", schedule: "0 * * * *", run: () => runEvals(db) }, // D66
   ]
 }
 

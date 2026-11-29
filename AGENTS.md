@@ -92,7 +92,7 @@ Repo-wide tooling lives in `skillcheck/` and `scripts/`: `python -m skillcheck` 
 - When you create or edit a skill, follow `skill-creator/SKILL.md`. Write eval JSON in the format of `skill-creator/vendor/claude/references/schemas.md`.
 - Skills that produce prose reference `../alex-voice/SKILL.md`; blog skills also reference `../alex-voice/references/alex-blogger.md`.
 - In a `SKILL.md`, never write a dollar sign followed by a digit: Claude Code replaces it with the skill's arguments. Write `USD 0.10`.
-- Run `python3 scripts/validate_skill_graph.py` after any edit, and `pre-commit run --all-files` and the changed skill's own tests before you commit. Do not run the full `scripts/check.sh` locally: CI runs it on every PR (`coding` part 2).
+- Run `python3 scripts/validate_skill_graph.py` after any edit, and `pre-commit run --all-files` and the changed skill's own tests before you commit. Do not run the full `scripts/check.sh` locally: CI runs it on every PR (`coding` part 3).
 - After you add or remove a skill, run `scripts/link_claude_skills.sh` and update the skills table in `README.md`.
 
 ## Evals

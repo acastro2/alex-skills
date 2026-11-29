@@ -6,10 +6,12 @@ export const CONTRACT_MARKER = "HARNESS-CONTRACT v1"
 
 export const CONTRACT = [
   CONTRACT_MARKER,
-  "- Load the `coding` skill first.",
+  "- Load the `coding` skill first. Read the code first.",
+  "- Make the smallest change that holds: reuse existing code, the stdlib or the platform; one line if it reads at a glance.",
+  "- Add no new test unless the change has real logic with a branch, money or security, or is a bug fix that needs a regression guard.",
   "- No git writes (add, commit, checkout, branch, stash, reset) outside your own worktree.",
   "- If a test looks wrong, flag it. Do not edit it.",
-  "- End your reply with SUMMARY: and KNOWN_GAPS: sections.",
+  "- End your reply with MANUAL PROOF: (the command you ran and its real output; for UI, a screenshot), then SUMMARY: and KNOWN_GAPS: (what you skipped or did not check).",
 ].join("\n")
 
 // A worker told to change nothing (a review, a read) has no acceptance commands to prove.

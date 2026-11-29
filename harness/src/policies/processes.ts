@@ -26,7 +26,6 @@ const LISTEN = [
 const CMD_PORT = /(?:http\.server\s+|--port[= ]|--listen[= ]|\s-p\s*|(?:localhost|0\.0\.0\.0|127\.0\.0\.1|\*):)(\d{2,5})\b/g
 const OUT_PID = [/\bpid[:=\s#]+(\d{2,7})\b/gi, /^\[\d+\]\s+(\d{2,7})\s*$/gm]
 const LONE_PID = /^\s*(\d{2,7})\s*$/gm // only with `$!` in the command
-const INTERPRETERS = /^(python[\d.]*|node|bun|deno|ruby|perl|php|java|sh|bash|zsh|npm|npx|pnpm|yarn|uv|uvx|env|sudo|setsid|nohup)$/
 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16)
 
@@ -252,32 +251,7 @@ function liveRows(db: Database, session: string, now: number): { row: ProcRow; m
 }
 
 // What a reply calls a process: the first word that is not an interpreter or a flag.
-const nameOf = (command: string | null): string =>
-  basename((command ?? "").split(/\s+/).find((t, i) => t && !t.startsWith("-") && !(i === 0 && INTERPRETERS.test(basename(t)))) ?? "")
-
-const mentions = (reply: string, n: number) => new RegExp(`(?<!\\d)${n}(?!\\d)`).test(reply)
-
 const describe = (r: ProcRow) => `Process ${shortArg(r.command ?? "unknown", 60)} (PID ${r.pid}${r.port ? `, port ${r.port}` : ""})`
-
-// stop-processes: a process of this session is alive and the reply does not name it.
-export function processCheck(env: Env, reply: string): { id: string; message: string; data: Record<string, unknown> } | null {
-  const unnamed = liveRows(env.db, env.ev.session, env.ev.time)
-    .filter((p) => p.mine)
-    .map((p) => p.row)
-    .filter((r) => {
-      const name = nameOf(r.command)
-      return !(mentions(reply, r.pid) || (r.port && mentions(reply, r.port)) || (name.length >= 3 && reply.includes(name)))
-    })
-  if (!unnamed.length) return null
-  return {
-    id: "stop-processes",
-    message: unnamed
-      .slice(0, 3)
-      .map((r) => `${describe(r)} is still running. Kill it, or name it in your reply if Alex asked to keep it (\`keep_process\`).`)
-      .join("\n"),
-    data: { processes: unnamed.slice(0, 10).map((r) => ({ pid: r.pid, port: r.port, keep: !!r.keep })) },
-  }
-}
 
 const commName = (c: string | undefined) => (c ?? "").split("/").pop() ?? ""
 

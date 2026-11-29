@@ -1,6 +1,6 @@
 # Real-work tracking
 
-The evals show that the agent follows `coding` part 2. They do not show that the code got better. This log does. Keep it for 2 to 4 weeks, then decide.
+The evals show that the agent follows `coding` part 3. They do not show that the code got better. This log does. Keep it for 2 to 4 weeks, then decide.
 
 ## What to log
 

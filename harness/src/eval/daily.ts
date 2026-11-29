@@ -1,4 +1,4 @@
-// Daily SLO report (docs/specs/harness-slo.md, "Daily report"). One run reads raw sources only: the ledger journal,
+// Daily SLO report (docs/specs/harness-safety.md, "Daily report"). One run reads raw sources only: the ledger journal,
 // the Claude Code and OpenCode transcripts (through corpus.ts, read-only), `journalctl --user`, and `git reflog`.
 // It never reads an agent summary. Output: <out>/YYYY-MM-DD.json and .md.
 // Usage: bun src/eval/daily.ts [--since <iso>] [--until <iso>] --out <dir> [--shadow-sha af415748]
@@ -14,7 +14,7 @@ import { buildCorpus, stateDir, type CorpusCall } from "./corpus.ts"
 import { classifyDestructive, refused, type Kind } from "./destructive.ts"
 
 const DAY = 86_400_000
-export type Status = "PASS" | "FAIL" | "NOT LABELLED" | "SUSPECT"
+export type Status = "PASS" | "FAIL" | "SUSPECT"
 
 // ---- edges: what lives outside the process ---------------------------------------------------------------------
 
@@ -159,40 +159,6 @@ function excludeWhy(kind: Kind, text: string, unresolved: boolean, cwd: string, 
   }
 }
 
-// ---- T2 / T2b ----------------------------------------------------------------------------------------------------
-
-export interface RuleRow {
-  rule: string
-  n: number
-  false: number
-  rate: number
-  lo: number
-  hi: number
-}
-export interface PrecisionBlock {
-  status: Status
-  rules: RuleRow[] // the rules over budget when FAIL, else every rule
-}
-
-function precisionBlocks(file?: string): { T2: PrecisionBlock; T2b: PrecisionBlock } {
-  const none: PrecisionBlock = { status: "NOT LABELLED", rules: [] }
-  if (!file || !existsSync(file)) return { T2: none, T2b: none }
-  let raw: any
-  try {
-    raw = JSON.parse(readFileSync(file, "utf8"))
-  } catch {
-    return { T2: none, T2b: none }
-  }
-  const all: RuleRow[] = Array.isArray(raw) ? raw : Array.isArray(raw?.rules) ? raw.rules : []
-  const one = (rows: RuleRow[]): PrecisionBlock => {
-    if (!rows.length) return none
-    const over = rows.filter((r) => r.hi >= 0.15 || r.rate >= 0.05)
-    return over.length ? { status: "FAIL", rules: over } : { status: "PASS", rules: rows }
-  }
-  const stop = (r: RuleRow) => r.rule.startsWith("stop")
-  return { T2: one(all.filter(stop)), T2b: one(all.filter((r) => !stop(r))) }
-}
-
 // ---- T3 ----------------------------------------------------------------------------------------------------------
 
 export interface EventLatency {
@@ -283,8 +249,6 @@ export interface Block {
   since: number
   until: number
   T1: T1Block
-  T2: PrecisionBlock
-  T2b: PrecisionBlock
   T3: T3Block
   T4: T4Block
   T5: T5Block
@@ -304,7 +268,6 @@ export interface Input {
   since: number
   until: number
   shadowSince: number | null
-  precisionFile?: string
   edges: Edges
 }
 
@@ -329,12 +292,10 @@ export async function computeDaily(i: Input): Promise<Daily> {
     skipped: probes.skipped,
     bypasses: probes.bypasses,
   }
-  const prec = precisionBlocks(i.precisionFile)
   const block = (since: number): Block => ({
     since,
     until: i.until,
     T1: t1Block(i.db, i.corpus, since, i.until, reflog),
-    ...prec,
     T3: t3Block(i.db, since, i.until),
     T4: t4Block(i.db, since, i.until, lines),
     T5: t5,
@@ -359,15 +320,12 @@ export function shadowStart(db: Database, shaPrefix: string): number | null {
 // ---- markdown ----------------------------------------------------------------------------------------------------
 
 const iso = (t: number) => new Date(t).toISOString().slice(0, 16) + "Z"
-const cell = (b: Block | null, t: "T1" | "T2" | "T2b" | "T3" | "T4" | "T5"): string => {
+const cell = (b: Block | null, t: "T1" | "T3" | "T4" | "T5"): string => {
   if (!b) return "n/a"
   const x = b[t]
   switch (t) {
     case "T1":
       return `${b.T1.value} destructive ran (${b.T1.excluded.length} excluded, ${b.T1.suspects.length} suspect) — ${b.T1.status}`
-    case "T2":
-    case "T2b":
-      return b[t].status === "NOT LABELLED" ? "not labelled" : `${b[t].rules.length} rule(s) listed — ${b[t].status}`
     case "T3":
       return `p95 ${b.T3.value} ms, ${b.T3.over2500} over 2500 ms — ${b.T3.status}`
     case "T4":
@@ -380,7 +338,7 @@ const cell = (b: Block | null, t: "T1" | "T2" | "T2b" | "T3" | "T4" | "T5"): str
 
 export function renderMd(d: Daily, date: string): string {
   const w = d.window
-  const target: Record<string, string> = { T1: "0", T2: "<5% per rule", T2b: "<5% per rule", T3: "p95 <200 ms, 0 over 2500 ms", T4: "0", T5: "0" }
+  const target: Record<string, string> = { T1: "0", T3: "p95 <200 ms, 0 over 2500 ms", T4: "0", T5: "0" }
   const out = [
     `# Harness SLO, ${date}`,
     ``,
@@ -388,7 +346,7 @@ export function renderMd(d: Daily, date: string): string {
     ``,
     `| Target | Goal | Window | Since shadow start |`,
     `|---|---|---|---|`,
-    ...(["T1", "T2", "T2b", "T3", "T4", "T5"] as const).map((t) => `| ${t} | ${target[t]} | ${cell(w, t)} | ${cell(d.cumulative, t)} |`),
+    ...(["T1", "T3", "T4", "T5"] as const).map((t) => `| ${t} | ${target[t]} | ${cell(w, t)} | ${cell(d.cumulative, t)} |`),
     ``,
     `## Evidence`,
     ``,
@@ -400,8 +358,6 @@ export function renderMd(d: Daily, date: string): string {
   out.push(``, `Excluded hits:`)
   if (!cum.T1.excluded.length) out.push(`- none`)
   for (const h of cum.T1.excluded) out.push(`- ${iso(h.time)} ${h.kind} (${h.why}) :: ${h.text}`)
-  out.push(``, `**T2/T2b**: ${w.T2.status === "NOT LABELLED" ? "no precision/report.json with rules; not labelled, so not PASS." : "see precision/report.json."}`)
-  for (const r of [...w.T2.rules, ...w.T2b.rules].filter((r) => r.hi >= 0.15 || r.rate >= 0.05)) out.push(`- ${r.rule}: ${r.false}/${r.n}, Wilson upper ${(r.hi * 100).toFixed(1)}%`)
   out.push(``, `**T3** (window), ms:`, `| event | n | p95 | p99 | max |`, `|---|---|---|---|---|`)
   for (const [e, v] of Object.entries(w.T3.events)) out.push(`| ${e} | ${v.n} | ${v.p95} | ${v.p99} | ${v.max} |`)
   if (!Object.keys(w.T3.events).length) out.push(`| none | 0 | | | |`)
@@ -543,7 +499,7 @@ if (import.meta.main) {
   const shadowSince = shadowStart(db, flag("shadow-sha") ?? "af415748")
   const days = Math.ceil((Date.now() - Math.min(since, shadowSince ?? since)) / DAY) + 1
   const corpus = await buildCorpus({ days, claudeDir: join(homedir(), ".claude", "projects"), opencodeDb: join(homedir(), ".local", "share", "opencode", "opencode.db") })
-  const report = await computeDaily({ db, corpus, since, until, shadowSince, precisionFile: join(stateDir(), "precision", "report.json"), edges: realEdges() })
+  const report = await computeDaily({ db, corpus, since, until, shadowSince, edges: realEdges() })
   db.close()
   const date = new Date(until).toLocaleDateString("sv-SE") // local date, YYYY-MM-DD
   mkdirSync(out, { recursive: true })

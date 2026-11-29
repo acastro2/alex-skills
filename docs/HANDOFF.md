@@ -84,7 +84,7 @@ Gotchas:
 
 ## harness (live on this VM)
 
-State: built and installed globally 2026-11-25. Hooks in `~/.claude/settings.json` (backup `settings.json.harness-bak-*`), OpenCode plugin `~/.config/opencode/plugins/harness.ts`, `harness` MCP server in both tools (user/global), `harness serve` as systemd unit `harness-serve` on :4317. `bun test` in `harness/`: 219 pass. Proven live in both tools: shell denies, MCP session binding, verify bundles with git notes, stop-commit and stop-proof send-backs. The pre-live ledger is in `~/.agents/skill-workspace/alex-skills/harness/ledger-pre-live-*`. Checked 2026-11-25 by `bun test` and the live journal.
+State: built and installed globally 2026-11-25. Hooks in `~/.claude/settings.json` (backup `settings.json.harness-bak-*`), OpenCode plugin `~/.config/opencode/plugins/harness.ts`, `harness` MCP server in both tools (user/global), `harness serve` as systemd unit `harness-serve` on :4317. `bun test` in `harness/`: 219 pass at the time. Proven live in both tools: shell denies, MCP session binding, verify bundles with git notes, stop-proof send-backs (the other stop rules were removed 2026-11-29). The pre-live ledger is in `~/.agents/skill-workspace/alex-skills/harness/ledger-pre-live-*`. Checked 2026-11-25 by `bun test` and the live journal.
 
 Next:
 1. Lane D2 (`ses_deba5ff75ffeRST7HVW5ilBkJ3`) is turning `#/` into a full dashboard for 27-32" monitors. Review its proof, commit `ui/app/**` and `src/serve/*`.

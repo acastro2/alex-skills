@@ -75,7 +75,7 @@ The runner, cache, merge queue, and hook details are in [GitHub Actions](referen
 - **Then delete the files that only detect change, and ban their patterns in `AGENTS.md`.**
 - **Never delete tests for authorization, privacy, migrations, or concurrency.**
 
-This matches `coding` part 2.
+This matches `coding` part 3.
 
 ## Part B: CD, everything after merge
 

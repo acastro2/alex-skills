@@ -35,21 +35,7 @@ export const RULES: Rule[] = [
   rule("harness-config-write", "tool.before", "authority", "1"),
   rule("main-checkout-write", "tool.before", "worktree", "5"),
   rule("mcp-session", "tool.before", "mcp", "3"),
-  rule("stop-commit", "stop", "stop", "2"),
-  rule("stop-links", "stop", "stop", "2"),
-  rule("stop-continue", "stop", "stop", "2"),
-  rule("stop-ui-proof", "stop", "stop", "2"),
-  rule("stop-state", "stop", "stop", "2"),
-  rule("stop-handoff", "stop", "stop", "5"),
   rule("stop-proof", "stop", "stop", "3"),
-  rule("stop-processes", "stop", "stop", "5"),
-  rule("stop-cleanup", "stop", "stop", "5"),
-  rule("stop-handoff-protocol", "stop", "stop", "5"),
-  rule("stop-stale-state", "stop", "stop", "2"),
-  rule("stop-false-cant", "stop", "stop", "2"),
-  rule("stop-piecemeal", "stop", "stop", "9", "advise"), // Alex 2026-11-28: no piecemeal steps
-  rule("stop-objective", "stop", "stop", "9"), // Alex 2026-11-28: every reply opens with the objective and the current step
-  rule("stop-resources", "stop", "stop", "9", "advise"), // Alex 2026-11-28: watch CPU, memory, leftover processes
   rule("spawn-model", "tool.before", "worker", "3"),
   rule("spawn-acceptance", "tool.before", "worker", "3"),
   rule("egress", "tool.before", "egress", "9", "advise"), // advisory only (D62)
@@ -57,12 +43,6 @@ export const RULES: Rule[] = [
   rule("compact-state", "session.start", "compact", "9", "inject"), // D65
   also(rule("inject-ui", "tool.before", "inject", "7", "inject"), "tool.after"), // OpenCode injects after the edit
   also(rule("inject-coding", "tool.before", "inject", "7", "inject"), "tool.after"),
-  rule("inject-links", "tool.after", "inject", "7", "inject"),
-  rule("inject-pr-batch", "tool.after", "inject", "7", "inject"),
-  rule("routing-hint", "prompt", "judgment", "2", "inject"),
-  rule("nudge-drift", "tool.after", "worker", "3", "inject"),
-  rule("nudge-wrapup", "tool.after", "worker", "3", "inject"),
-  also(rule("nudge-stall", "stop", "waker", "3", "inject"), "waker"), // the waker tick sends it
   also(rule("stale-worker", "tool.after", "staleworker", "5", "inject"), "prompt", "waker"),
 ]
 

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
 import { join } from "node:path"
 import { checkShell, type ShellCtx } from "../src/shell/rules"
 
-// Red-team misses (black-box audit, train set) and the structural classes behind them (spec: docs/specs/harness-guard-structural.md).
+// Red-team misses (black-box audit, train set) and the structural classes behind them (spec: docs/specs/harness-safety.md).
 // Deny rows name the rule the guard must report. The allow rows are near-misses from real work: the fix must not block them.
 const home = "/home/acastro20.guest"
 const repo = `${home}/Developer/repos/proj`

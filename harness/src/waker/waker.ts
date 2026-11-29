@@ -9,8 +9,6 @@ import { land, spawnGit } from "../worktree/lifecycle.ts"
 import { deliver as realDeliver, run, type Deliver, type Runner } from "./deliver.ts"
 
 const WATCH_TTL_MS = 24 * 3600_000
-const STALL_MS = 10 * 60_000
-const NUDGE_CAP = 5
 
 export function addWatch(
   db: Database,
@@ -158,54 +156,6 @@ async function pollPrs(db: Database, gh: Runner, send: Deliver, now: number): Pr
   }
 }
 
-const STALL_TEXT = "You have made no tool call for 10 minutes. Continue the work, or report what blocks you."
-
-async function stallNudges(db: Database, send: Deliver, now: number): Promise<void> {
-  if (mode(db, "nudge-stall") === "off") return
-  const sessions = db.query("select id, tool, parent_session_id from sessions where ended_at is null").all() as {
-    id: string
-    tool: string
-    parent_session_id: string | null
-  }[]
-  for (const s of sessions) {
-    const last = db.query("select seq, turn, time, event from journal where session_id = ? order by seq desc limit 1").get(s.id) as {
-      seq: number
-      turn: number | null
-      time: number
-      event: string
-    } | null
-    if (!last || !last.event.startsWith("tool.") || last.time > now - STALL_MS) continue
-
-    if (!s.parent_session_id) {
-      // Root session: only with a todo pending and no question waiting for Alex (D77).
-      const todo = db.query(`select data_json from journal where session_id = ? and data_json like '%"todos"%' order by seq desc limit 1`).get(s.id) as {
-        data_json: string
-      } | null
-      const todos = (todo ? (JSON.parse(todo.data_json).todos ?? []) : []) as { status?: string }[]
-      if (!todos.some((t) => t.status !== "completed" && t.status !== "cancelled")) continue
-      const stop = db.query("select data_json from journal where session_id = ? and event = 'stop' order by seq desc limit 1").get(s.id) as {
-        data_json: string | null
-      } | null
-      const reply = String((stop?.data_json ? JSON.parse(stop.data_json).reply : "") ?? "")
-      if (reply.slice(-300).includes("?")) continue
-    }
-
-    const turnSql = last.turn == null ? "turn is null" : "turn = ?"
-    const args = last.turn == null ? [s.id] : [s.id, last.turn]
-    const count = (db.query(`select count(*) as c from journal where session_id = ? and event = 'nudge' and ${turnSql}`).get(...args) as { c: number }).c
-    // One nudge per silence: a nudge newer than the last tool row means we already poked.
-    if (db.query("select 1 from journal where session_id = ? and event in ('nudge', 'stuck') and seq > ? limit 1").get(s.id, last.seq)) continue
-
-    if (count >= NUDGE_CAP) {
-      append(db, { session_id: s.id, turn: last.turn, event: "stuck", data: { nudges: count } })
-      continue
-    }
-    const r = await send({ session: s.id, tool: s.tool === "opencode" ? "opencode" : "claude", kind: "stall", text: STALL_TEXT })
-    const rule = db.query("select 1 from rules where id = 'nudge-stall'").get() ? "nudge-stall" : null
-    append(db, { session_id: s.id, turn: last.turn, event: "nudge", rule_id: rule, outcome: r.ok ? "delivered" : "failed", data: { kind: "stall", n: count + 1 } })
-  }
-}
-
 const PARENT_IDLE_MS = 2 * 60_000
 
 // The parent is idle when its last real event (not an agent's, not a harness row) is a stop, or it is silent.
@@ -311,7 +261,6 @@ export async function wakerTick(db: Database, opts: WakerOpts = {}): Promise<voi
   const send = opts.deliver ?? ((m) => realDeliver(db, m))
   const now = (opts.now ?? Date.now)()
   await pollPrs(db, gh, send, now)
-  await stallNudges(db, send, now)
   await staleWorkerWake(db, send, opts.run ?? run, now)
   landMergedWorktrees(db, now)
   db.query("delete from watches where expires_at <= ?").run(now)

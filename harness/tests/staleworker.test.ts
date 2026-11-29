@@ -52,7 +52,7 @@ const spawnInput = { prompt: `${GOAL}\nACCEPTANCE:\n- \`true\``, model: "m", age
 const openInput = { ...spawnInput, prompt: `${spawnInput.prompt}\n\nHARNESS-CONTRACT v1` } // OpenCode cannot have the contract appended
 const hhmm = (t: number) => new Date(t).toTimeString().slice(0, 5)
 const rows = (sql: string, ...p: (string | number)[]) => db.query(sql).all(...p) as Record<string, any>[]
-const wakes = () => sent.filter((m) => m.kind === "worker.stale") // the stall nudge to a quiet child is another rule
+const wakes = () => sent.filter((m) => m.kind === "worker.stale")
 const stale = () => rows("select * from journal where event = 'worker.stale' order by seq")
 
 // Claude: the Agent tool returns at launch with the agent id, and the parent's session starts at `at`.

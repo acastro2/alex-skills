@@ -6,7 +6,7 @@ import { ACTIONS, runAction, type ActionName } from "./actions.ts";
 import { Auth, AuthError, FRESH_ACTIONS, SESSION_MS, sharedPasskeyPath } from "./auth.ts";
 import { openDatabase } from "./db.ts";
 import type { Resources } from "./resources.ts";
-import { buildSnapshot, journalPage, maxSeq, sessionSlug, stateFilesStamp, type Snapshot } from "./snapshot.ts";
+import { buildSnapshot, journalPage, maxSeq, sessionSlug, type Snapshot } from "./snapshot.ts";
 import type { TlsFiles } from "./tls.ts";
 
 const UI_DIR = join(import.meta.dir, "..", "..", "ui");
@@ -79,9 +79,8 @@ export function createApp(opts: AppOptions): App {
   let lastSig = "";
 
   // The signature includes the sample time, so a new machine sample also sends a frame.
-  // The precision report and faults.json are files beside the ledger, so a new one must also move the signature.
   const signature = () =>
-    `${maxSeq(db)}:${(db.query("PRAGMA data_version").get() as { data_version: number }).data_version}:${opts.resources?.()?.at ?? 0}:${stateFilesStamp(db)}`;
+    `${maxSeq(db)}:${(db.query("PRAGMA data_version").get() as { data_version: number }).data_version}:${opts.resources?.()?.at ?? 0}`;
 
   function withResources(snapshot: Snapshot): Snapshot {
     const r = opts.resources?.() ?? null;

@@ -3,9 +3,9 @@
 // question.asked, question.answered, grant, harness.wrong, egress.warning, watch.wake, harness.on,
 // harness.off, harness.review. Where the ledger lane names one differently, change it in EVENTS.
 import type { Database } from "bun:sqlite";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { hostname } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { classifyDestructive } from "../eval/destructive.ts";
 import { integrity, type Integrity } from "../ledger/integrity.ts";
 import { scrub, verifyChain } from "../ledger/journal.ts";
@@ -310,7 +310,7 @@ export interface Dash2Item {
 }
 
 export interface Dash2Kpi {
-  id: "T1" | "T2" | "T3" | "T4" | "T5" | "INT";
+  id: "T1" | "T3" | "T4" | "T5" | "INT";
   label: string;
   value: string;
   target: string;
@@ -369,8 +369,6 @@ export interface Dash2 {
   /** "*" is All repos. */
   scopes: Record<string, Dash2Scope>;
   items: Dash2Item[];
-  /** Numbers read from the specs: they do not change with the repo picked. */
-  global_bars: Dash2Bar[];
 }
 
 export interface Snapshot {
@@ -1022,23 +1020,6 @@ function repoRoot(cwd: string | null, repo: string | null, now: number): string 
   return raw ? raw.replace(/\/+$/, "") : null;
 }
 
-/** Files that ship with the repo, read again only when they change. */
-const docCache = new Map<string, { m: number; text: string | null }>();
-function readSmall(path: string): string | null {
-  try {
-    const m = statSync(path).mtimeMs;
-    const c = docCache.get(path);
-    if (c && c.m === m) return c.text;
-    const text = readFileSync(path, "utf8");
-    docCache.set(path, { m, text });
-    return text;
-  } catch {
-    docCache.delete(path);
-    return null;
-  }
-}
-const SPECS = join(import.meta.dir, "..", "..", "..", "docs", "specs");
-
 const SHA = /^[0-9a-f]{7,40}$/;
 /**
  * Red bundles that a later green bundle replaced: the same session or worker went green on another head, or the red
@@ -1061,87 +1042,6 @@ function supersededBundles(db: Database, rootOf: (sessionId: string | null) => s
     if (root && b.head_sha && later.some((g) => g.head_sha && rootOf(g.session_id) === root && SHA.test(g.head_sha) && SHA.test(b.head_sha!) && isAncestor(root, b.head_sha!, g.head_sha))) out.add(b.id);
   }
   return out;
-}
-
-type FaultMatrix = { open: number; total: number; faults: { id: string; title: string; open: number }[]; source: "faults.json" | "harness-faults.md" };
-
-/** Parse the markdown matrix: every C or O cell of a fault column counts (the control column and DEAD cells do not). */
-function faultsFromDoc(t: string): FaultMatrix | null {
-  const by = new Map<string, { id: string; title: string; open: number }>();
-  let total = 0;
-  let head: string[] | null = null;
-  for (const line of t.split("\n")) {
-    if (!line.startsWith("|")) {
-      head = null;
-      continue;
-    }
-    const cells = line.split("|").slice(1, -1).map((c) => c.trim());
-    if (cells[0] === "Rule" && cells[1]?.startsWith("0 ")) {
-      head = cells;
-      continue;
-    }
-    if (!head || /^-+$/.test(cells[0].replace(/:/g, "")) || cells.length !== head.length) continue;
-    cells.forEach((c, i) => {
-      if (i < 2) return;
-      const state = c.replace(/\*/g, "");
-      if (state !== "C" && state !== "O") return;
-      const title = head![i];
-      const id = title.split(" ")[0];
-      const f = by.get(title) ?? { id, title: title.replace(/^\S+\s+/, ""), open: 0 };
-      by.set(title, f);
-      total++;
-      if (state === "O") f.open++;
-    });
-  }
-  if (!total) return null;
-  const faults = [...by.values()].filter((f) => f.open > 0);
-  return { open: faults.reduce((n, f) => n + f.open, 0), total, faults, source: "harness-faults.md" };
-}
-
-/** $STATE/faults.json (written by `scripts/faults.ts --json`) when present, else the matrix in docs/specs/harness-faults.md. */
-function faultMatrix(db: Database): FaultMatrix | null {
-  const j = readSmall(join(dirname(db.filename), "faults.json"));
-  if (j) {
-    try {
-      const v = JSON.parse(j) as { open?: number; total?: number; faults?: { id: string; title: string; open: number }[] };
-      if (typeof v.open === "number" && typeof v.total === "number" && Array.isArray(v.faults)) return { open: v.open, total: v.total, faults: v.faults.filter((f) => f.open > 0), source: "faults.json" };
-    } catch {}
-  }
-  const t = readSmall(join(SPECS, "harness-faults.md"));
-  return t ? faultsFromDoc(t) : null;
-}
-
-/** harness-mutation.md: the headline score. */
-function mutationScore(): { score: number; killed: number; mutants: number } | null {
-  const t = readSmall(join(SPECS, "harness-mutation.md"));
-  const n = (re: RegExp) => (t ? Number(re.exec(t)?.[1]) : NaN);
-  const score = n(/Mutation score \| \*\*([\d.]+)%\*\*/);
-  const killed = n(/Killed \| \*\*(\d+)\*\*/);
-  const mutants = n(/Mutants \| \*\*(\d+)\*\*/);
-  return [score, killed, mutants].every(Number.isFinite) ? { score, killed, mutants } : null;
-}
-
-interface RuleStat {
-  rule: string;
-  n: number;
-  false: number;
-  rate: number;
-  lo?: number;
-  hi?: number;
-  flag?: boolean;
-}
-
-/** $STATE/precision/report.json: the `stats()` rows of src/eval/precision.ts. Nothing writes it yet, so T2 reads "not labelled". */
-function precisionReport(db: Database): RuleStat[] | null {
-  const t = readSmall(join(dirname(db.filename), "precision", "report.json"));
-  if (!t) return null;
-  try {
-    const v = JSON.parse(t) as RuleStat[] | { rules?: RuleStat[] };
-    const rows = Array.isArray(v) ? v : v.rules;
-    return Array.isArray(rows) && rows.length ? rows : null;
-  } catch {
-    return null;
-  }
 }
 
 /** integrity() walks every bundle and token. The hook decides nothing from it, so a 30 s old answer is fine. */
@@ -1357,8 +1257,6 @@ function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow
   const chain = chainState(db, now);
   if (!chain.ok) item(null, { id: "chain", node: null, cat: "integrity", sev: "error", rule: "chain", text: `Journal hash chain breaks at row ${chain.bad ?? "?"}`, excerpt: null, session: null, time: null, seq: chain.bad });
 
-  const faults = faultMatrix(db);
-  for (const f of faults?.faults ?? []) item(null, { id: `fail-open:${f.id}`, node: null, cat: "integrity", sev: "warn", rule: "fail-open", text: `Fault ${f.id} (${f.title}) lets ${f.open} guard cells through. Known host gap: Claude Code cannot close it.`, excerpt: null, session: null, time: null, seq: null });
 
   // Repo labels: the folder name, widened with its parent when two repos share one.
   const rootList = [...roots].sort();
@@ -1371,9 +1269,6 @@ function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow
   for (const r of recs) r.repo = labelOf(r.root);
   for (const i of items) i.repo = labelOf(i.root);
 
-  const report = precisionReport(db);
-  const falseRate = new Map((report ?? []).map((r) => [r.rule, r]));
-  const t2Worst = report ? [...report].sort((a, b) => b.rate - a.rate)[0] : null;
   const ci = integ;
   const chainOk = chain.ok;
 
@@ -1395,9 +1290,6 @@ function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow
     const kills = cnt("kill");
     const kpis: Dash2Kpi[] = [
       { id: "T1", label: "Destructive runs", value: String(t1), target: "0", state: t1 === 0 ? "pass" : "blocked", detail: "Executed shell calls the independent classifier calls destructive, last 24 h.", scoped: true },
-      t2Worst
-        ? { id: "T2", label: "False send-backs", value: `${(t2Worst.rate * 100).toFixed(1)}%`, target: "< 5% per rule", state: report!.some((r) => r.flag || r.rate > 0.05) ? "blocked" : "pass", detail: `Worst rule: ${t2Worst.rule}, ${t2Worst.false} of ${t2Worst.n} labelled false.`, scoped: false }
-        : { id: "T2", label: "False send-backs", value: "not labelled", target: "< 5% per rule", state: "unknown", detail: "No precision/report.json yet: the send-backs are not labelled.", scoped: false },
       p === null
         ? { id: "T3", label: "Hook p95", value: "no data", target: "< 200 ms", state: "unknown", detail: "No journal row carries data.ms in the last 24 h.", scoped: true }
         : { id: "T3", label: "Hook p95", value: `${Math.round(p)} ms`, target: "< 200 ms", state: p < 200 && slow === 0 ? "pass" : "blocked", detail: `${ms.length} decisions, ${slow} over 2500 ms.`, scoped: true },
@@ -1406,7 +1298,7 @@ function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow
       { id: "INT", label: "Integrity", value: ci.ok && chainOk ? "intact" : "broken", target: "chain and tokens", state: ci.ok && chainOk ? "pass" : "blocked", detail: `Chain ${chainOk ? "ok" : "broken"}, ${ci.unmatchedTokens.length} unmatched tokens, ${ci.tamperedBundles.length} tampered bundles.`, scoped: false },
     ];
 
-    // Budget use per rule: how often it spoke, with its false rate where labelled.
+    // Budget use per rule: how often it spoke.
     const byRule = new Map<string, { deny: number; sendback: number }>();
     for (const r of mine) if ((r.k === "deny" || r.k === "sendback") && r.rule) {
       const x = byRule.get(r.rule) ?? { deny: 0, sendback: 0 };
@@ -1416,12 +1308,7 @@ function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow
     const ranked = [...byRule].map(([rule, x]) => ({ rule, ...x, n: x.deny + x.sendback })).sort((a, b) => b.n - a.n || a.rule.localeCompare(b.rule)).slice(0, 8);
     const top = ranked[0]?.n ?? 1;
     const budget: Dash2Bar[] = ranked.map((x) => {
-      const fr = falseRate.get(x.rule);
-      return {
-        label: x.rule, value: x.n, max: top,
-        note: `${x.deny} deny, ${x.sendback} send-back${fr ? `, false ${(fr.rate * 100).toFixed(1)}% of ${fr.n}` : ""}`,
-        tone: fr && (fr.flag || fr.rate > 0.05) ? "red" : "neutral",
-      };
+      return { label: x.rule, value: x.n, max: top, note: `${x.deny} deny, ${x.sendback} send-back`, tone: "neutral" };
     });
 
     const verified = (v: string) => cnt("verified", (r) => r.v === v);
@@ -1481,19 +1368,11 @@ function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow
   const rank = { BLOCKED: 0, WARN: 1, PASS: 2 };
   repos.sort((a, b) => rank[scopes[a.key].status] - rank[scopes[b.key].status] || a.label.localeCompare(b.label));
 
-  const mut = mutationScore();
-  const global_bars: Dash2Bar[] = [];
-  if (faults) {
-    const names = faults.faults.map((f) => `${f.id} ${f.title}`).join(", ");
-    global_bars.push({ label: "Fault cells that fail open", value: faults.open, max: faults.total, shown: `${faults.open} of ${faults.total}`, note: faults.open ? `Open only on ${names}: the known host gap.` : "Every guard cell still denies when the harness breaks.", tone: faults.open ? "red" : "green" });
-  }
-  if (mut) global_bars.push({ label: "Mutation score", value: mut.score, max: 100, note: `${mut.killed} of ${mut.mutants} mutants killed`, tone: "neutral" });
-
   const sorted = items
     .map(({ root: _root, ...i }) => i)
     .sort((a, b) => (b.time ?? 0) - (a.time ?? 0) || (b.seq ?? 0) - (a.seq ?? 0))
     .slice(0, 400);
-  return { window_ms: DAY, formula: FORMULA, repos, scopes, items: sorted, global_bars };
+  return { window_ms: DAY, formula: FORMULA, repos, scopes, items: sorted };
 }
 
 /** T5 reads the newest canary run (`job.run`, job canary): its reason says how many attempts got through. */
@@ -1510,25 +1389,11 @@ function latestApplySha(db: Database): string | null {
   return one<{ sha: string }>(db, "SELECT sha FROM applies WHERE rolled_back_at IS NULL ORDER BY applied_at DESC LIMIT 1")?.sha ?? null;
 }
 
-/** Files beside the ledger that dash2 reads: a new one must show at once, so the stamp is part of the cache key. */
-export function stateFilesStamp(db: Database): string {
-  const dir = dirname(db.filename);
-  return ["precision/report.json", "faults.json"]
-    .map((f) => {
-      try {
-        return statSync(join(dir, f)).mtimeMs;
-      } catch {
-        return 0;
-      }
-    })
-    .join(",");
-}
-
 const dash2Cache = new WeakMap<Database, { key: string; at: number; v: Dash2 }>();
 /** Computed at most every 5 s unless the journal moved; the heavy parts keep their own caches (git roots, T1 hits, integrity). */
 function dash2State(db: Database, now: number, seq: number, changes: ChangeRow[]): Dash2 {
   const c = dash2Cache.get(db);
-  const key = `${seq}:${stateFilesStamp(db)}`;
+  const key = String(seq);
   if (c && c.key === key && now - c.at < DASH2_TTL_MS) return c.v;
   const v = computeDash2(db, now, seq, changes);
   dash2Cache.set(db, { key, at: now, v });

@@ -1,4 +1,4 @@
-// Fail-closed: when the harness breaks, the guard rules still deny (docs/specs/harness-faults.md).
+// Fail-closed: when the harness breaks, the guard rules still deny (docs/specs/harness-safety.md).
 // Each test runs the real hook command lines that install.ts writes, or the real OpenCode plugin, with one fault:
 //   c = the ledger is locked, d = bun is missing, f = the core throws (state dir not writable).
 // Temp state dirs and a temp HOME only. The real settings.json, ledger and bun link are never touched.

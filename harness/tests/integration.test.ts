@@ -10,7 +10,6 @@ import { startJobs, requestRun } from "../src/jobs/jobs.ts"
 import { openLedger } from "../src/ledger/db.ts"
 import { seed, setMode } from "../src/ledger/registry.ts"
 import { verify } from "../src/proof/verify.ts"
-import { workstreamUpdate } from "../src/worktree/lifecycle.ts"
 import type { HarnessEvent } from "../src/types.ts"
 
 let dir: string
@@ -273,24 +272,6 @@ describe("stop-proof (D47)", () => {
     const b = await verify(db, { session: "s1", cwd: r, commands: ["true"] })
     expect(b.verdict).toBe("green")
     const good = await decide(ev({ event: "stop", reply: "It is done and works.", cwd: r }))
-    expect(good.outcome).toBe("allow")
-  })
-})
-
-describe("stop-handoff (D6, D38)", () => {
-  test("a commit after the workstream entry was updated sends the owner back until it updates", async () => {
-    const r = repo()
-    await decide(ev({ event: "prompt", prompt: "work", cwd: r }))
-    db.query("insert into workstreams(id, owner_session_id, repo, title, state, updated_at) values('w1', 's1', null, 't', 'active', ?)").run(Date.now() - 60_000)
-    await decide(ev({ event: "tool.after", toolName: "shell", input: { command: "git commit -m x", cwd: r }, output: "ok", cwd: r, time: Date.now() - 1000 }))
-
-    const bad = await decide(ev({ event: "stop", reply: "Committed.", cwd: r }))
-    expect(bad.outcome).toBe("deny")
-    expect(bad.ruleId).toBe("stop-handoff")
-    expect(bad.message).toContain("Update your workstream entry with `workstream_update`: state and next steps.")
-
-    workstreamUpdate(db, { session: "s1", state: "active" })
-    const good = await decide(ev({ event: "stop", reply: "Committed.", cwd: r }))
     expect(good.outcome).toBe("allow")
   })
 })

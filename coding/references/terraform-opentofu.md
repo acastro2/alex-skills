@@ -177,7 +177,7 @@ Company-specific module, runner, and reusable-workflow choices apply only to wor
 
 ### Run only targeted tests
 
-- **Never run the whole `tofu test` or `terraform test` suite locally.** This is the targeted-tests rule from part 2 of [Coding](../SKILL.md); CI runs the full suite. A bare `tofu test` runs every `.tftest.hcl` file in the root and in `tests/`. Always name the files.
+- **Never run the whole `tofu test` or `terraform test` suite locally.** This is the targeted-tests rule from part 3 of [Coding](../SKILL.md); CI runs the full suite. A bare `tofu test` runs every `.tftest.hcl` file in the root and in `tests/`. Always name the files.
 - **Run only the test files that cover the change.** Use the reach list from part 1 of [Coding](../SKILL.md) to pick them, then pass each one with `-filter`. The path is relative to the working directory, even with `-test-directory`.
 
   ```bash

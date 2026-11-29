@@ -31,7 +31,7 @@ test("prints nothing for ls", () => {
   expect(r.out).toBe("")
 })
 
-// Fail closed: guard-lite also enforces the pure checks, so a broken core cannot open them (docs/specs/harness-faults.md).
+// Fail closed: guard-lite also enforces the pure checks, so a broken core cannot open them (docs/specs/harness-safety.md).
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { openLedger } from "../src/ledger/db.ts"

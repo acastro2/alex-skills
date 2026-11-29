@@ -79,7 +79,7 @@ export function seedLedger(stateDir: string, now = Date.now()): string {
     appendJournal(db, { session_id: session, time: now - minAgo * MIN, event, ...extra });
 
   for (const s of sessions) j(s.id, (now - s.started) / MIN, "session.start", { outcome: "ok" });
-  j(s1, 141, "prompt", { turn: 1, prompt_text: "Build the harness serve page: working views and the shell around the office. Spec is docs/specs/harness-office.md." });
+  j(s1, 141, "prompt", { turn: 1, prompt_text: "Build the harness serve page: working views and the shell around the office. Spec is docs/specs/harness-safety.md." });
   j(s1, 141, "goal", { turn: 1, data: { goal: "Build harness serve and the 8 working views" } });
   j(s2, 95, "prompt", { turn: 1, prompt_text: "Pin Bun on the VM and the Mac in mac-bootstrap, then verify the install on both." });
   j(s4, 32, "prompt", { turn: 1, prompt_text: "Plan the OpenTofu change for the new log bucket, no apply." });
@@ -90,7 +90,7 @@ export function seedLedger(stateDir: string, now = Date.now()): string {
 
   const tools = ["Read", "Grep", "Edit", "Shell", "Write"];
   const args: Record<string, string[]> = {
-    Read: ["harness/src/serve/snapshot.ts", "harness/ui/app/app.css", "docs/specs/harness-office.md", "harness/src/ledger/journal.ts"],
+    Read: ["harness/src/serve/snapshot.ts", "harness/ui/app/app.css", "docs/specs/harness-safety.md", "harness/src/ledger/journal.ts"],
     Grep: ["verifyChain", "sync_state", "originOf", "outcome = 'deny'"],
     Edit: ["harness/ui/app/views/dashboard.ts", "harness/src/serve/seed.ts", "mac-bootstrap/bun-pin.sh", "tofu/log_bucket.tf"],
     Shell: ["bun test tests/serve.test.ts", "git diff --stat", "tofu plan -out=tfplan", "bun run typecheck"],
@@ -193,7 +193,6 @@ export function seedLedger(stateDir: string, now = Date.now()): string {
   const jobs: [string, string, number | null, string | null][] = [
     ["correction-miner", "0 3 * * *", now - 17 * 60 * MIN, "ok: 4 corrections mined"],
     ["red-team-canary", "0 4 * * 1", now - 3 * 24 * 60 * MIN, "failed: bwrap exited 1"],
-    ["new-model-evals", "0 5 1 * *", null, null],
   ];
   for (const jb of jobs) db.query("INSERT INTO jobs (name, schedule, last_run_at, last_result, last_seq) VALUES (?,?,?,?,?)").run(jb[0], jb[1], jb[2], jb[3], null);
 

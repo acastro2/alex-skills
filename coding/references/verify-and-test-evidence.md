@@ -1,6 +1,6 @@
 # Verify and test: the evidence
 
-Why `coding` part 2 bans the tests an agent volunteers, keeps bug-repro and criterion tests, and restores test files before it trusts a green run. Read this when you need to defend or change a rule in part 2. Checked 2026-11-24.
+Why `coding` part 3 bans the tests an agent volunteers, keeps bug-repro and criterion tests, and restores test files before it trusts a green run. Read this when you need to defend or change a rule in part 2. Checked 2026-11-24.
 
 ## Tests the agent volunteers add nothing
 

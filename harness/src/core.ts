@@ -8,7 +8,7 @@ import { seed } from "./ledger/registry.ts"
 import { compactState } from "./policies/compact.ts"
 import { repoOf } from "./policies/guard.ts"
 import { injections } from "./policies/inject.ts"
-import { afterTool } from "./policies/nudge.ts"
+import { afterTool } from "./policies/after.ts"
 import { endSessionProcesses, keptProcessLine, registerShellProcesses } from "./policies/processes.ts"
 import { objectiveLine } from "./policies/objective.ts"
 import { handlePrompt } from "./policies/prompt.ts"
@@ -198,7 +198,6 @@ async function route(env: Env, off: boolean): Promise<Out> {
         decision: text ? { outcome: "modify", context: text, ruleId: out.ruleId ?? undefined } : ALLOW,
         ...out,
         event: answered ? "question.answered" : out.event,
-        outcome: text && out.ruleId === "routing-hint" ? "inject" : undefined,
         data: { ...(out.data ?? {}), ...(answered ? { via: "prompt" } : {}) },
       }
     }
@@ -238,9 +237,9 @@ async function route(env: Env, off: boolean): Promise<Out> {
     }
     case "tool.after": {
       if (off) return allow({ data: toolData(ev) })
-      // The verify starts first: it is quick, and afterTool may wait on a judgment call.
+      // The verify starts first: it is quick.
       const worker = toolKind(ev.toolName) === "subagent" ? startVerify(env) : null
-      const o = await afterTool(env)
+      const o = afterTool(env)
       try {
         registerShellProcesses(env)
       } catch {} // a failed lookup must never block the tool call

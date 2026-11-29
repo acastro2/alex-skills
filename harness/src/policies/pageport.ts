@@ -37,7 +37,7 @@ export function guardPagePort(env: Env): Out | null {
     return client && loopbackPort(command) ? hit(env, RULE, MESSAGE) : null
   }
   if (toolKind(ev.toolName) === "browse") {
-    // Looking is allowed: an agent must screenshot its own UI work (stop-ui-proof). Acting is not: a
+    // Looking is allowed: an agent must screenshot its own UI work. Acting is not: a
     // click, fill or eval on Alex's signed-in tab is Alex's. Every grant still needs his fresh passkey tap.
     const name = String(ev.toolName).replace(/^mcp:browse:/, "")
     if (READ_ONLY_BROWSE.has(name)) return null
