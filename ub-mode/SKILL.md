@@ -38,6 +38,10 @@ commits, in one shared virtualenv. First use installs them. See `tools/README.md
   Commit and Push at the end of this file.
 * **A survivor that no honest test can kill stays alive.** Name the mutant and say
   why it is equivalent. This qualifies Mutator: kill the survivors you can.
+* **When ub-mode is on, its TDD rule replaces the test limits in `coding` part 3.**
+  Write the failing test first, even where `coding` says to add no test. The
+  other `coding` rules still apply: never weaken an existing test, take expected
+  values from the rule, and run the prune on the tests you add.
 * **Make the test runner visible before you trust a coverage number.** On a Python
   project with a plain `tests/` folder, crapper and mutator fall back to
   `unittest discover`, report `NO TESTS RAN`, and score coverage as 0%. Every CRAP
