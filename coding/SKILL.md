@@ -1,6 +1,6 @@
 ---
 name: coding
-description: "Alex's coding standards: read the code first, make the smallest change that holds, prove it by running it, add tests only where they earn their place, review your own diff, and write every PR description. References for Terraform and OpenTofu, and for web UI. Use before you write, change, or review code, including UI and accessibility reviews, and before you open a PR or change its body, or when asked to write or rewrite a PR description. Not for critiquing a PR: that is reviewer."
+description: "Alex's coding standards: read the code first, make the smallest change that holds, prove it by running it, avoid tests and prove the change by validation, add a test only when strictly necessary, review your own diff, and write every PR description. References for Terraform and OpenTofu, and for web UI. Use before you write, change, or review code, including UI and accessibility reviews, and before you open a PR or change its body, or when asked to write or rewrite a PR description. Not for critiquing a PR: that is reviewer."
 license: MIT
 ---
 
@@ -65,13 +65,14 @@ Every result ends with a **MANUAL PROOF** block:
 
 Tests:
 
+- **Avoid tests. Prove the change by validation.** Run the real code path and show it works. Then show nothing else broke: run the existing tests the change touches, and the lint, typecheck and build the repo has. A throwaway script, a spike, a config value or a rename needs only the run.
 - **Run only the existing tests the change touches. Never the full suite locally.** Name the files or filter by test name. CI runs the full suite: on a PR, read its result and report it.
-- **Add no new test** unless the change has real logic with a branch, money or security, or is a bug fix that needs a regression guard. Not for a helper, not for coverage, not a snapshot of what the code does now. Take the expected values from the rule, not from the code. Shapes and the tests to reject: [test shapes](references/test-shapes.md).
-- **A throwaway script, a spike, a config value or a rename needs no test.** Run it and show the output.
+- **Add a new test only when it is strictly necessary.** That is: the change touches money, auth or security, data writes or migrations, or it fixes a bug that needs a regression guard, and a run of the real code cannot prove the behavior or keep it proven. Nothing else gets a test: not other logic, not a helper, not coverage, not a snapshot of what the code does now. Take the expected values from the rule, not from the code. Shapes and the tests to reject: [test shapes](references/test-shapes.md).
+- **The full test suite of any repository must finish in under 60 seconds of CI wall clock,** shards included. Read the time from the last CI run before you add a test. If the suite takes 60 seconds or more, add no test: report it as a Blocker with the measured time, and propose the fix from `improve-cicd` (prune, isolate, shard). Do not delete tests yourself to get under the budget.
 - **When an existing test fails, the code is wrong until you show otherwise.** Change a test only when you can name the rule that changed and I agreed. If it looks wrong, stop and flag it; in delegated work return `blocked`. Never delete, skip or weaken a test to get green, and never special-case a test's input.
 - **In delegated work,** the orchestrator writes any allowed test and agrees its seam with me. The worker writes no other test.
 
-**Why:** a run is a signal the agent did not write itself. A test derived from the agent's own code holds the same reading of the task as the code, so it confirms the error. Evidence: [verify and test evidence](references/verify-and-test-evidence.md).
+**Why:** a run is a signal the agent did not write itself. A suite over 60 seconds stops being run, so every test added to it is a cost nobody checks. A test derived from the agent's own code holds the same reading of the task as the code, so it confirms the error. Evidence: [verify and test evidence](references/verify-and-test-evidence.md).
 
 ## 4. Finish
 

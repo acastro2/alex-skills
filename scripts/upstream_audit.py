@@ -43,7 +43,6 @@ UPSTREAMS: list[tuple[str, str, str]] = [
     ("browser-control", "anomalyco/browse", "cli/skills/browse"),
     ("security-audit", "cloudflare/security-audit-skill", "skills/security-audit"),
     ("autoresearch", "uditgoenka/autoresearch", ".agents/skills/autoresearch"),
-    ("ub-mode", "unclebob/ub-mode", ""),
     ("unslop", "heydamir/unslop", "skills/unslop"),
     ("anatomy", "wheresryan22/anatomy", ""),
     ("cad", "earthtojake/text-to-cad", "skills/cad"),
@@ -56,8 +55,8 @@ UPSTREAMS: list[tuple[str, str, str]] = [
 ]
 
 SKIP_DIRS = {"__pycache__", ".venv", "node_modules", "evals", "tests", ".pytest_cache"}
-# installed tool checkouts, not part of the copied skill (ub-mode/tools/setup.sh writes them)
-SKIP_PATHS = {"ub-mode/tools/src", "ub-mode/tools/bin"}
+# installed tool checkouts that are not part of a copied skill (none today)
+SKIP_PATHS: set[str] = set()
 
 
 def gh(path: str):

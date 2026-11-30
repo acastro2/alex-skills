@@ -55,7 +55,7 @@ Run `python3 -I scripts/ci_audit.py OWNER/REPO --runs 150` (paths are relative t
 | Slowest job | under 35 s | No required job waits on another. |
 | Lint and format | under 1 s each | The language's fastest linter and formatter. Turn on every rule you can. |
 | Typecheck | under 5 s | The language's fastest checker. |
-| Tests | under 30 s per shard | Isolate modules, not processes: one runner process with a fresh module graph per file. Reset state after every file. Run in random order to flush out leaks. |
+| Tests | under 30 s per shard, and the full suite under 60 s wall clock | Isolate modules, not processes: one runner process with a fresh module graph per file. Reset state after every file. Run in random order to flush out leaks. |
 | Local hooks | under 9 s | hk: pre-commit formats and lints staged files; pre-push runs the same check as CI. |
 
 The runner, cache, merge queue, and hook details are in [GitHub Actions](references/github-actions.md). The tool for each row, per language, is in [JavaScript and TypeScript](references/js-ts.md), [Python](references/python.md), and [Go](references/go.md).
