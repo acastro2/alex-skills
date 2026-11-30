@@ -17,6 +17,7 @@ const OFFICE_MODEL = join(import.meta.dir, "..", "ui", "office-model.ts");
 
 const POLL_MS = 500;
 const HEARTBEAT_MS = 5_000;
+const MIN_REBUILD_MS = 5_000;
 const SNAPSHOT_MAX_AGE_MS = 30_000;
 
 const HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -102,10 +103,14 @@ export function createApp(opts: AppOptions): App {
   function startPolling() {
     if (pollTimer) return;
     lastSig = signature();
+    let lastBuild = 0
     pollTimer = setInterval(() => {
       try {
         const sig = signature();
         if (sig === lastSig) return;
+        // A snapshot costs ~0.5 s of CPU and the journal moves every tick with many sessions: rebuild at most every 5 s.
+        if (clock() - lastBuild < MIN_REBUILD_MS) return;
+        lastBuild = clock();
         lastSig = sig;
         const { frame } = snapshotFrame(true);
         for (const send of clients) send(frame);
