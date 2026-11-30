@@ -15,8 +15,10 @@ const TELL_MS = 10 * 60_000 // a kill is announced on the next prompt within thi
 const CMD_CAP = 200
 
 // Test or build runners. A shell that starts one matches too, because the command line holds the word.
+// A test or build RUN, not every use of the tool: `pnpm install`, `npm run dev`, a `vite` dev server and a
+// `docker build` are legitimately slow, so they are never matched (Alex, 2026-11-30).
 const RUNNERS =
-  /\b(vitest|jest|playwright|esbuild|tsc|webpack|vite|pnpm|yarn|pytest|make|cargo|tofu|terraform)\b|node_modules\/\.bin|(?:^|[\s/])npm[\s:]|bun\s+test|go\s+test|docker\s+build|python[0-9.]*\s+-m\s+pytest/
+  /\b(vitest|jest|esbuild|webpack|tsc|pytest)\b|node_modules\/\.bin|\bplaywright\s+test\b|\bbun\s+test\b|\bgo\s+test\b|\bcargo\s+(?:test|build)\b|\b(?:pnpm|npm|yarn)\b[^\n]*\b(?:test|build|cover)\b|\bmake\b[^\n]*\b(?:test|build|check)\b/
 
 const cmdline = (pid: number): string => {
   try {
