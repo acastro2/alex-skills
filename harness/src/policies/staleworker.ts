@@ -51,6 +51,7 @@ export interface StaleWorker {
   idleSince: number
   goal: string
   waiting: string // ", waiting on ..." or ""
+  inFlight?: string | null // the shell call that has not returned, for fillText()
 }
 
 // ---- tagging: decide() calls these around each event ----
@@ -87,8 +88,22 @@ export function workerStartData(env: Env, workerId: string): Record<string, unkn
 
 // ---- liveness ----
 
-function goalOf(db: Database, parent: string, workerId: string, session: string): string {
-  const spawn = q1<{ d: string | null }>(db, "select data_json as d from journal where session_id = ? and event = 'tool.after' and json_extract(data_json, '$.workerId') = ? limit 1", parent, workerId)
+// A worker cannot have written a row before it existed. Every lookup below is bounded by this, so it seeks to the
+// worker's life instead of scanning the parent session's whole history (the parent is the long-lived one).
+const BORN_MARGIN_MS = 120_000
+const since = (born: number) => born - BORN_MARGIN_MS
+
+function goalOf(db: Database, parent: string, workerId: string, session: string, born: number): string {
+  // The spawn row is written by the parent's tool.after in the same call that creates the worker id, so ±2 min
+  // around `born` holds it. Without the time bound this walked every tool.after row of the parent: 8–12 ms each.
+  const spawn = q1<{ d: string | null }>(
+    db,
+    "select data_json as d from journal where session_id = ? and event = 'tool.after' and time between ? and ? and json_extract(data_json, '$.workerId') = ? limit 1",
+    parent,
+    since(born),
+    born + BORN_MARGIN_MS,
+    workerId,
+  )
   const g = spawn?.d ? JSON.parse(spawn.d).goal : null
   if (typeof g === "string" && g) return g
   const p = q1<{ t: string | null }>(db, "select prompt_text as t from journal where session_id = ? and event = 'prompt' and prompt_text is not null order by seq limit 1", session)
@@ -97,8 +112,8 @@ function goalOf(db: Database, parent: string, workerId: string, session: string)
 
 // What the worker waits on: registered processes that still run, else a shell call that never returned,
 // else the last shell it sent to the background.
-function waitingOn(db: Database, parent: string, session: string, now: number, inFlight: string | null): string {
-  const tagged = (db.query("select data_json from journal where session_id = ? and event = 'tool.after' and json_extract(data_json, '$.agent_id') = ? and json_extract(data_json, '$.pids') is not null").all(parent, session) as { data_json: string }[]).flatMap(
+function waitingOn(db: Database, parent: string, session: string, now: number, inFlight: string | null, born: number): string {
+  const tagged = (db.query("select data_json from journal where session_id = ? and event = 'tool.after' and time >= ? and json_extract(data_json, '$.agent_id') = ? and json_extract(data_json, '$.pids') is not null").all(parent, since(born), session) as { data_json: string }[]).flatMap(
     (r) => JSON.parse(r.data_json).pids as number[],
   )
   type Proc = { pid: number; command: string | null; started_at: number | null }
@@ -115,13 +130,20 @@ function waitingOn(db: Database, parent: string, session: string, now: number, i
     const more = live.length > 1 ? ` and ${live.length - 1} more` : ""
     return `, waiting on ${live.length} shell${live.length > 1 ? "s" : ""} (${shortArg(first.command ?? "unknown", 50)}, PID ${first.pid}, running ${age} min${more})`
   }
-  const bg = q1<{ data_json: string }>(
-    db,
-    "select data_json from journal where event = 'tool.after' and (session_id = ? or (session_id = ? and json_extract(data_json, '$.agent_id') = ?)) and json_extract(data_json, '$.bg') = 1 order by seq desc limit 1",
-    session,
-    parent,
-    session,
-  )
+  // Two indexed lookups, later one wins: `a or b` here made SQLite sort the whole table by seq (30 ms each call).
+  const bgRow = (sessionId: string, agentId?: string) =>
+    q1<{ seq: number; data_json: string }>(
+      db,
+      `select seq, data_json from journal where session_id = ? and event = 'tool.after' and time >= ?
+         ${agentId ? "and json_extract(data_json, '$.agent_id') = ?" : ""}
+         and json_extract(data_json, '$.bg') = 1 order by seq desc limit 1`,
+      sessionId,
+      since(born),
+      ...(agentId ? [agentId] : []),
+    )
+  const ownBg = bgRow(session)
+  const taggedBg = bgRow(parent, session)
+  const bg = !taggedBg || (ownBg && ownBg.seq > taggedBg.seq) ? ownBg : taggedBg
   if (inFlight) return `, waiting on a shell call that has not returned (${inFlight})`
   if (!bg) return ""
   const d = JSON.parse(bg.data_json)
@@ -129,7 +151,8 @@ function waitingOn(db: Database, parent: string, session: string, now: number, i
 }
 
 // Workers with a session of their own that went quiet. `parent` limits it to one session's workers.
-export function staleWorkers(db: Database, now: number, parent?: string): StaleWorker[] {
+// `text` fills goal and waiting; pass false when the caller may not announce the worker at all.
+export function staleWorkers(db: Database, now: number, parent?: string, text = true): StaleWorker[] {
   const rows = db
     .query(
       `select w.id, w.parent_session_id as parent, w.worker_session_id as session, p.tool, p.ended_at as ended
@@ -138,35 +161,75 @@ export function staleWorkers(db: Database, now: number, parent?: string): StaleW
     )
     .all(...(parent ? [parent] : [])) as { id: string; parent: string; session: string; tool: string; ended: number | null }[]
   const out: StaleWorker[] = []
+  // One grouped pass over the parent's rows answers every worker's "last activity in the parent". Doing it per
+  // worker meant 19 backwards scans over a 23k-row history: 468 ms per prompt (measured 2026-11-30).
+  const taggedLatest = new Map<string, { seq: number; event: string; time: number; data_json: string | null }>()
+  if (parent && rows.length) {
+    const oldest = Math.min(...rows.map((w) => ulidTime(w.id))) - BORN_MARGIN_MS
+    const latest = db
+      .query(
+        `select json_extract(data_json, '$.agent_id') as agent, max(seq) as seq from journal
+         where session_id = ? and time >= ? and json_extract(data_json, '$.agent_id') is not null
+           and (event in ('prompt', 'stop', 'stop.sendback', 'session.start') or event like 'tool.%' or event like 'question.%')
+         group by agent`,
+      )
+      .all(parent, oldest) as { agent: string; seq: number }[]
+    // The aggregate picks the row; this fetch reads only that row, so a long session never lands in memory whole.
+    const row = db.query("select seq, event, time, data_json from journal where seq = ?")
+    for (const r of latest) {
+      const got = row.get(r.seq) as { seq: number; event: string; time: number; data_json: string | null } | null
+      if (got) taggedLatest.set(r.agent, got)
+    }
+  }
   for (const w of rows) {
     const born = ulidTime(w.id)
     if (born < now - LOOKBACK_MS) continue
-    const last = q1<{ event: string; time: number; data_json: string | null }>(
-      db,
-      // Only what the worker did counts. The harness's own rows (nudge, inject, wake.delivered) are not activity.
-      `select event, time, data_json from journal
-       where (session_id = ? or (session_id = ? and json_extract(data_json, '$.agent_id') = ?))
-         and (event in ('prompt', 'stop', 'stop.sendback', 'session.start') or event like 'tool.%' or event like 'question.%')
-       order by seq desc limit 1`,
-      w.session,
-      w.parent,
-      w.session,
-    )
+    // Only what the worker did counts. The harness's own rows (nudge, inject, wake.delivered) are not activity.
+    // Two indexed lookups, each an ordered scan that stops at its first match, then the later of the two. As one
+    // query with `a or b`, SQLite built a temp B-tree over every row of the parent session: 19 workers × 18–21 ms
+    // on a 23k-row session, i.e. ~500 ms per tool.after and per prompt (measured 2026-11-30).
+    const activity = (session: string, agentId?: string) =>
+      q1<{ seq: number; event: string; time: number; data_json: string | null }>(
+        db,
+        `select seq, event, time, data_json from journal
+         where session_id = ? ${agentId ? "and json_extract(data_json, '$.agent_id') = ?" : ""}
+           and (event in ('prompt', 'stop', 'stop.sendback', 'session.start') or event like 'tool.%' or event like 'question.%')
+         order by seq desc limit 1`,
+        session,
+        ...(agentId ? [agentId] : []),
+      )
+    const own = activity(w.session)
+    const tagged = parent ? taggedLatest.get(w.session) ?? null : activity(w.parent, w.session)
+    const last = !tagged ? own : !own ? tagged : tagged.seq > own.seq ? tagged : own
     if (last?.event === "stop") continue // it finished, and nothing ran after
     const idleSince = last?.time ?? born
     if (now - idleSince < staleMs()) continue
-    out.push({
+    const inFlight =
+      last?.event === "tool.before" && JSON.parse(last.data_json ?? "{}").tool === "shell"
+        ? shortArg(String(JSON.parse(last.data_json!).arg ?? ""), 50)
+        : null
+    const w2: StaleWorker = {
       id: w.id,
       parent: w.parent,
       session: w.session,
       tool: w.tool === "opencode" ? "opencode" : "claude",
       parentEnded: w.ended != null,
       idleSince,
-      goal: goalOf(db, w.parent, w.id, w.session),
-      waiting: waitingOn(db, w.parent, w.session, now, last?.event === "tool.before" && JSON.parse(last.data_json ?? "{}").tool === "shell" ? shortArg(String(JSON.parse(last.data_json!).arg ?? ""), 50) : null),
-    })
+      goal: "",
+      waiting: "",
+      inFlight,
+    }
+    // The goal and the waiting text cost five more queries. Most idle workers are already throttled and never
+    // announced, so the caller asks for them only when it needs them (fillText).
+    out.push(text ? fillText(db, w2, now) : w2)
   }
   return out
+}
+
+/** Fills goal and waiting. Five queries; call it for the workers whose text is actually shown. */
+export function fillText(db: Database, w: StaleWorker, now: number): StaleWorker {
+  const born = ulidTime(w.id)
+  return { ...w, goal: goalOf(db, w.parent, w.id, w.session, born), waiting: waitingOn(db, w.parent, w.session, now, w.inFlight ?? null, born) }
 }
 
 // The verified ways to stop it. Claude Code: TaskStop takes task_id (agent id or shell id). OpenCode 2.4.1:
@@ -207,10 +270,11 @@ export function staleInjections(env: Env): Injection[] {
   const m = mode(db, RULE)
   if (m === "off") return []
   const out: Injection[] = []
-  for (const w of staleWorkers(db, ev.time, ev.session)) {
+  for (const w of staleWorkers(db, ev.time, ev.session, false)) {
     if (nudgedRecently(db, w.id, ev.time)) continue
-    recordStale(db, w, ev.time, m === "advise" ? "advise" : "inject", "inject", env.turn)
-    out.push({ ruleId: RULE, text: staleText(w), advise: m === "advise" })
+    const full = fillText(db, w, ev.time)
+    recordStale(db, full, ev.time, m === "advise" ? "advise" : "inject", "inject", env.turn)
+    out.push({ ruleId: RULE, text: staleText(full), advise: m === "advise" })
   }
   return out
 }

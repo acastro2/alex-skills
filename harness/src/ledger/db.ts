@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite"
-import { mkdirSync, readdirSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
@@ -66,11 +66,15 @@ function migrate(db: Database): void {
 export function openLedger(path?: string): Database {
   const file = path ?? defaultPath()
   mkdirSync(dirname(file), { recursive: true })
+  const fresh = !existsSync(file)
   const db = new Database(file, { create: true })
   db.exec(`PRAGMA busy_timeout = ${busyMs}`)
-  // auto_vacuum only takes effect on a new file, before the first table. D87 needs it for incremental_vacuum.
-  db.exec("PRAGMA auto_vacuum = INCREMENTAL")
-  db.exec("PRAGMA journal_mode = WAL")
+  // Both pragmas are file-header settings that only matter once, at creation. On an existing file auto_vacuum
+  // does nothing but still takes the write lock, so every hook opening the ledger queued behind every writer
+  // (measured 2026-11-30). journal_mode is read (no lock) and set only when the file is not WAL yet.
+  if (fresh) db.exec("PRAGMA auto_vacuum = INCREMENTAL") // D87 needs it for incremental_vacuum.
+  const journalMode = String((db.query("PRAGMA journal_mode").get() as { journal_mode?: string } | null)?.journal_mode ?? "")
+  if (journalMode.toLowerCase() !== "wal") db.exec("PRAGMA journal_mode = WAL")
   db.exec("PRAGMA foreign_keys = ON")
   migrate(db)
   return db

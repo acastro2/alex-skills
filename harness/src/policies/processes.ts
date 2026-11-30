@@ -73,22 +73,6 @@ export function procInfo(pid: number): Proc | null {
   }
 }
 
-// Linux: ss. macOS: lsof. Either tool missing falls through to the other.
-export function pidsOnPort(port: number): number[] {
-  const tries: [string[], RegExp][] =
-    process.platform === "linux"
-      ? [[["ss", "-ltnpH", "sport", "=", `:${port}`], /pid=(\d+)/g], [["lsof", "-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], /^(\d+)$/gm]]
-      : [[["lsof", "-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], /^(\d+)$/gm], [["ss", "-ltnpH", "sport", "=", `:${port}`], /pid=(\d+)/g]]
-  for (const [cmd, re] of tries) {
-    try {
-      const r = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "ignore" })
-      const pids = [...r.stdout.toString().matchAll(re)].map((m) => Number(m[1]))
-      if (pids.length) return [...new Set(pids)]
-    } catch {}
-  }
-  return []
-}
-
 // The folder of a process: /proc/<pid>/cwd on Linux, lsof on macOS. Null when unreadable (another user's process).
 function cwdOf(pid: number): string | null {
   try {
@@ -191,7 +175,10 @@ export function registerShellProcesses(env: Env): void {
     for (const re of OUT_PID) for (const pid of all(re, out)) pids.set(pid, null)
     if (command.includes("$!")) for (const pid of all(LONE_PID, out)) pids.set(pid, null)
   }
-  for (const port of ports) for (const pid of pidsOnPort(port)) pids.set(pid, port)
+  // One listener scan for every port named in the output. pidsOnPort() spawned `ss` per port (and `lsof` again
+  // when it found nothing), which cost ~100 ms on a dev-server log that names three ports — the whole tool.after
+  // budget, on every build or test run whose output prints a URL.
+  if (ports.size) for (const [pid, port] of listeners()) if (ports.has(port)) pids.set(pid, port)
   if (input.run_in_background === true || input.background === true) {
     try {
       for (const [pid, port] of silentBackground(ev, input)) if (!pids.has(pid)) pids.set(pid, port)

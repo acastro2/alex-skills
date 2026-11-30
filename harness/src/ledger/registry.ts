@@ -55,17 +55,31 @@ function known(id: string): Rule {
   return r
 }
 
+// Which rules this build knows, as one short string. seed() runs on every ledger open, i.e. in every hook
+// process, and the whole `rules` scan it used to do cost ~5 ms there. A row deleted behind our back is not
+// caught by this; only a reset (tests, a fresh ledger) or a change to RULES is.
+const FINGERPRINT = (() => {
+  let h = 0
+  for (const r of RULES) for (let i = 0; i < r.id.length; i++) h = (h * 31 + r.id.charCodeAt(i)) | 0
+  return `${RULES.length}:${h}`
+})()
+
 // Inserts rows that are missing. Never updates a stored row, so any process may call it on start (D71).
 export function seed(db: Database): void {
+  if (getMeta(db, "rules_fingerprint") === FINGERPRINT) return // the common start: nothing to do, one indexed read
   const have = new Set((db.query("select id from rules").all() as { id: string }[]).map((r) => r.id))
   const missing = RULES.filter((r) => !have.has(r.id))
-  if (!missing.length) return // the common start: nothing to write
+  if (!missing.length) {
+    setMeta(db, "rules_fingerprint", FINGERPRINT)
+    return
+  }
   const now = Date.now()
   const ins = db.query(
     "insert or ignore into rules(id, event, module, mode, default_mode, ships_in, wrong_today, updated_at) values(?, ?, ?, ?, ?, ?, 0, ?)",
   )
   db.transaction(() => {
     for (const r of missing) ins.run(r.id, r.event, r.module, r.default_mode, r.default_mode, r.ships_in, now)
+    setMeta(db, "rules_fingerprint", FINGERPRINT)
   }).immediate()
 }
 
