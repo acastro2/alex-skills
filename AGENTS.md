@@ -99,7 +99,7 @@ Repo-wide tooling lives in `skillcheck/` and `scripts/`: `python -m skillcheck` 
 - **A code change reaches the hooks only through an apply.** From your worktree call `request()` in `harness/src/proof/apply.ts`, show Alex the review, and he grants it by typing `HARNESS-OK <sha8> <digest8>` (a grant is never the agent's own call). Then `harness_apply`. Run the replay diff (`src/eval/replay.ts diff`) before you request: a guard change must change few real decisions, and you read every one that changes.
 - **Keep the tests down.** The suite is deliberately tiny: a handful of files, about a second, and it stays that way. Add a test only where a mistake costs security or money (a guard that must deny something, the ledger chain, verify, push-gate), or on a bug fix. Do not add a test for a message, a config key, a dashboard panel, or a timing tweak: prove those with one manual run and paste the output. New test files need a reason that survives Alex asking why.
 - **Never touch the real ledger.** Pass a temp `HARNESS_STATE_DIR` in every test and probe.
-- `harness-serve` runs from the main checkout (`~/.config/systemd/user/harness-serve.service`), so a fix to it needs a pull and a restart, not an apply.
+- `harness-serve` runs the applied copy through `harness/bin/harness-serve-run`, which resolves `~/.local/state/harness/current` at every start, and `apply` restarts the unit itself (detached). So an apply is the only step for the dashboard and the jobs too; do not pull or reinstall by hand.
 
 ## Evals
 
