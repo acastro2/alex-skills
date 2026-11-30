@@ -7,6 +7,7 @@ export const CONTRACT_MARKER = "HARNESS-CONTRACT v1"
 export const CONTRACT = [
   CONTRACT_MARKER,
   "- Load the `coding` skill first. Read the code first.",
+  "- Do only the objective in this contract. Anything else you find goes under LATER: in your reply; do not do it.",
   "- Make the smallest change that holds: reuse existing code, the stdlib or the platform; one line if it reads at a glance.",
   "- Add no new test unless the change has real logic with a branch, money or security, or is a bug fix that needs a regression guard.",
   "- No git writes (add, commit, checkout, branch, stash, reset) outside your own worktree.",
