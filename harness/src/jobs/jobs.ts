@@ -33,11 +33,6 @@ export function builtinJobs(db: Database): JobDef[] {
       },
     },
     {
-      name: "conflicts",
-      schedule: "*/5 * * * *",
-      run: async () => `ok: ${(await checkConflicts(db)).length} worktrees checked`,
-    },
-    {
       name: "waker",
       schedule: "*/2 * * * *",
       run: async () => {
