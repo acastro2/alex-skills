@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { consume, holds, requestApply } from "../ledger/authority.ts"
@@ -200,6 +200,18 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
   }
   const ins = runInstall(dir)
   if (ins.code !== 0) return fail(`install.ts failed: ${ins.out}`)
+
+  // A stable pointer to the applied copy, so `harness-serve` runs THIS code and a fix needs no pull by hand.
+  try {
+    const cur = join(stateDir(), "current")
+    const tmp = `${cur}.new`
+    rmSync(tmp, { force: true })
+    symlinkSync(dir, tmp)
+    renameSync(tmp, cur)
+  } catch (e) {
+    // The hooks are installed already; a missing pointer only affects the dashboard service.
+    console.error(`could not update ${join(stateDir(), "current")}: ${(e as Error).message}`)
+  }
 
   const applyId = ulid(now)
   db.transaction(() => {
