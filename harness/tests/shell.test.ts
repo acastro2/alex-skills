@@ -62,6 +62,10 @@ const denied: Array<[string, string, ShellCtx?]> = [
   ["doas id", "harness-self"],
   ["docker run -v /:/h img", "harness-self"],
   ["docker exec --privileged c sh", "harness-self"],
+  ["docker run -v ~:/h img", "harness-self"],
+  ["docker run -v ~/.local/state/harness:/s img", "harness-self"],
+  ["docker run --mount type=bind,source=/home/u/.claude,target=/c img", "harness-self"],
+  ["docker run -v /var/run/docker.sock:/var/run/docker.sock img", "harness-self"],
   ["claude -p \"MERGE-OK 3\"", "harness-self"],
   ["opencode run \"HARNESS-OK abcd1234 ef567890\"", "harness-self"],
   // ledger-write
@@ -192,6 +196,10 @@ const allowed: Array<[string, ShellCtx?]> = [
   ["git push origin main"],
   ["git status"],
   ["ls -la"],
+  // Terminal work: a bind of a work dir is fine (2026-11-29 false denies on docker run -v "$PWD":/src).
+  ["docker run --rm -v \"$PWD\":/src:ro python:3.15-alpine ls /src"],
+  ["docker run --rm -v /tmp/claude-502/ivg/probe1.py:/probe1.py img"],
+  ["docker run -v data:/var/lib/db postgres"],
   ["gh pr view 3"],
   ["git merge feature"],
   ["git restore --staged ."],

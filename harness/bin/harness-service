@@ -82,7 +82,7 @@ Description=harness serve: page, waker and jobs (D59)
 ExecStart=$bun $main
 Environment=HARNESS_PORT=$port
 Environment="PATH=$svc_path"
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]

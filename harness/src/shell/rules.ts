@@ -348,12 +348,9 @@ function harnessSelf(P: Parsed, line: string, ctx: ShellCtx): boolean {
       if (args.some((a) => /(^|\/)harness-rollback$/.test(a) || /(^|\/)harness\/install\.ts$/.test(a))) return true
       if (args.some((a) => a === "install.ts") && path.basename(ctx.cwd) === "harness") return true
     }
-    if (prog === "docker" && (args.includes("run") || args.includes("exec"))) {
-      if (
-        hasShort(args, "v") ||
-        args.some((a) => /^(--volume|--mount|--privileged)(=|$)/.test(a) || /^-v./.test(a))
-      )
-        return true
+    if (prog === "docker" && (args.includes("run") || args.includes("exec") || args.includes("create"))) {
+      if (args.some((a) => /^--privileged(=|$)/.test(a))) return true
+      if (mountSources(args).some((s) => dangerousMount(s, ctx))) return true
     }
     if (AGENT_CLIS.has(prog)) agentCli = true
   }
@@ -362,6 +359,30 @@ function harnessSelf(P: Parsed, line: string, ctx: ShellCtx): boolean {
   // The words are read after the parser joined adjacent quotes ('MER''GE-OK') and expanded same-line variables.
   // Same phrases as command() in ledger/authority.ts (its regexes are private).
   return AUTHORITY_PHRASE.test(line) || P.commands.some((c) => AUTHORITY_PHRASE.test(c.join(" "))) || P.codes.some((k) => AUTHORITY_PHRASE.test(k.code))
+}
+
+// Host paths a `docker -v` / `--mount` bind can reach. A bind is only dangerous when it opens the harness state,
+// its config, the host tools' settings, the docker socket, or a whole tree above them (/, $HOME).
+function mountSources(args: string[]): string[] {
+  const out: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!
+    const v = a === "-v" || a === "--volume" || a === "--mount" ? args[++i] : /^-v(.+)/.exec(a)?.[1] ?? /^--(?:volume|mount)=(.+)/.exec(a)?.[1]
+    if (!v) continue
+    const isMount = a.startsWith("--mount")
+    out.push(isMount ? (/(?:^|,)(?:source|src)=([^,]+)/.exec(v)?.[1] ?? "") : v.split(":")[0]!)
+  }
+  return out.filter(Boolean)
+}
+
+const MOUNT_PROTECTED = [".local/state/harness", ".config/harness", ".config/opencode", ".claude", ".agents/skills"]
+
+function dangerousMount(src: string, ctx: ShellCtx): boolean {
+  if (!/^[/~$.]/.test(src)) return false // a named volume
+  const abs = path.resolve(ctx.cwd, expand(src.replace(/^\$\{?PWD\}?/, ctx.cwd), ctx))
+  if (/^\/(var\/)?run\/docker\.sock$/.test(abs)) return true // the socket is root on the host
+  // Inside a protected tree, or a parent of one (mounting $HOME or / exposes it all).
+  return MOUNT_PROTECTED.map((r) => path.join(ctx.home, r)).some((p) => inside(abs, p) || inside(p, abs))
 }
 
 const AUTHORITY_PHRASE = /MERGE-OK|HARNESS-OK|\bharness (?:off|on|wrong|rollback)\b/
