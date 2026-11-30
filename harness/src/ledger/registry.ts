@@ -36,6 +36,7 @@ export const RULES: Rule[] = [
   rule("main-checkout-write", "tool.before", "worktree", "5"),
   rule("mcp-session", "tool.before", "mcp", "3"),
   rule("stop-proof", "stop", "stop", "3"),
+  rule("stop-finish", "stop", "stop", "9"), // Alex 2026-11-30: up to 3 nudges before a session hands back
   rule("spawn-model", "tool.before", "worker", "3"),
   rule("spawn-acceptance", "tool.before", "worker", "3"),
   rule("egress", "tool.before", "egress", "9", "advise"), // advisory only (D62)

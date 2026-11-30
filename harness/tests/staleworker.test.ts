@@ -24,7 +24,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "harness-stale-"))
   process.env.HARNESS_STATE_DIR = dir
   process.env.HARNESS_JUDGE = "fallback"
-  delete process.env.HARNESS_DISABLE
+  process.env.HARNESS_DISABLE = "stop-finish" // a nudge would hold the parent in the turn
   delete process.env.HARNESS_STALE_WORKER_MIN
   db = openLedger()
   sent = []

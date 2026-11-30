@@ -35,6 +35,23 @@ function proofCheck(env: Env, edited: string[], reply: string): Check | null {
   return green ? null : { id: "stop-proof", message: "You said it is done, but this turn has no green proof bundle. Call the `verify` tool with the commands that prove it." }
 }
 
+// stop-finish: a root session that hands the turn back without asking Alex anything gets asked, up to
+// FINISH_NUDGES times a turn, whether it really did everything it could do unattended. A question to Alex,
+// or a blocker only he can clear, ends the turn with no nudge.
+export const FINISH_NUDGES = 3
+const ALEX_ONLY = /\b(HARNESS-OK|MERGE-OK|log ?in|sign in|2FA|passkey|captcha|approv\w*|your (call|decision|tap)|waiting (on|for) you|needs you)\b|\?\s*$/i
+
+function finishCheck(env: Env, reply: string): Check | null {
+  if (ALEX_ONLY.test(reply.trim())) return null
+  const asked = q1(env.db, "select 1 as x from journal where session_id = ? and turn = ? and event = 'question.asked' limit 1", env.ev.session, env.turn)
+  if (asked) return null
+  return {
+    id: "stop-finish",
+    message:
+      "Before Alex reviews this: did you really finish everything you could do unattended? If anything is left that you can do yourself (run it, fix it, verify it, push it), do it now. If not, end with what is left and why only Alex can do it.",
+  }
+}
+
 // What a stop check sees. `data` is the journal data of this stop.
 export interface StopCtx {
   env: Env
@@ -66,7 +83,11 @@ const single = (id: string, f: (c: StopCtx) => Check | null, when: (c: StopCtx) 
 
 export const STOP_CHECKS: StopCheck[] = [
   single("stop-proof", (c) => proofCheck(c.env, c.turn.edited, c.reply), (c) => !c.worker || c.ownWt.length > 0),
+  single("stop-finish", (c) => finishCheck(c.env, c.reply), (c) => !c.worker),
 ]
+
+// A rule sends back once per turn, except these, which may repeat up to their count.
+const REPEATS: Record<string, number> = { "stop-finish": FINISH_NUDGES }
 
 export async function stopChecks(env: Env): Promise<Out> {
   const { db, ev, turn } = env
@@ -93,21 +114,23 @@ export async function stopChecks(env: Env): Promise<Out> {
       turn,
     )
     const prev: string[] = last?.data_json ? (JSON.parse(last.data_json).checks ?? []) : []
-    todo = fired.filter((c) => !prev.includes(c.id))
+    todo = fired.filter((c) => !prev.includes(c.id) || REPEATS[c.id])
     if (!todo.length) return allow({ data: { ...data, repeated: fired.map((c) => c.id) }, reason: `already sent back for: ${fired.map((c) => c.id).join(", ")}` })
   }
 
   // OpenCode has no stop_hook_active: the journal says which rules already sent this agent back this turn.
   // A rule sends back once per turn; the repeat is journaled as advise and the stop goes through.
-  const done = new Set<string>()
+  const count = new Map<string, number>()
   for (const r of db
     .query("select rule_id, data_json from journal where session_id = ? and turn = ? and event = 'stop.sendback'")
     .all(ev.session, turn) as { rule_id: string | null; data_json: string | null }[]) {
-    if (r.rule_id) done.add(r.rule_id)
+    const ids = new Set<string>(r.rule_id ? [r.rule_id] : [])
     try {
-      for (const id of JSON.parse(r.data_json ?? "{}").checks ?? []) done.add(id)
+      for (const id of JSON.parse(r.data_json ?? "{}").checks ?? []) ids.add(id)
     } catch {}
+    for (const id of ids) count.set(id, (count.get(id) ?? 0) + 1)
   }
+  const done = new Set([...count].filter(([id, n]) => n >= (REPEATS[id] ?? 1)).map(([id]) => id))
   const again = todo.filter((c) => done.has(c.id))
   if (again.length) {
     todo = todo.filter((c) => !done.has(c.id))

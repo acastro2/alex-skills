@@ -20,7 +20,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "harness-int-"))
   process.env.HARNESS_STATE_DIR = join(dir, "state")
   process.env.HARNESS_JUDGE = "fallback"
-  delete process.env.HARNESS_DISABLE
+  process.env.HARNESS_DISABLE = "stop-finish" // these tests are about other rules; stop-finish has its own file
   home = process.env.HOME
   db = openLedger()
   seed(db) // decide() seeds too; tests flip modes before their first event

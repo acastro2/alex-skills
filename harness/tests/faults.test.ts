@@ -102,6 +102,7 @@ const baseEnv = (stateDir: string, path = BUN_PATH): Record<string, string> => (
   HARNESS_STATE_DIR: stateDir,
   HARNESS_SCRATCH_ROOTS: "/nonexistent",
   HARNESS_JUDGE: "fallback",
+  HARNESS_DISABLE: "stop-finish",
 })
 
 const payload = (row: Row, n: number) =>

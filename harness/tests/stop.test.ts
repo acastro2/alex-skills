@@ -14,7 +14,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "harness-stop-"))
   process.env.HARNESS_STATE_DIR = dir
   process.env.HARNESS_JUDGE = "fallback"
-  delete process.env.HARNESS_DISABLE
+  process.env.HARNESS_DISABLE = "stop-finish" // these tests are about other stop rules; stop-finish has its own file
   db = openLedger()
 })
 
