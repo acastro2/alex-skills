@@ -20,7 +20,7 @@ const MSG: Record<string, string> = {
   "harness-self": "Only Alex runs harness commands. Ask Alex.",
   "ledger-write": "Only the harness writes its state.",
   "harness-config-write":
-    "Change the harness source in a worktree, get a green bundle, show Alex the diff, and ask for HARNESS-OK. `harness_apply` installs it.",
+    "This file is outside the harness repo, so harness_request cannot take it. Commit the change in a worktree of its own repo, show Alex the diff, and ask him to cherry-pick it.",
 }
 
 const denied: Array<[string, string, ShellCtx?]> = [
