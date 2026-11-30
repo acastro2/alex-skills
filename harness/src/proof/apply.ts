@@ -213,6 +213,16 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
     console.error(`could not update ${join(stateDir(), "current")}: ${(e as Error).message}`)
   }
 
+  // The service serves the applied copy, so restart it to make this apply live for the dashboard and jobs.
+  // Detached with a delay: this apply may itself be running inside that service (MCP), and must finish first.
+  try {
+    if (process.platform === "linux" && Bun.spawnSync(["systemctl", "--user", "is-active", "harness-serve"]).exitCode === 0) {
+      Bun.spawn(["sh", "-c", "sleep 3; systemctl --user restart harness-serve"], { stdout: "ignore", stderr: "ignore" }).unref()
+    }
+  } catch {
+    // A missing service only means no dashboard to refresh.
+  }
+
   const applyId = ulid(now)
   db.transaction(() => {
     db.query("insert into applies(id, request_id, token_id, sha, tree_hash, schema_version, applied_at) values(?, ?, ?, ?, ?, ?, ?)").run(

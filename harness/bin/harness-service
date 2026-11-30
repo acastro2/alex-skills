@@ -30,12 +30,8 @@ if [ -f "$tlsdir/localhost.pem" ] && [ -f "$tlsdir/localhost-key.pem" ]; then sc
 # user unit's default PATH has no Homebrew or mise (seen live: the waker failed on gh).
 svc_path=$(dirname "$bun"):$PATH
 label=com.alex.harness-serve
-main="$root/src/serve/main.ts"
-# Serve the applied copy when apply.ts has left its pointer, so a fix goes live with the apply (2026-11-30).
-# Falls back to this checkout, which is what runs before the first apply that writes the pointer.
-state="${HARNESS_STATE_DIR:-$HOME/.local/state/harness}"
-applied="$state/current/harness/src/serve/main.ts"
-[ -f "$applied" ] && main="$applied"
+main="$root/bin/harness-serve-run"
+# The launcher resolves the applied copy at every start, so `apply` makes a serve fix live with a restart.
 
 if [ "$(uname)" = Darwin ]; then
   plist="$HOME/Library/LaunchAgents/$label.plist"
