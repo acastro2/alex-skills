@@ -169,6 +169,11 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
   if (req.state !== "open") return { ok: false, reason: `request is ${req.state}` }
   const tokenId = holds(db, { kind: "harness", session: req.session_id ?? "", requestId: req.id, now })
   if (!tokenId) return { ok: false, reason: "no HARNESS-OK grant for this request" }
+
+  // The stored main repo outlives the worktree the request came from; check the commit before the grant is spent.
+  const repo = getMeta(db, `request_repo:${req.id}`) ?? o.cwd ?? process.cwd()
+  if (!existsSync(repo) || git(repo, "cat-file", "-e", `${req.sha}^{commit}`).code !== 0)
+    return { ok: false, reason: `commit ${req.sha.slice(0, 8)} is not readable in ${repo}; the grant is not spent` }
   if (!consume(db, tokenId, now)) return { ok: false, reason: "grant already used or expired" }
 
   const fail = (reason: string): ApplyResult => {
@@ -177,7 +182,6 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
     return { ok: false, reason }
   }
 
-  const repo = o.cwd ?? getMeta(db, `request_repo:${req.id}`) ?? process.cwd()
   const dir = appliedDir(req.sha)
   try {
     rmSync(dir, { recursive: true, force: true })
