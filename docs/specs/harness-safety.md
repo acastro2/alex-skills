@@ -100,6 +100,13 @@ Of the 46 new denies, about 8 are probably false: Python heredoc bodies with she
 
 Limits of the data: the ledger starts 2026-11-25. `data.ms` exists since 2026-11-28. The journal keeps a 600-character command and a hash of the output, so replay uses the transcripts for full inputs.
 
+## Dead state
+
+One job, `sweep`, every 30 min keeps the ledger and the worktree list honest. Before it, 361 sessions were marked live with 283 idle for 6 h or more, and 80 worktree rows were open with 7 folders already deleted.
+
+- **Sessions.** No journal row for 6 h closes a session (`ended_at`), with one `session.idle_closed` row. A later hook reopens it: `upsertSession` clears `ended_at`.
+- **Worktrees.** Only an orphan (session ended, missing, or none) is touched. Folder gone: the row is marked removed (`worktree.swept`, reason `gone`). Folder clean, an upstream, and nothing unpushed: `git worktree remove` (`worktree.swept`, reason `clean`). Anything else is kept with one `worktree.kept` row a day: dirty, unpushed, no upstream, a broken `.git`, or an ignored **file** (a `.env` or `terraform.tfstate`; an ignored directory is build output and is allowed). No branch is ever deleted, and a live session's worktree is never touched.
+
 ## Dashboard
 
 `harness serve` shows the ledger on one local page: Inbox, Sessions, Worktrees, Bundles, Rules, Journal, Changes and Jobs, plus a Dashboard with the T1, T3, T4, T5 and integrity tiles, the rule budget bars, the proof loop and the violations list. Actions (answer, grant, apply, rollback) go through the authority module with a passkey. The page never grants anything itself. Local only. Product record: `harness/PRODUCT.md`.

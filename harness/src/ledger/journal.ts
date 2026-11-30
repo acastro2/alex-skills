@@ -166,7 +166,9 @@ export function upsertSession(
        repo = coalesce(excluded.repo, repo),
        cwd = coalesce(excluded.cwd, cwd),
        model = coalesce(excluded.model, model),
-       interactive = coalesce(excluded.interactive, interactive)`,
+       interactive = coalesce(excluded.interactive, interactive),
+       -- a hook for a session the sweep closed means the session is live again
+       ended_at = null`,
   ).run(
     s.id,
     s.parent_session_id ?? null,

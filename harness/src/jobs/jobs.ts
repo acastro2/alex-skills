@@ -5,6 +5,7 @@ import { wakerTick } from "../waker/waker.ts"
 import { janitorTick } from "../policies/janitor.ts"
 import { runCanary } from "./canary.ts"
 import { runMiner } from "./miner.ts"
+import { sweepTick } from "./sweep.ts"
 
 export interface JobDef {
   name: string
@@ -47,6 +48,14 @@ export function builtinJobs(db: Database): JobDef[] {
       run: async () => {
         const { killed } = await janitorTick(db, Date.now())
         return `ok: killed ${killed.length} slow test/build run(s)`
+      },
+    },
+    {
+      name: "sweep",
+      schedule: "*/30 * * * *",
+      run: async () => {
+        const r = sweepTick(db, Date.now())
+        return `ok: closed ${r.closed.length} idle session(s), removed ${r.removed.length + r.gone.length} worktree(s), kept ${r.kept.length}`
       },
     },
     { name: "correction-miner", schedule: "0 9 * * 1", run: () => runMiner(db) }, // D57
