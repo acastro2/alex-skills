@@ -99,7 +99,9 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
   if (!roots.size) return { killed: [] }
 
   const skip = selfAndAncestors(all)
-  for (const kept of keptPids(db, all)) skip.add(kept) // a process the agent kept (keep_process) is not a stray run
+  try {
+    for (const kept of keptPids(db, all)) skip.add(kept) // a process the agent kept (keep_process) is not a stray run
+  } catch {}
   for (const root of roots.keys()) {
     skip.add(root)
     for (const a of ancestorsOf(all, root)) skip.add(a)
