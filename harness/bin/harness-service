@@ -31,6 +31,8 @@ if [ -f "$tlsdir/localhost.pem" ] && [ -f "$tlsdir/localhost-key.pem" ]; then sc
 svc_path=$(dirname "$bun"):$PATH
 label=com.alex.harness-serve
 main="$root/bin/harness-serve-run"
+# The launcher execs bun itself and resolves the applied copy at start; never pass it to bun.
+chmod +x "$main" 2>/dev/null || true
 # The launcher resolves the applied copy at every start, so `apply` makes a serve fix live with a restart.
 
 if [ "$(uname)" = Darwin ]; then
@@ -40,7 +42,7 @@ if [ "$(uname)" = Darwin ]; then
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$label</string>
-  <key>ProgramArguments</key><array><string>$bun</string><string>$main</string></array>
+  <key>ProgramArguments</key><array><string>$main</string></array>
   <key>EnvironmentVariables</key><dict><key>HARNESS_PORT</key><string>$port</string><key>PATH</key><string>$svc_path</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -80,7 +82,7 @@ want=$(cat <<EOF
 Description=harness serve: page, waker and jobs (D59)
 
 [Service]
-ExecStart=$bun $main
+ExecStart=$main
 Environment=HARNESS_PORT=$port
 Environment="PATH=$svc_path"
 Restart=always
