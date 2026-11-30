@@ -452,6 +452,31 @@ export function maxSeq(db: Database): number {
   return one<{ s: number | null }>(db, "SELECT MAX(seq) AS s FROM journal")?.s ?? 0;
 }
 
+// Four scans of a session's journal rows each snapshot, for up to 80 sessions, was the largest cost left.
+// Rows are append-only, so the answer only changes when the session's last seq moves (one index lookup).
+interface SessionJournal { last: Map<string, { seq: number; time: number }>; turn: number; nudges: number; lastEvent: number | null }
+const sessionJournalCache = new WeakMap<Database, Map<string, { seq: number; v: SessionJournal }>>();
+function sessionJournal(db: Database, id: string): SessionJournal {
+  let m = sessionJournalCache.get(db);
+  if (!m) sessionJournalCache.set(db, (m = new Map()));
+  const seq = one<{ s: number | null }>(db, "SELECT MAX(seq) AS s FROM journal WHERE session_id = ?", id)?.s ?? 0;
+  const c = m.get(id);
+  if (c && c.seq === seq) return c.v;
+  const last = new Map<string, { seq: number; time: number }>();
+  for (const r of all<{ event: string; seq: number; time: number }>(
+    db,
+    `SELECT event, MAX(seq) AS seq, MAX(time) AS time FROM journal WHERE session_id = ?
+     AND event IN (?, ?, ?, ?, ?, ?, ?) GROUP BY event`,
+    id, EVENTS.prompt, EVENTS.stop, EVENTS.sendback, EVENTS.stuck, EVENTS.asked, EVENTS.answered, EVENTS.goal,
+  )) last.set(r.event, r);
+  const turn = one<{ t: number | null }>(db, "SELECT MAX(turn) AS t FROM journal WHERE session_id = ?", id)?.t ?? 0;
+  const nudges = one<{ n: number }>(db, "SELECT COUNT(*) AS n FROM journal WHERE session_id = ? AND event = ? AND turn = ?", id, EVENTS.nudge, turn)?.n ?? 0;
+  const lastEvent = one<{ t: number | null }>(db, "SELECT MAX(time) AS t FROM journal WHERE session_id = ?", id)?.t ?? null;
+  const v = { last, turn, nudges, lastEvent };
+  m.set(id, { seq, v });
+  return v;
+}
+
 function deriveSessions(db: Database, now: number): SessionRow[] {
   const rows = all<{
     id: string; parent_session_id: string | null; tool: string | null; repo: string | null; cwd: string | null;
@@ -464,18 +489,8 @@ function deriveSessions(db: Database, now: number): SessionRow[] {
   }
 
   return rows.map((s) => {
-    const last = new Map<string, { seq: number; time: number }>();
-    for (const r of all<{ event: string; seq: number; time: number }>(
-      db,
-      `SELECT event, MAX(seq) AS seq, MAX(time) AS time FROM journal WHERE session_id = ?
-       AND event IN (?, ?, ?, ?, ?, ?, ?) GROUP BY event`,
-      s.id, EVENTS.prompt, EVENTS.stop, EVENTS.sendback, EVENTS.stuck, EVENTS.asked, EVENTS.answered, EVENTS.goal,
-    )) last.set(r.event, r);
+    const { last, turn, nudges, lastEvent } = sessionJournal(db, s.id);
     const seqOf = (e: string) => last.get(e)?.seq ?? 0;
-
-    const turn = one<{ t: number | null }>(db, "SELECT MAX(turn) AS t FROM journal WHERE session_id = ?", s.id)?.t ?? 0;
-    const nudges = one<{ n: number }>(db, "SELECT COUNT(*) AS n FROM journal WHERE session_id = ? AND event = ? AND turn = ?", s.id, EVENTS.nudge, turn)?.n ?? 0;
-    const lastEvent = one<{ t: number | null }>(db, "SELECT MAX(time) AS t FROM journal WHERE session_id = ?", s.id)?.t ?? null;
 
     const ended = s.ended_at !== null;
     const waiting = !ended && seqOf(EVENTS.asked) > seqOf(EVENTS.answered);
@@ -930,7 +945,7 @@ const chainCache = new WeakMap<Database, { at: number; ms: number; ok: boolean; 
 
 function chainState(db: Database, now: number): { ok: boolean; bad: number | null; at: number } {
   const c = chainCache.get(db);
-  if (c && now - c.at < Math.max(30_000, c.ms * 20)) return { ok: c.ok, bad: c.bad, at: c.at };
+  if (c && now - c.at < Math.max(300_000, c.ms * 20)) return { ok: c.ok, bad: c.bad, at: c.at };
   const t0 = Date.now();
   const r = verifyChain(db);
   const next = { at: now, ms: Date.now() - t0, ok: r.ok, bad: r.badSeq ?? null };
@@ -938,7 +953,18 @@ function chainState(db: Database, now: number): { ok: boolean; bad: number | nul
   return { ok: next.ok, bad: next.bad, at: next.at };
 }
 
+// 24 h and 1 h panels: a 30 s old answer is fine, and each one scans thousands of journal rows.
+const HEAVY_TTL_MS = 30_000
+const healthCache = new WeakMap<Database, { at: number; v: Health }>()
 function healthState(db: Database, now: number, seq: number): Health {
+  const c = healthCache.get(db)
+  if (c && now - c.at < HEAVY_TTL_MS && now >= c.at) return c.v
+  const v = healthStateNow(db, now, seq)
+  healthCache.set(db, { at: now, v })
+  return v
+}
+
+function healthStateNow(db: Database, now: number, seq: number): Health {
   const window = Math.max(seq - 50_000, 0);
   const c = one<{ deny: number | null; advise: number | null; sendback: number | null }>(
     db,
@@ -1394,8 +1420,12 @@ const dash2Cache = new WeakMap<Database, { key: string; at: number; v: Dash2 }>(
 /** Computed at most every 5 s unless the journal moved; the heavy parts keep their own caches (git roots, T1 hits, integrity). */
 function dash2State(db: Database, now: number, seq: number, changes: ChangeRow[]): Dash2 {
   const c = dash2Cache.get(db);
-  const key = String(seq);
-  if (c && c.key === key && now - c.at < DASH2_TTL_MS) return c.v;
+  // The journal moves every tick with many sessions, so a seq key never hits. Key on what the panel is about
+  // (a new bundle, request, apply or worker shows at once) and refresh the rest every 30 s.
+  const key = JSON.stringify(
+    one(db, "SELECT (SELECT MAX(rowid) FROM bundles) b, (SELECT MAX(rowid) FROM requests) r, (SELECT MAX(rowid) FROM applies) a, (SELECT MAX(rowid) FROM workers) w"),
+  );
+  if (c && c.key === key && now - c.at < HEAVY_TTL_MS && now >= c.at) return c.v;
   const v = computeDash2(db, now, seq, changes);
   dash2Cache.set(db, { key, at: now, v });
   return v;
