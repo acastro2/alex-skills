@@ -146,6 +146,26 @@ describe("apply", () => {
     expect(settingsText()).not.toContain(sha2)
   })
 
+  // Live 2026-11-29: the worktree was removed after its PR merged, apply was called with that worktree as cwd,
+  // git failed with ENOENT, and the grant was already spent. The stored main repo outlives a worktree.
+  test("a removed worktree as cwd still applies from the main repo the request stored", () => {
+    const wt = join(dir, "wt")
+    g("worktree", "add", "-q", "-b", "gone", wt, sha1)
+    const r = request(db, { session: "root", sha: sha1, cwd: wt })
+    expect(root(`HARNESS-OK ${r.sha8} ${r.digest8}`).kind).toBe("grant")
+    g("worktree", "remove", "--force", wt)
+    expect(apply(db, { requestId: r.requestId, cwd: wt })).toMatchObject({ ok: true, sha: sha1 })
+  })
+
+  test("when the commit cannot be read, apply is refused and the grant is not spent", () => {
+    const r = requestAndGrant(sha1)
+    db.query("update schema_meta set value = ? where key = ?").run(join(dir, "nowhere"), `request_repo:${r.requestId}`)
+    expect(apply(db, { requestId: r.requestId, cwd: join(dir, "nowhere") })).toMatchObject({ ok: false })
+    expect(apply(db, { requestId: r.requestId, cwd: repo })).toMatchObject({ ok: false }) // stored path still wins
+    db.query("update schema_meta set value = ? where key = ?").run(repo, `request_repo:${r.requestId}`)
+    expect(apply(db, { requestId: r.requestId })).toMatchObject({ ok: true, sha: sha1 })
+  })
+
   test("a replayed grant is refused", () => {
     const r = requestAndGrant(sha1)
     expect(apply(db, { requestId: r.requestId }).ok).toBe(true)
