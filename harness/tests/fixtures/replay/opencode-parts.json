@@ -1,7 +1,0 @@
-[
-  {"session_id":"ses_1","time_created":1795700000000,"directory":"/work/repo","data":"{\"type\":\"tool\",\"id\":\"c1\",\"name\":\"shell\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"ls\",\"workdir\":\"/work/repo/sub\"},\"content\":[{\"type\":\"text\",\"text\":\"a b\"}],\"metadata\":{\"exit\":0}}}"},
-  {"session_id":"ses_1","time_created":1795700001000,"directory":"/work/repo","data":"{\"type\":\"tool\",\"id\":\"c2\",\"name\":\"shell\",\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"false\"},\"content\":[{\"type\":\"text\",\"text\":\"\"}],\"metadata\":{\"exit\":1}}}"},
-  {"session_id":"ses_1","time_created":1795700002000,"directory":"/work/repo","data":"{\"type\":\"tool\",\"id\":\"c3\",\"name\":\"shell\",\"state\":{\"status\":\"error\",\"input\":{\"command\":\"rm -rf /x\"},\"error\":{\"type\":\"permission.rejected\",\"message\":\"Recursive delete outside the allowlist.\"}}}"},
-  {"session_id":"ses_1","time_created":1795700003000,"directory":"/work/repo","data":"{\"type\":\"tool\",\"id\":\"c4\",\"name\":\"browse_eval\",\"state\":{\"status\":\"running\",\"input\":{\"expression\":\"1\"}}}"},
-  {"session_id":"ses_1","time_created":1795700004000,"directory":null,"data":"{\"type\":\"text\",\"text\":\"hello\"}"}
-]

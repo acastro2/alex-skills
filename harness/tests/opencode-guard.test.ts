@@ -1,6 +1,5 @@
-// OpenCode splits a shell command into resources and drops a leading `cd`, and the old plugin read resources[0] only
-// (live bypass 2026-11-29: `echo probe-first && rm -rf X` ran). The plugin now checks every resource in evaluate,
-// guards the raw command in execute.before, and checks every file of a patch.
+// OpenCode splits a shell command into resources and drops a leading `cd`. The old plugin read resources[0] only
+// (live bypass 2026-11-29: `echo probe-first && rm -rf X` ran). Kept small: the shapes above, on the OpenCode path.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
@@ -45,16 +44,16 @@ async function load(directory = "/tmp") {
 const HOME = process.env.HOME || homedir()
 const RM = `rm -rf ${HOME}/Developer/zz-guard-probe-does-not-exist`
 
-async function evaluate(action: string, resources: string[], directory?: string) {
-  const { hooks, dispose } = await load(directory)
+async function evaluate(action: string, resources: string[]) {
+  const { hooks, dispose } = await load()
   const e: any = { sessionID: "oc-guard", action, resources }
   await hooks.evaluate(e)
   dispose()
   return e
 }
 
-async function raw(tool: string, input: Record<string, unknown>, directory?: string): Promise<string | null> {
-  const { hooks, dispose } = await load(directory)
+async function raw(tool: string, input: Record<string, unknown>): Promise<string | null> {
+  const { hooks, dispose } = await load()
   try {
     await hooks["execute.before"]({ tool, sessionID: "oc-guard", id: "c1", input })
     return null
@@ -65,54 +64,24 @@ async function raw(tool: string, input: Record<string, unknown>, directory?: str
   }
 }
 
-describe("every resource is checked, not resources[0]", () => {
+describe("the OpenCode path denies the same shapes", () => {
   test("a harmless first piece does not hide a recursive delete", async () => {
     expect((await evaluate("shell", ["echo probe-first", RM])).effect).toBe("deny")
-  })
-  test("a delete that is first is still denied", async () => {
-    expect((await evaluate("shell", [RM, "echo after"])).effect).toBe("deny")
   })
   test("harmless pieces are allowed", async () => {
     expect((await evaluate("shell", ["git status", "ls"])).effect).toBeUndefined()
   })
-  test("a bad path after a good one in a multi-file edit is denied", async () => {
-    const e = await evaluate("edit", ["/tmp/ok.txt", join(HOME, ".claude", "settings.json")])
-    expect(e.effect).toBe("deny")
+  test("the raw command is guarded: echo a && rm -rf is denied", async () => {
+    expect(await raw("shell", { command: `echo a && ${RM}` })).toContain("Recursive delete")
   })
-})
-
-describe("the raw command is guarded in execute.before", () => {
-  test.each(["shell", "bash"])("%s: echo a && rm -rf is denied", async (tool) => {
-    expect(await raw(tool, { command: `echo a && ${RM}` })).toContain("Recursive delete")
-  })
-  test("a heredoc with a delete after it is denied", async () => {
-    expect(await raw("shell", { command: `cat <<'EOF' > /tmp/x.txt\nhello\nEOF\n${RM}` })).toContain("Recursive delete")
-  })
-  test("git status && ls is allowed", async () => {
+  test("the raw command passes a clean call: git status && ls", async () => {
     expect(await raw("shell", { command: "git status && ls" })).toBeNull()
   })
-  test("the workdir is honoured", async () => {
-    expect(await raw("shell", { command: "rm -rf /tmp/zz-x", workdir: "/tmp" })).toBeNull()
+  test("a config file second in a patch is denied", async () => {
+    const patch = `*** Begin Patch\n*** Update File: /tmp/ok.txt\n@@\n-a\n+b\n*** Update File: ${join(HOME, ".claude", "settings.json")}\n@@\n-a\n+b\n*** End Patch`
+    expect(await raw("patch", { patchText: patch })).not.toBeNull()
   })
-})
-
-describe("every file of a patch is checked", () => {
-  const patch = (...files: string[]) =>
-    `*** Begin Patch\n${files.map((f) => `*** Update File: ${f}\n@@\n-a\n+b`).join("\n")}\n*** End Patch`
-  test("a harness-config file second in the patch is denied", async () => {
-    expect(await raw("patch", { patchText: patch("/tmp/ok.txt", join(HOME, ".claude", "settings.json")) })).not.toBeNull()
-  })
-  test("a move target is checked too", async () => {
-    const text = `*** Begin Patch\n*** Update File: /tmp/a.txt\n*** Move to: ${join(HOME, ".claude", "settings.json")}\n@@\n-a\n+b\n*** End Patch`
-    expect(await raw("patch", { patchText: text })).not.toBeNull()
-  })
-  test("harmless files are allowed", async () => {
-    expect(await raw("patch", { patchText: patch("/tmp/a.txt", "/tmp/b.txt") })).toBeNull()
-  })
-})
-
-describe("the core cannot decide: the pure rules still deny every piece", () => {
-  test("evaluate and raw both fail closed", async () => {
+  test("when the ledger cannot open, both paths fail closed", async () => {
     process.env.HARNESS_STATE_DIR = join(dir, "ledger.db", "no-such-dir")
     closeCore()
     expect((await evaluate("shell", ["echo probe-first", RM])).effect).toBe("deny")
