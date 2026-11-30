@@ -4,6 +4,7 @@ import { append } from "../ledger/journal.ts"
 import { mode } from "../ledger/registry.ts"
 import { ulid } from "../ledger/ulid.ts"
 import { endSessionProcesses } from "../policies/processes.ts"
+import { capSessions } from "../policies/cgroup.ts"
 import { ABORT_AFTER_MS, THROTTLE_MS, abortRequest, nudgedRecently, recordStale, staleText, staleWorkers } from "../policies/staleworker.ts"
 import { land, spawnGit } from "../worktree/lifecycle.ts"
 import { deliver as realDeliver, run, type Deliver, type Runner } from "./deliver.ts"
@@ -260,6 +261,7 @@ export async function wakerTick(db: Database, opts: WakerOpts = {}): Promise<voi
   const gh = opts.gh ?? run
   const send = opts.deliver ?? ((m) => realDeliver(db, m))
   const now = (opts.now ?? Date.now)()
+  capSessions(db) // per-session CPU/memory cap; a no-op once a session's tree is already capped
   await pollPrs(db, gh, send, now)
   await staleWorkerWake(db, send, opts.run ?? run, now)
   landMergedWorktrees(db, now)

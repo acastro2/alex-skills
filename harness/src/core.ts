@@ -11,6 +11,8 @@ import { injections } from "./policies/inject.ts"
 import { afterTool } from "./policies/after.ts"
 import { endSessionProcesses, keptProcessLine, registerShellProcesses } from "./policies/processes.ts"
 import { objectiveLine } from "./policies/objective.ts"
+import { rememberAgentPid } from "./policies/cgroup.ts"
+import { killedLine } from "./policies/janitor.ts"
 import { handlePrompt } from "./policies/prompt.ts"
 import { agentData, agentOf, endWorkerProcesses, lastProcId, staleInjections, workerStartData } from "./policies/staleworker.ts"
 import { stopChecks } from "./policies/stop.ts"
@@ -187,7 +189,14 @@ async function route(env: Env, off: boolean): Promise<Out> {
   switch (ev.event) {
     case "prompt": {
       const { context, out } = handlePrompt(env)
-      const text = joinContext([takeInbox(ev.session), ...context, off ? null : objectiveLine(db, ev.session)])
+      // The janitor and the cgroup need the session's agent root: record it once per prompt, one /proc read.
+      if (!off) rememberAgentPid(db, ev.session)
+      const text = joinContext([
+        takeInbox(ev.session),
+        ...context,
+        off ? null : objectiveLine(db, ev.session),
+        off ? null : killedLine(db, ev.session, ev.time),
+      ])
       const pending = q1<{ event: string }>(
         db,
         "select event from journal where session_id = ? and event in ('question.asked', 'question.answered') order by seq desc limit 1",

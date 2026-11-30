@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite"
 import { append, prune } from "../ledger/journal.ts"
 import { checkConflicts } from "../waker/conflicts.ts"
 import { wakerTick } from "../waker/waker.ts"
+import { janitorTick } from "../policies/janitor.ts"
 import { runCanary } from "./canary.ts"
 import { runMiner } from "./miner.ts"
 
@@ -38,6 +39,14 @@ export function builtinJobs(db: Database): JobDef[] {
       run: async () => {
         await wakerTick(db)
         return "ok"
+      },
+    },
+    {
+      name: "janitor",
+      schedule: "*/2 * * * *",
+      run: async () => {
+        const { killed } = await janitorTick(db, Date.now())
+        return `ok: killed ${killed.length} slow test/build run(s)`
       },
     },
     { name: "correction-miner", schedule: "0 9 * * 1", run: () => runMiner(db) }, // D57
