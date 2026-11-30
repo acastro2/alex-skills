@@ -198,9 +198,18 @@ export function staleWorkers(db: Database, now: number, parent?: string, text = 
     return m
   }
   // One indexed lookup: the row whose time and event the worker column names. Only stale workers need it, and
-  // only when that row was a shell call that has not returned.
-  const rowAt = (session: string, time: number, event: string) =>
-    q1<Last>(db, "select seq, event, time, data_json from journal where session_id = ? and event = ? and time = ? order by seq desc limit 1", session, event, time)
+  // only when that row was a shell call that has not returned. Claude tags a subagent's rows with the agent id
+  // inside the parent's session, so the parent is the second place to look.
+  const rowAt = (session: string, time: number, event: string, agentId?: string) =>
+    q1<Last>(
+      db,
+      `select seq, event, time, data_json from journal where session_id = ? and event = ? and time = ?
+         ${agentId ? "and json_extract(data_json, '$.agent_id') = ?" : ""} order by seq desc limit 1`,
+      session,
+      event,
+      time,
+      ...(agentId ? [agentId] : []),
+    )
   for (const w of rows) {
     const born = ulidTime(w.id)
     if (born < now - LOOKBACK_MS) continue
@@ -231,7 +240,9 @@ export function staleWorkers(db: Database, now: number, parent?: string, text = 
     const idleSince = last?.time ?? born
     if (now - idleSince < staleMs()) continue
     const askRow =
-      last?.event === "tool.before" && last.data_json === null ? rowAt(w.session, last.time, "tool.before") : last
+      last?.event === "tool.before" && last.data_json === null
+        ? rowAt(w.session, last.time, "tool.before") ?? rowAt(w.parent, last.time, "tool.before", w.session)
+        : last
     const d = askRow ? (JSON.parse(askRow.data_json ?? "{}") as { tool?: string; arg?: unknown }) : {}
     const inFlight = askRow?.event === "tool.before" && d.tool === "shell" ? shortArg(String(d.arg ?? ""), 50) : null
     const w2: StaleWorker = {
