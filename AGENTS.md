@@ -95,6 +95,16 @@ Repo-wide tooling lives in `skillcheck/` and `scripts/`: `python -m skillcheck` 
 - Run `python3 scripts/validate_skill_graph.py` after any edit, and `pre-commit run --all-files` and the changed skill's own tests before you commit. Do not run the full `scripts/check.sh` locally: CI runs it on every PR (`coding` part 3).
 - After you add or remove a skill, run `scripts/link_claude_skills.sh` and update the skills table in `README.md`.
 
+## The harness
+
+`harness/` is the guard that runs on every Claude Code and OpenCode tool call: hooks in the host, one `decide()` core. What it must meet, what is still open, and its targets: `docs/specs/harness-safety.md`. Design history: `docs/specs/harness-evolution.md`.
+
+- **Never write in the main checkout.** The guard denies it (`main-checkout-write`). Work in a worktree; push from there.
+- **A code change reaches the hooks only through an apply.** From your worktree call `request()` in `harness/src/proof/apply.ts`, show Alex the review, and he grants it by typing `HARNESS-OK <sha8> <digest8>` (a grant is never the agent's own call). Then `harness_apply`. Run the replay diff (`src/eval/replay.ts diff`) before you request: a guard change must change few real decisions, and you read every one that changes.
+- **Keep the tests down.** The suite is 5 files and about 46 tests on purpose, and runs in under a second. Add a test only where a mistake costs security or money (a guard that must deny something, the ledger chain, verify, push-gate). Do not add a test for a message, a config key, a dashboard panel, or a timing tweak: prove those with one manual run and paste the output. New test files need a reason that survives Alex asking why.
+- **Never touch the real ledger.** Pass a temp `HARNESS_STATE_DIR` in every test and probe.
+- `harness-serve` runs from the main checkout (`~/.config/systemd/user/harness-serve.service`), so a fix to it needs a pull and a restart, not an apply.
+
 ## Evals
 
 - When a skill has `evals/evals.json`, run its evals after a behavior change. Read the skill's `evals/README.md` first.
