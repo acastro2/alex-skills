@@ -12,7 +12,7 @@ A skill stays in this repo only if it holds facts the model cannot know:
 
 Generic method (how to do TDD, how to debug, how to grill a plan) does not belong here. Current models do that well without a skill, and every extra skill competes for the agent's attention.
 
-The exceptions are skills that carry facts, not only method: `ub-mode`, plus the three that `improve-codebase-architecture` calls by name. `AGENTS.md` records why each one stays.
+The exceptions are the three skills that `improve-codebase-architecture` calls by name: they carry facts, not only method. `AGENTS.md` records why each one stays.
 
 ## Skills
 
@@ -21,7 +21,7 @@ The exceptions are skills that carry facts, not only method: `ub-mode`, plus the
 | Tools | `search` (Context7, Exa, cited research files), `jev` (typed decisions), `m365`, `peekaboo`, `browser-control` (rules on top of the browse MCP), `browser-apple-events`, `archify`, `anatomy` (isometric SVG figures with a camera you can turn), `mesh-measure`, `printed-part-modeling`, `find-skills` (installs skills from the open ecosystem), `herdr`, `cf-cli`, `oreilly-answers`, `security-audit`, `unslop` |
 | Library guides | `threejs-*` (13: fundamentals, geometry, materials, textures, lighting, loaders, asset-pipeline, animation, interaction, shaders, postprocessing, performance, react-three-fiber), `mcp-builder` (build MCP servers in Python or TypeScript) |
 | Alex's systems | `scribe`, `bard`, `gather` (fetch-only intake of comms into `~/.gather` for bard), `archeologist`, `projects-curator`, `ticket-writer`, `browser-cookie-auth`, `agent-creator`, `autoresearch`, `skill-creator`, `git-pull-acastro2`, `weekly-report`, `forge`, `rex` |
-| Alex's taste and process | `alex-voice`, `coding`, `reviewer`, `improve-codebase-architecture`, `personal-finance-advisor`, `ub-mode`, `terminal-report`, `handoff`, `improve-cicd`, `ops-console-design` (one look for pages, slides, docs, charts and CLI output, with switchable brand color) |
+| Alex's taste and process | `alex-voice`, `coding`, `reviewer`, `improve-codebase-architecture`, `personal-finance-advisor`, `terminal-report`, `handoff`, `improve-cicd`, `ops-console-design` (one look for pages, slides, docs, charts and CLI output, with switchable brand color) |
 | Upstream dependencies | `codebase-design`, `domain-modeling`, `grilling` |
 
 Each skill's `SKILL.md` frontmatter says what it does and when it loads. `agent-creator` and `improve-codebase-architecture` are manual-only: you type them.
@@ -48,7 +48,6 @@ More skills here derive from public sources than the upstream dependencies above
 | [anomalyco/browse](https://github.com/anomalyco/browse) | `browser-control` | MIT | `0f51721` on `dev` (checked 2026-11-13) | Condensed adaptation of the upstream `browse` skill |
 | [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) | `security-audit` | MIT | `c1c8a8c` (checked 2026-11-13) | File set matches upstream 1:1 |
 | [uditgoenka/autoresearch](https://github.com/uditgoenka/autoresearch) | `autoresearch` | MIT | Trim of v2.3.0; screen-cmd from `66b3d57`, copied 2026-11-13 | Not karpathy/autoresearch: this is Udit Goenka's generalisation of that concept. Local copy trims 14 commands to 2 and ships only `screen-cmd`; its `screen-cmd` and its tests (`tests/test_screen_cmd.sh`) come from the bypass fix `66b3d57` |
-| [unclebob/ub-mode](https://github.com/unclebob/ub-mode) | `ub-mode` | MIT | `3da62bf` (checked 2026-11-13) | Upstream added an MIT license in `3da62bf`. Upstream is itself loosely based on portions of @poteto's rules |
 | [vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills) | `coding` (`references/web-interface.md`) | MIT | `web-design-guidelines` at `1a2c79d`, folded in 2026-11-18 | Was the standalone `web-design-guidelines` skill, copied 2026-11-17; rewritten as a coding reference on 2026-11-18. It fetches its rules live from vercel-labs/web-interface-guidelines `command.md` on every run, so the rules are not pinned |
 | [caldoai/skills](https://github.com/caldoai/skills) | `coding` (`references/prune-tests.md`) | MIT | `026b1b3`, copied 2026-11-18 | Byte-identical to upstream `skills/prune-tests/SKILL.md`, frontmatter included. `coding/SKILL.md` runs it on the tests a change touches before the work is called done. Not in `upstream_audit.py`: the audit compares whole folders, and this is one file inside `coding` |
 | [heydamir/unslop](https://github.com/heydamir/unslop) | `unslop` | CC BY 4.0 | `97daa3e`, copied 2026-11-13 | By Damir Sokolovsky, credit kept in the skill. Local edit: the anatomy routing in `references/visuals.md`. `agents/openai.yaml` is left out |
@@ -69,13 +68,6 @@ git clone https://github.com/acastro2/alex-skills.git ~/.agents/skills
 ```
 
 OpenCode reads `~/.agents/skills` directly. Claude Code reads `~/.claude/skills`, so the script links each skill there, one symlink per skill. Run it again after you add or remove a skill.
-
-`ub-mode` is the one skill with a slash command. It ships at `ub-mode/commands/ub-mode.md`, linked into both hosts so `/ub-mode` works in each:
-
-```bash
-ln -sfn ~/.agents/skills/ub-mode/commands/ub-mode.md ~/.config/opencode/commands/ub-mode.md
-ln -sfn ~/.agents/skills/ub-mode/commands/ub-mode.md ~/.claude/commands/ub-mode.md
-```
 
 Do not point `~/.claude/skills` at this repo with one symlink. Claude Code syncs personal claude.ai skills into `~/.claude/skills/synced/`, and with a whole-folder link those copies land inside the repo, where OpenCode loads them as skills.
 
@@ -104,7 +96,6 @@ skill-name/
 pre-commit install            # once
 pre-commit run --all-files    # before every commit
 scripts/check.sh              # the rules, then every offline suite (CI runs this)
-scripts/check.sh --tools      # also the ub-mode tools' own suites
 ```
 
 Locally, run only the rules and the tests of the skill you changed, for example `python3 -m unittest discover -s coding/tests -p 'test_*.py'`. CI runs the full `scripts/check.sh` on every pull request.
