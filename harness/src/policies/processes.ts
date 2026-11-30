@@ -2,9 +2,9 @@
 // when one runs unnamed at stop, and kill the unkept ones at session.end.
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import { readFileSync, readlinkSync, realpathSync } from "node:fs"
+import { readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
-import { basename, sep } from "node:path"
+import { basename, join, sep } from "node:path"
 import { append, scrub } from "../ledger/journal.ts"
 import { agentPid, descendants, keptPids, sampleProcesses, selfAndAncestors, type Sample } from "./resources.ts"
 import { git, q1, shortArg, type Env } from "./util.ts"
@@ -85,7 +85,27 @@ function cwdOf(pid: number): string | null {
 }
 
 // Every TCP listener on the machine, with its port: one `ss` call (lsof on macOS).
-function listeners(): Map<number, number> {
+// A scan costs ~15 ms, and most tool.after calls that name a port name one nothing listens on (a Docker error,
+// a doc URL, a version string), so the result is reused for LISTENER_TTL_MS. A server this call starts is a
+// descendant of the agent, which `descendantsOf` still finds, so the cache can only hide a listener outside
+// this agent's tree. `silentBackground` asks for a fresh scan: attributing a listener is its whole job.
+const LISTENER_TTL_MS = 2000
+function listeners(fresh = false): Map<number, number> {
+  const cacheFile = join(process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness"), "listeners.json")
+  if (!fresh) {
+    try {
+      const c = JSON.parse(readFileSync(cacheFile, "utf8")) as { at: number; pids: [number, number][] }
+      if (Date.now() - c.at < LISTENER_TTL_MS) return new Map(c.pids)
+    } catch {}
+  }
+  const out = scanListeners()
+  try {
+    writeFileSync(cacheFile, JSON.stringify({ at: Date.now(), pids: [...out] }))
+  } catch {} // the state dir may not exist yet; the scan still answers
+  return out
+}
+
+function scanListeners(): Map<number, number> {
   const out = new Map<number, number>()
   try {
     if (isLinux) {
@@ -142,7 +162,7 @@ function silentBackground(ev: Env["ev"], input: Record<string, unknown>): Map<nu
   const inside = (cwd: string) => roots.some((r) => cwd === r || cwd.startsWith(r + sep))
   const since = ev.time - WINDOW_MARGIN_MS
 
-  const ports = listeners()
+  const ports = listeners(true)
   // Children of this process and of a verified agent only: an unverified parent may be PID 1 or systemd --user,
   // whose descendants are every process of the user (sweep incident 2026-11-28).
   const agent = agentPid(sampleProcesses())

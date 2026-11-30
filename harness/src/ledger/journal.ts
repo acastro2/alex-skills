@@ -74,6 +74,9 @@ function rowHash(prev: string, r: Stored): string {
 
 const anchor = (db: Database) => getMeta(db, "chain_anchor") ?? "genesis"
 
+// Events that count as a worker's own activity. The harness's own rows (nudge, inject, wake.delivered) do not.
+const ACTIVITY = new Set(["prompt", "stop", "stop.sendback", "session.start"])
+
 export function append(db: Database, row: JournalRow): number {
   const stored: Stored = {
     session_id: row.session_id,
@@ -113,6 +116,17 @@ export function append(db: Database, row: JournalRow): number {
           prev,
           rowHash(prev, stored),
         )
+      // A worker's last activity, on its own row, so staleWorkers reads one column instead of scanning the
+      // parent's journal per worker (~32 ms per tool.after and prompt with 21 workers, measured 2026-11-30).
+      // Claude tags a subagent's rows with the agent id inside the parent's session; OpenCode uses the session.
+      const agent = row.data?.agent_id
+      if (ACTIVITY.has(stored.event) || stored.event.startsWith("tool.") || stored.event.startsWith("question.")) {
+        db.query("update workers set last_active_at = ?, last_active_event = ? where worker_session_id = ?").run(
+          stored.time,
+          stored.event,
+          typeof agent === "string" && agent ? agent : stored.session_id,
+        )
+      }
       return Number(r.lastInsertRowid)
     })
     .immediate()

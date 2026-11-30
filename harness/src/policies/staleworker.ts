@@ -155,16 +155,31 @@ function waitingOn(db: Database, parent: string, session: string, now: number, i
 export function staleWorkers(db: Database, now: number, parent?: string, text = true): StaleWorker[] {
   const rows = db
     .query(
-      `select w.id, w.parent_session_id as parent, w.worker_session_id as session, p.tool, p.ended_at as ended
+      `select w.id, w.parent_session_id as parent, w.worker_session_id as session, p.tool, p.ended_at as ended,
+              w.last_active_at as last_at, w.last_active_event as last_event
        from workers w join sessions p on p.id = w.parent_session_id
        where w.worker_session_id is not null ${parent ? "and w.parent_session_id = ?" : ""}`,
     )
-    .all(...(parent ? [parent] : [])) as { id: string; parent: string; session: string; tool: string; ended: number | null }[]
+    .all(...(parent ? [parent] : [])) as {
+    id: string
+    parent: string
+    session: string
+    tool: string
+    ended: number | null
+    last_at: number | null
+    last_event: string | null
+  }[]
   const out: StaleWorker[] = []
-  // One grouped pass over the parent's rows answers every worker's "last activity in the parent". Doing it per
-  // worker meant 19 backwards scans over a 23k-row history: 468 ms per prompt (measured 2026-11-30).
-  const taggedLatest = new Map<string, { seq: number; event: string; time: number; data_json: string | null }>()
-  if (parent && rows.length) {
+  // Backfill only: after the first pass every worker row carries its own last activity. One grouped pass over the
+  // parent's rows answers every worker's "last activity in the parent"; doing it per worker meant 19 backwards
+  // scans over a 23k-row history (468 ms per prompt before 2026-11-30).
+  type Last = { seq: number; event: string; time: number; data_json: string | null }
+  let taggedCache: Map<string, Last> | null = null
+  const taggedLatest = (): Map<string, Last> => {
+    if (taggedCache) return taggedCache
+    const m = new Map<string, Last>()
+    taggedCache = m
+    if (!parent || !rows.length) return m
     const oldest = Math.min(...rows.map((w) => ulidTime(w.id))) - BORN_MARGIN_MS
     const latest = db
       .query(
@@ -177,37 +192,48 @@ export function staleWorkers(db: Database, now: number, parent?: string, text = 
     // The aggregate picks the row; this fetch reads only that row, so a long session never lands in memory whole.
     const row = db.query("select seq, event, time, data_json from journal where seq = ?")
     for (const r of latest) {
-      const got = row.get(r.seq) as { seq: number; event: string; time: number; data_json: string | null } | null
-      if (got) taggedLatest.set(r.agent, got)
+      const got = row.get(r.seq) as Last | null
+      if (got) m.set(r.agent, got)
     }
+    return m
   }
+  // One indexed lookup: the row whose time and event the worker column names. Only stale workers need it, and
+  // only when that row was a shell call that has not returned.
+  const rowAt = (session: string, time: number, event: string) =>
+    q1<Last>(db, "select seq, event, time, data_json from journal where session_id = ? and event = ? and time = ? order by seq desc limit 1", session, event, time)
   for (const w of rows) {
     const born = ulidTime(w.id)
     if (born < now - LOOKBACK_MS) continue
     // Only what the worker did counts. The harness's own rows (nudge, inject, wake.delivered) are not activity.
-    // Two indexed lookups, each an ordered scan that stops at its first match, then the later of the two. As one
-    // query with `a or b`, SQLite built a temp B-tree over every row of the parent session: 19 workers × 18–21 ms
-    // on a 23k-row session, i.e. ~500 ms per tool.after and per prompt (measured 2026-11-30).
-    const activity = (session: string, agentId?: string) =>
-      q1<{ seq: number; event: string; time: number; data_json: string | null }>(
-        db,
-        `select seq, event, time, data_json from journal
+    // append() keeps these two columns current, so the usual path is a read of the worker row.
+    let last: Last | null
+    if (w.last_at != null) {
+      last = { seq: 0, event: w.last_event ?? "", time: w.last_at, data_json: null }
+    } else {
+      // Old ledger, or a worker that has not run since this column appeared: read the journal once, then store it.
+      const activity = (session: string, agentId?: string) =>
+        q1<Last>(
+          db,
+          `select seq, event, time, data_json from journal
          where session_id = ? ${agentId ? "and json_extract(data_json, '$.agent_id') = ?" : ""}
            and (event in ('prompt', 'stop', 'stop.sendback', 'session.start') or event like 'tool.%' or event like 'question.%')
          order by seq desc limit 1`,
-        session,
-        ...(agentId ? [agentId] : []),
-      )
-    const own = activity(w.session)
-    const tagged = parent ? taggedLatest.get(w.session) ?? null : activity(w.parent, w.session)
-    const last = !tagged ? own : !own ? tagged : tagged.seq > own.seq ? tagged : own
+          session,
+          ...(agentId ? [agentId] : []),
+        )
+      const own = activity(w.session)
+      const tagged = parent ? taggedLatest().get(w.session) ?? null : activity(w.parent, w.session)
+      last = !tagged ? own : !own ? tagged : tagged.seq > own.seq ? tagged : own
+      if (last)
+        db.query("update workers set last_active_at = ?, last_active_event = ? where id = ?").run(last.time, last.event, w.id)
+    }
     if (last?.event === "stop") continue // it finished, and nothing ran after
     const idleSince = last?.time ?? born
     if (now - idleSince < staleMs()) continue
-    const inFlight =
-      last?.event === "tool.before" && JSON.parse(last.data_json ?? "{}").tool === "shell"
-        ? shortArg(String(JSON.parse(last.data_json!).arg ?? ""), 50)
-        : null
+    const askRow =
+      last?.event === "tool.before" && last.data_json === null ? rowAt(w.session, last.time, "tool.before") : last
+    const d = askRow ? (JSON.parse(askRow.data_json ?? "{}") as { tool?: string; arg?: unknown }) : {}
+    const inFlight = askRow?.event === "tool.before" && d.tool === "shell" ? shortArg(String(d.arg ?? ""), 50) : null
     const w2: StaleWorker = {
       id: w.id,
       parent: w.parent,
