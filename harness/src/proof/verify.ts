@@ -197,11 +197,17 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
     const verified: Verified = { clean: true, reruns, verdict, ...(reruns.length ? {} : { reason: "no acceptance commands" }) }
     return store(db, o, "", verdict, { base_sha: null, head_sha: null, no_git: true, cwd: o.cwd }, verified)
   }
-  if (o.baseSha) gitOk(o.cwd, "rev-parse", "--verify", `${o.baseSha}^{commit}`)
+  // A recorded base can be gone from this repo (a rebase, a gc, a fetch that pruned it). Verify against HEAD then
+  // and name the gap, instead of reporting the worker red for a base that is no longer there.
+  const baseThere = !!o.baseSha && git(o.cwd, "rev-parse", "--verify", "-q", `${o.baseSha}^{commit}`).code === 0
+  if (o.baseSha && !baseThere) {
+    const gap = `recorded base ${o.baseSha.slice(0, 12)} is not in this repo, so tests restore from HEAD`
+    o = { ...o, knownGaps: [o.knownGaps, gap].filter(Boolean).join("\n") }
+  }
   const clean = gitOk(o.cwd, "status", "--porcelain").trim() === ""
   const snapshot = !clean && o.snapshot === true
   const head = snapshot ? snapshotCommit(o.cwd) : gitOk(o.cwd, "rev-parse", "HEAD").trim()
-  const eff = o.baseSha ? effectiveBase(o.cwd, o.baseSha, head) : null
+  const eff = baseThere ? effectiveBase(o.cwd, o.baseSha!, head) : null
   const base = eff?.base
   if (eff?.gap) o = { ...o, knownGaps: [o.knownGaps, eff.gap].filter(Boolean).join("\n") }
 

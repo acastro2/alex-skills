@@ -21,6 +21,7 @@ import { allow, q1, toolData, type Env, type Out } from "./policies/util.ts"
 import { startVerify, verifyFinishedWorker } from "./policies/worker.ts"
 import { toolKind } from "./turn.ts"
 import { takeInbox } from "./waker/deliver.ts"
+import { existsSync } from "node:fs"
 import { resolve } from "node:path"
 import { parse } from "./shell/parse.ts"
 import { writeLive } from "./worktree/handoff.ts"
@@ -97,9 +98,23 @@ function landOnPush(env: Env): void {
       dir,
     )
     if (!w) return
-    const sha = gitOut(["rev-parse", "HEAD"], w.path)
-    if (!sha) throw new Error(`no HEAD in ${w.path}`)
-    land(db, { worktreeId: w.id, pushedSha: sha })
+    // A row can outlive its folder (the tree was removed while the session lived on). Judging the push against a
+    // deleted path used to throw `ENOENT posix_spawn 'git'` into `land.failed`; skip it, and say it once an hour.
+    if (!existsSync(w.path)) {
+      const why = `worktree is gone: ${w.path}`
+      const said = q1(
+        db,
+        "select 1 as x from journal where session_id = ? and event = 'land.skipped' and reason = ? and time > ?",
+        ev.session,
+        why,
+        ev.time - 3600_000,
+      )
+      if (!said) append(db, { session_id: ev.session, event: "land.skipped", reason: why, data: { worktreeId: w.id } })
+      return
+    }
+    const head = spawnGit(["rev-parse", "HEAD"], w.path)
+    if (!head.ok || !head.out) throw new Error(`no HEAD in ${w.path}: ${head.err || "empty rev-parse output"}`)
+    land(db, { worktreeId: w.id, pushedSha: head.out })
   } catch (e: any) {
     try {
       append(db, { session_id: ev.session, event: "land.failed", reason: String(e?.message ?? e).slice(0, 500) })

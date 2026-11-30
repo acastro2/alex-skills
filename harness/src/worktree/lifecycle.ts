@@ -8,14 +8,27 @@ import { writeLive } from "./handoff.ts"
 
 export type Git = (args: string[], cwd: string) => { ok: boolean; out: string; err: string }
 
+// git is resolved once, from PATH plus the usual install dirs. A hook can run with a stripped PATH (Claude Code
+// gives one), and a spawn into a cwd that a worktree removal deleted throws ENOENT posed as "posix_spawn 'git'".
+// Both are values here, never exceptions: a live probe on 2026-11-30 saw 29 `land.failed` from the cwd case.
+const GIT_PATH = "/usr/local/bin:/usr/bin:/bin:/home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:/usr/local/git/bin"
+const GIT_BIN = Bun.which("git") ?? Bun.which("git", { PATH: GIT_PATH }) ?? null
+const noGit = () => `git not found: PATH=${process.env.PATH ?? "(unset)"}, also tried ${GIT_PATH}`
+
 export const spawnGit: Git = (args, cwd) => {
-  const r = Bun.spawnSync(["git", ...args], {
-    cwd,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  return { ok: r.exitCode === 0, out: r.stdout.toString().trim(), err: r.stderr.toString().trim() }
+  if (!existsSync(cwd)) return { ok: false, out: "", err: `cwd does not exist: ${cwd}` }
+  if (!GIT_BIN) return { ok: false, out: "", err: noGit() }
+  try {
+    const r = Bun.spawnSync([GIT_BIN, ...args], {
+      cwd,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    return { ok: r.exitCode === 0, out: r.stdout.toString().trim(), err: r.stderr.toString().trim() }
+  } catch (e) {
+    return { ok: false, out: "", err: e instanceof Error ? e.message : String(e) }
+  }
 }
 
 const home = () => process.env.HOME ?? homedir()

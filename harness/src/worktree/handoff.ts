@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { append } from "../ledger/journal.ts"
 
 interface WorkstreamRow {
   id: string
@@ -58,8 +59,13 @@ export function renderLive(db: Database, repo: string): string {
   return out.join("\n").trimEnd() + "\n"
 }
 
+// One journal row per unwritable file per process: it repeats on every turn, and a hook must not flood the ledger.
+const liveFailures = new Set<string>()
+
 // Writes the rendering into every active worktree of the repo. The file is read only (0444),
 // so an agent edits the ledger through the tool, not the file.
+// A worktree of another user, a root-owned folder or a tree removed mid-loop makes the write fail (EACCES, ENOTDIR).
+// That is not a reason to fail the call: skip it, journal it once, and keep the other trees.
 export function writeLive(db: Database, repo: string): string[] {
   const text = renderLive(db, repo)
   const trees = db.query("select path from worktrees where repo = ? and state = 'active'").all(repo) as { path: string }[]
@@ -68,11 +74,26 @@ export function writeLive(db: Database, repo: string): string[] {
     if (!existsSync(t.path)) continue
     const dir = join(t.path, ".harness")
     const file = join(dir, "HANDOFF.live.md")
-    mkdirSync(dir, { recursive: true })
-    if (existsSync(file)) chmodSync(file, 0o644)
-    writeFileSync(file, text)
-    chmodSync(file, 0o444)
-    written.push(file)
+    try {
+      mkdirSync(dir, { recursive: true })
+      if (existsSync(file)) chmodSync(file, 0o644)
+      writeFileSync(file, text)
+      chmodSync(file, 0o444)
+      written.push(file)
+    } catch (e) {
+      if (liveFailures.has(file)) continue
+      liveFailures.add(file)
+      try {
+        append(db, {
+          session_id: null,
+          event: "live.write_failed",
+          reason: `${file}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500),
+          data: { path: file },
+        })
+      } catch {
+        // the journal itself is down: nothing left to record this with
+      }
+    }
   }
   return written
 }
