@@ -48,7 +48,7 @@ function finishCheck(env: Env, reply: string): Check | null {
   return {
     id: "stop-finish",
     message:
-      "Before Alex reviews this: did you really finish everything you could do unattended? If anything is left that you can do yourself (run it, fix it, verify it, push it), do it now. If not, end with what is left and why only Alex can do it.",
+      "Before Alex reviews this: did you really finish everything you could do unattended? If anything is left that you can do yourself (run it, fix it, verify it, push it), do it now. If you are waiting on Alex, put the exact thing he must type or click on its own line, copy-ready, no placeholders left in it, for example: HARNESS-OK abcd1234 ef567890. If you need nothing from him, end with what is left and why only Alex can do it.",
   }
 }
 
