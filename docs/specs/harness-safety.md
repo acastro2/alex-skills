@@ -2,7 +2,7 @@
 
 One file for what the harness is judged against and what is still open. It replaces five older specs (SLO, fault matrix, FMEA, guard fixes, office). The design record stays in [harness-evolution.md](harness-evolution.md). Incidents stay in `docs/postmortems/`.
 
-The harness keeps few rules on purpose. The only stop rule is `stop-proof` (a done claim needs shown output). Every other stop rule and nudge was deleted: they cost more send-backs than they saved.
+The harness keeps few rules on purpose. Two stop rules remain: `stop-proof` (a done claim needs shown output) and `stop-finish` (a turn that hands back without a question to Alex is nudged, up to 3 times, to finish what it can do unattended). Every other stop rule and nudge was deleted: they cost more send-backs than they saved.
 
 ## Targets
 
