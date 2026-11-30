@@ -119,4 +119,13 @@ describe("pushGate", () => {
     expect((await ver({ commands: ["true"] })).verdict).toBe("green")
     expect(push("git push origin main")).toBeNull()
   })
+
+  test("a later red does not hide an earlier green for the same commit", async () => {
+    commit({ "b.txt": "b" })
+    expect((await ver({ commands: ["test -f b.txt"] })).verdict).toBe("green")
+    const red = await ver({ commands: ["exit 1"] }) // a worker's stale acceptance, same head
+    expect(red.verdict).toBe("red")
+    expect(red.headSha).toBe(g(repo, "rev-parse", "HEAD"))
+    expect(push("git push origin main")).toBeNull()
+  })
 })

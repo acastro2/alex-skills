@@ -91,7 +91,7 @@ export function pushGate(db: Database, o: { cwd: string; command: string }): { r
   if (files && files.length && files.every((f) => f.endsWith(".md"))) return null
 
   const deny = { ruleId: "push-gate" as const, message: MESSAGE }
-  const b = bundleFor(db, sha)
+  const b = bundleFor(db, sha, { preferGreen: true })
   if (!b) return deny
   if (b.verdict === "green") return null
   return push.everything || targets.some((t) => MAIN.has(t)) ? deny : null

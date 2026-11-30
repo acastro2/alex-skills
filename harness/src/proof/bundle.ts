@@ -67,7 +67,13 @@ function toBundle(r: Row): Bundle {
   }
 }
 
-export function bundleFor(db: Database, headSha: string): Bundle | null {
+export function bundleFor(db: Database, headSha: string, opts: { preferGreen?: boolean } = {}): Bundle | null {
+  // push-gate asks for a green bundle, and a later red from a worker's own stale acceptance must not hide
+  // an earlier green for the same commit (seen twice on 2026-11-30).
+  if (opts.preferGreen) {
+    const g = db.query("select * from bundles where head_sha = ? and verdict = 'green' order by rowid desc limit 1").get(headSha) as Row | null
+    if (g) return toBundle(g)
+  }
   const r = db.query("select * from bundles where head_sha = ? order by rowid desc limit 1").get(headSha) as Row | null
   return r ? toBundle(r) : null
 }
