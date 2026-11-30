@@ -167,6 +167,8 @@ Complete template for writing spec-driven items. Every story-level ticket contai
 
 ### Automated Tests
 
+Include this part only when the change has tests to run: existing tests it touches, or a new test that `coding` part 3 allows (real branching logic, money, security, or a bug-fix regression guard). Do not plan new tests to fill the section. Otherwise delete it and rely on Manual Verification.
+
 **Unit Tests**:
 
 ```bash
