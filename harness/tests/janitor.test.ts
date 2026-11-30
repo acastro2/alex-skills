@@ -40,20 +40,56 @@ const ROOT = 9100
 const SLOW = 9200
 const FAST = 9201
 const OUTSIDE = 9400
-const AGES: Record<number, number> = { [ROOT]: 500, [SLOW]: 90, [FAST]: 30, [OUTSIDE]: 90 }
+// Orphan candidates, each with no live session above it.
+const ORPHAN_SLOW = 9500
+const ORPHAN_FAST = 9501
+const ORPHAN_DEV = 9502
+const ORPHAN_DEV_FAST = 9503
+const GITMSG = 9600
+const GITMSG2 = 9601
+const HARNESS = 9700
+const AGES: Record<number, number> = {
+  [ROOT]: 500,
+  [SLOW]: 90,
+  [FAST]: 30,
+  [OUTSIDE]: 90,
+  [ORPHAN_SLOW]: 900,
+  [ORPHAN_FAST]: 30,
+  [ORPHAN_DEV]: 1800,
+  [ORPHAN_DEV_FAST]: 600,
+  [GITMSG]: 900,
+  [GITMSG2]: 900,
+  [HARNESS]: 900,
+}
+const VITEST = "node /repo/node_modules/.bin/vitest run"
+const NODEMON = "node /repo/node_modules/.bin/nodemon server.js"
 const CMDS: Record<number, string> = {
-  [SLOW]: "node /repo/node_modules/.bin/vitest run",
-  [FAST]: "node /repo/node_modules/.bin/vitest run",
-  [OUTSIDE]: "node /repo/node_modules/.bin/vitest run",
+  [SLOW]: VITEST,
+  [FAST]: VITEST,
+  [OUTSIDE]: VITEST,
+  [ORPHAN_SLOW]: VITEST,
+  [ORPHAN_FAST]: VITEST,
+  [ORPHAN_DEV]: NODEMON,
+  [ORPHAN_DEV_FAST]: NODEMON,
+  [GITMSG]: `zsh -c 'git add -A && git commit -q --amend -m "fix(registry): regenerate vitest fixtures"'`,
+  // /proc joins argv with spaces, so a quoted message loses its quotes: a bare `&& vitest` here is message text.
+  [GITMSG2]: "zsh -c cd /repo && git commit -q --amend -m fix && vitest run",
+  [HARNESS]: "bun /home/u/.agents/skills/harness/src/eval/replay.ts diff",
 }
 const sample = (pid: number, ppid: number): Sample => ({ pid, ppid, rssKb: 0, cpu: 0, ageS: AGES[pid] ?? 0, comm: pid === ROOT ? "claude" : "node" })
 const tree = (): Sample[] => [sample(ROOT, 1), sample(SLOW, ROOT), sample(FAST, ROOT), sample(OUTSIDE, 1)]
+// The same table plus orphan candidates, who have pid 1 above them.
+const withOrphans = (...pids: number[]): Sample[] => [...tree(), ...pids.map((p) => sample(p, 1))]
+// A live root with only a fast run in it, plus orphans: so a test isolates the orphan kill and its (non-)announcement.
+const lonely = (...pids: number[]): Sample[] => [sample(ROOT, 1), sample(FAST, ROOT), ...pids.map((p) => sample(p, 1))]
+// Children of the live root: the matcher must still refuse a runner word that is only a git message.
+const under = (...pids: number[]): Sample[] => [...tree(), ...pids.map((p) => sample(p, ROOT))]
 
 // Run the janitor against the fake table; return the pids it signalled.
-async function run(now = Date.now()): Promise<number[]> {
+async function run(now = Date.now(), all: Sample[] = tree()): Promise<number[]> {
   const signalled: number[] = []
   await janitorTick(db, now, {
-    all: tree(),
+    all,
     ageS: (pid) => AGES[pid] ?? null,
     cmd: (pid) => CMDS[pid] ?? "",
     signal: (pid) => signalled.push(pid),
@@ -88,6 +124,34 @@ test("the kill is told once on the next prompt, then not again", async () => {
   expect(line).toContain("node /repo/node_modules/.bin/vitest run")
   expect(line).toContain("90 s")
   expect(killedLine(db, "s1", now)).toBeNull()
+})
+
+test("an orphaned test run past 10 min is killed with reason orphan and never told to a session", async () => {
+  const now = Date.now()
+  const killed = await run(now, lonely(ORPHAN_SLOW))
+  expect(killed).toContain(ORPHAN_SLOW)
+  const row = killedRows().find((r) => JSON.parse(r.data_json).pid === ORPHAN_SLOW)!
+  expect(row.session_id).toBeNull()
+  expect(JSON.parse(row.data_json).reason).toBe("orphan")
+  expect(killedLine(db, "s1", now)).toBeNull() // an orphan has no session to tell
+})
+
+test("a 30 s orphan is left alone", async () => {
+  expect(await run(Date.now(), withOrphans(ORPHAN_FAST))).not.toContain(ORPHAN_FAST)
+})
+
+test("an orphaned dev server is killed after 30 min, not at 10", async () => {
+  const killed = await run(Date.now(), withOrphans(ORPHAN_DEV))
+  expect(killed).toContain(ORPHAN_DEV)
+  expect(await run(Date.now(), withOrphans(ORPHAN_DEV_FAST))).not.toContain(ORPHAN_DEV_FAST)
+})
+
+test("a git commit line that names vitest is never matched, and the harness's own replay is never killed", async () => {
+  // GITMSG and GITMSG2 are children of the live root, so the OLD matcher would kill them (age 900 s); the new one must not.
+  const killed = await run(Date.now(), [...under(GITMSG, GITMSG2), sample(HARNESS, 1)])
+  expect(killed).not.toContain(GITMSG)
+  expect(killed).not.toContain(GITMSG2)
+  expect(killed).not.toContain(HARNESS)
 })
 
 test("the cgroup cap writes the expected limits where a session tree is placed", () => {

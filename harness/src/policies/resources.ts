@@ -8,6 +8,7 @@ export interface Sample {
   cpu: number
   ageS: number
   comm: string
+  uid?: number // owner, from ps uid=; absent means unknown (never used to allow a kill by itself)
 }
 
 // [[dd-]hh:]mm:ss, what macOS prints for `etime`
@@ -18,12 +19,21 @@ function etimeSeconds(s: string): number {
 
 function ps(age: "etimes" | "etime"): Sample[] | null {
   try {
-    const r = Bun.spawnSync(["ps", "-A", "-o", `pid=,ppid=,rss=,pcpu=,${age}=,comm=`], { stdout: "pipe", stderr: "ignore" })
+    const r = Bun.spawnSync(["ps", "-A", "-o", `pid=,ppid=,rss=,pcpu=,uid=,${age}=,comm=`], { stdout: "pipe", stderr: "ignore" })
     if (r.exitCode !== 0) return null
     const out: Sample[] = []
     for (const line of r.stdout.toString().split("\n")) {
-      const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+(\S+)\s+(.+?)\s*$/.exec(line)
-      if (m) out.push({ pid: Number(m[1]), ppid: Number(m[2]), rssKb: Number(m[3]), cpu: Number(m[4]), ageS: age === "etimes" ? Number(m[5]) : etimeSeconds(m[5]), comm: m[6] })
+      const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line)
+      if (m)
+        out.push({
+          pid: Number(m[1]),
+          ppid: Number(m[2]),
+          rssKb: Number(m[3]),
+          cpu: Number(m[4]),
+          uid: Number(m[5]),
+          ageS: age === "etimes" ? Number(m[6]) : etimeSeconds(m[6]),
+          comm: m[7],
+        })
     }
     return out
   } catch {

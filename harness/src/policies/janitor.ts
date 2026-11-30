@@ -1,7 +1,15 @@
-// Janitor: a test or build run that takes longer than a minute is killed, and its agent is told.
-// Alex 2026-11-30: agents kept leaving vitest and pnpm builds running for minutes and the machine died.
-// A process is a target only when it is below a live session's recorded agent process, looks like a test or
-// build runner, and has run for more than 60 s. Nothing outside a session's own tree is ever signalled.
+// Janitor: kill slow test/build runs, and test/build/dev runs that no live session owns any more.
+// Alex 2026-11-30: agents leave vitest and pnpm builds running for minutes and the machine dies. Then a `burn`
+// showed 30+ `canon-generate.mjs` and 16 `nodemon.js` aged ~2 h with no agent above them: the old janitor only
+// walked live session trees, so an orphan was invisible. And it killed a `git commit` chain because the commit
+// message named a runner.
+//
+// Three kinds of target, all decided from the command word of a real shell segment (never a word in a quote):
+//  1. in a live session tree: a test or build run older than 60 s. The agent is told.
+//  2. orphaned, no live session in its ancestry: a test or build run older than 10 min.
+//  3. orphaned: a long dev server (nodemon, vite, next dev, playwright-mcp) older than 30 min.
+// Orphan kills are journaled with reason "orphan" and are never announced, because no session owns them.
+// Never signalled: pid 1, systemd/init, the harness and its own scripts, a keep_process tree, another user's process.
 import type { Database } from "bun:sqlite"
 import { readFileSync } from "node:fs"
 import { getMeta } from "../ledger/db.ts"
@@ -9,16 +17,23 @@ import { append } from "../ledger/journal.ts"
 import { descendants, keptPids, sampleProcesses, selfAndAncestors, type Sample } from "./resources.ts"
 import { startTimeMs } from "./processes.ts"
 
-export const MAX_AGE_S = 60 // a test or build run older than this is killed
+export const MAX_AGE_S = 60 // a test or build run in a live session tree, older than this, is killed
+export const ORPHAN_AGE_S = 10 * 60 // an orphaned test or build run, older than this, is killed
+export const ORPHAN_DEV_AGE_S = 30 * 60 // an orphaned dev server, older than this, is killed
 const ESCALATE_MS = 5_000 // SIGKILL what is still alive this long after SIGTERM
 const TELL_MS = 10 * 60_000 // a kill is announced on the next prompt within this window
 const CMD_CAP = 200
 
-// Test or build runners. A shell that starts one matches too, because the command line holds the word.
 // A test or build RUN, not every use of the tool: `pnpm install`, `npm run dev`, a `vite` dev server and a
-// `docker build` are legitimately slow, so they are never matched (Alex, 2026-11-30).
-const RUNNERS =
-  /\b(vitest|jest|esbuild|webpack|tsc|pytest)\b|node_modules\/\.bin|\bplaywright\s+test\b|\bbun\s+test\b|\bgo\s+test\b|\bcargo\s+(?:test|build)\b|\b(?:pnpm|npm|yarn)\b[^\n]*\b(?:test|build|cover)\b|\bmake\b[^\n]*\b(?:test|build|check)\b/
+// `docker build` are legitimately slow, so they are never matched here (Alex, 2026-11-30).
+const RUNNER_PROGS = /^(vitest|jest|esbuild|webpack|tsc|pytest)$/
+// Long-lived dev servers: only killed when orphaned, and only after 30 min.
+const DEV_PROGS = /^(vite|nodemon|nodemon\.js|playwright-mcp)$/
+// Programs that wrap another command: strip them, then look at the real command word.
+const WRAPPERS = new Set(["exec", "time", "timeout", "nice", "ionice", "nohup", "sudo", "env", "command", "builtin", "stdbuf", "setsid", "unbuffer", "chrt", "taskset"])
+const TAKES_VALUE = new Set(["-u", "-g", "-n", "-c", "-p", "-s", "-U", "-G", "--user", "--group", "--nice", "--chdir", "--gid", "--uid"])
+// The harness's own long-running scripts: a replay or a verify takes minutes on purpose and is never a stray run.
+const HARNESS_OWNED = /harness\/(?:src\/eval\/(?:replay|corpus)\.ts|src\/proof\/run-verify\.ts|bin\/harness(?:-service)?|src\/cli\.ts)|harness[^\s]*\/canon-generate\.mjs/
 
 const cmdline = (pid: number): string => {
   try {
@@ -33,7 +48,175 @@ const cmdline = (pid: number): string => {
   }
 }
 
-export const isHeavy = (cmd: string): boolean => !!cmd && RUNNERS.test(cmd)
+// Split a shell line at &&, ||, ;, |, & and newlines, outside quotes. A separator inside a quoted string is text.
+function segments(line: string): string[] {
+  const out: string[] = []
+  let cur = ""
+  let q = ""
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!
+    if (q) {
+      cur += ch
+      if (ch === "\\" && q === '"' && i + 1 < line.length) cur += line[++i]
+      else if (ch === q) q = ""
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      q = ch
+      cur += ch
+      continue
+    }
+    if (ch === "\\" && i + 1 < line.length) {
+      cur += ch + line[++i]
+      continue
+    }
+    if (ch === "\n" || ch === ";" || ch === "|" || ch === "&") {
+      out.push(cur)
+      cur = ""
+      if ((ch === "|" || ch === "&") && line[i + 1] === ch) i++ // swallow || and &&
+      continue
+    }
+    cur += ch
+  }
+  out.push(cur)
+  return out.map((s) => s.trim()).filter(Boolean)
+}
+
+// Tokens of one segment, with quotes removed. A quoted run stays one token, so `sh -c "bun test"` keeps its body.
+function tokens(seg: string): string[] {
+  const out: string[] = []
+  let cur = ""
+  let q = ""
+  let has = false
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i]!
+    if (q) {
+      if (ch === "\\" && q === '"' && i + 1 < seg.length) cur += seg[++i]
+      else if (ch === q) q = ""
+      else cur += ch
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      q = ch
+      has = true
+      continue
+    }
+    if (ch === "\\" && i + 1 < seg.length) {
+      cur += seg[++i]
+      has = true
+      continue
+    }
+    if (/\s/.test(ch)) {
+      if (has || cur) out.push(cur)
+      cur = ""
+      has = false
+      continue
+    }
+    cur += ch
+    has = true
+  }
+  if (has || cur) out.push(cur)
+  return out
+}
+
+// The real command of a segment: skip VAR=value, wrappers and their flags/durations.
+function command(toks: string[]): string[] {
+  let i = 0
+  while (i < toks.length) {
+    const t = toks[i]!
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) {
+      i++
+      continue
+    }
+    const base = t.split("/").pop()!
+    if (WRAPPERS.has(base)) {
+      i++
+      while (i < toks.length) {
+        const a = toks[i]!
+        if (TAKES_VALUE.has(a)) {
+          i += 2
+          continue
+        }
+        if (/^-/.test(a) || /^\d+(?:\.\d+)?[smhd]?$/.test(a) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) {
+          i++
+          continue
+        }
+        break
+      }
+      continue
+    }
+    break
+  }
+  return toks.slice(i)
+}
+
+const baseName = (p: string): string => (p.split("/").pop() ?? "").replace(/\.(?:c|m)?js$/, "")
+
+function isRunner(cmd: string[], depth = 0): boolean {
+  if (!cmd.length || depth > 3) return false
+  const prog = cmd[0]!.split("/").pop()!
+  const args = cmd.slice(1)
+  if (/^(?:ba|z|da|k)?sh$/.test(prog)) {
+    const ci = args.indexOf("-c")
+    return ci >= 0 && !!args[ci + 1] && lineIsRunner(args.slice(ci + 1).join(" "), depth + 1)
+  }
+  if (prog === "git") return false // a git command is never a runner, even when its message names one
+  if (/^(npx|bunx|pnpx)$/.test(prog) && args.length) return isRunner(args, depth + 1)
+  if (prog === "bun") {
+    if (args[0] === "test") return true
+    if (args[0] === "run" && args[1] && /^(test|build|cover)/.test(args[1])) return true
+    return (args[0] ?? "").includes("node_modules/.bin/")
+  }
+  if (prog === "node" || prog === "deno") return RUNNER_PROGS.test(baseName(args[0] ?? ""))
+  if (RUNNER_PROGS.test(prog)) return true
+  if (prog === "playwright" && args[0] === "test") return true
+  if (prog === "go" && args[0] === "test") return true
+  if (prog === "cargo" && (args[0] === "test" || args[0] === "build")) return true
+  if (/^(pnpm|npm|yarn)$/.test(prog)) {
+    const sub = args[0] === "run" ? (args[1] ?? "") : (args[0] ?? "")
+    if (/^(test|build|cover)/.test(sub)) return true
+  }
+  if (prog === "make" && args.some((a) => /^(test|build|check)/.test(a))) return true
+  return false
+}
+
+function isDev(cmd: string[], depth = 0): boolean {
+  if (!cmd.length || depth > 3) return false
+  const prog = cmd[0]!.split("/").pop()!
+  const args = cmd.slice(1)
+  if (/^(?:ba|z|da|k)?sh$/.test(prog)) {
+    const ci = args.indexOf("-c")
+    return ci >= 0 && !!args[ci + 1] && lineIsDev(args.slice(ci + 1).join(" "), depth + 1)
+  }
+  if (prog === "git") return false
+  if (/^(npx|bunx|pnpx)$/.test(prog) && args.length) return isDev(args, depth + 1)
+  if (DEV_PROGS.test(prog)) return true
+  if (prog === "node" || prog === "deno") return /^(nodemon|vite|playwright-mcp)$/.test(baseName(args[0] ?? ""))
+  if (prog === "next" && args[0] === "dev") return true
+  if (/^(pnpm|npm|yarn)$/.test(prog)) {
+    const sub = args[0] === "run" ? (args[1] ?? "") : (args[0] ?? "")
+    if (sub === "dev" || sub === "serve" || sub === "start:dev") return true
+  }
+  return false
+}
+
+// Segments for matching. A `git commit -m "…"` line's remaining text (a message) is not a command, even when
+// /proc has dropped the quotes and the message holds `&&` or a runner word; stop at that segment.
+function segmentsForMatch(line: string): string[] {
+  const out: string[] = []
+  for (const s of segments(line)) {
+    out.push(s)
+    const c = command(tokens(s))
+    if (c[0] === "git" && (c.includes("commit") || c.includes("merge")) && c.some((a) => /^(-m|--message|-am)$/.test(a))) break
+  }
+  return out
+}
+
+const lineIsRunner = (line: string, depth = 0): boolean => segmentsForMatch(line).some((s) => isRunner(command(tokens(s)), depth))
+const lineIsDev = (line: string, depth = 0): boolean => segmentsForMatch(line).some((s) => isDev(command(tokens(s)), depth))
+
+export const isHeavy = (cmd: string): boolean => !!cmd && lineIsRunner(cmd)
+export const isDevServer = (cmd: string): boolean => !!cmd && lineIsDev(cmd)
 
 // pid -> live sessions that recorded this pid as their agent root.
 function agentRoots(db: Database): Map<number, string[]> {
@@ -71,9 +254,11 @@ export interface Victim {
   cmd: string
   age: number
   sessions: string[]
+  reason: "session" | "orphan"
 }
 
-// Kill slow test and build runs. Returns what was signalled. Never throws.
+// Kill slow test and build runs in live sessions, and test/build/dev runs that no live session owns.
+// Returns what was signalled. Never throws.
 export async function janitorTick(db: Database, now: number, opts: JanitorOpts = {}): Promise<{ killed: Victim[] }> {
   const all = opts.all ?? sampleProcesses()
   const cmd = opts.cmd ?? cmdline
@@ -98,28 +283,58 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
   } catch {
     return { killed: [] }
   }
+  // No live session at all: every process on the machine belongs to the user. Never sweep in that state.
   if (!roots.size) return { killed: [] }
 
   const skip = selfAndAncestors(all)
   try {
     for (const kept of keptPids(db, all)) skip.add(kept) // a process the agent kept (keep_process) is not a stray run
   } catch {}
+
+  // Everything below a live agent root is owned by a session. A pid outside this set has no live session above it.
+  const liveTree = new Set<number>()
+  for (const root of roots.keys()) {
+    liveTree.add(root)
+    for (const d of descendants(all, root)) liveTree.add(d)
+  }
   for (const root of roots.keys()) {
     skip.add(root)
     for (const a of ancestorsOf(all, root)) skip.add(a)
   }
 
+  const me = typeof process.getuid === "function" ? process.getuid() : -1
+  const owned = (s: Sample): boolean => s.uid === undefined || me < 0 || s.uid === me
+
   const victims: Victim[] = []
+  const seen = new Set<number>()
+
+  // 1. A test or build run older than 60 s inside a live session's tree. The agent is told.
   for (const [root, sessions] of roots) {
     if (root <= 1) continue
     for (const pid of descendants(all, root)) {
-      if (pid <= 1 || skip.has(pid)) continue
+      if (pid <= 1 || skip.has(pid) || seen.has(pid)) continue
       const age = ageS(pid)
       if (age === null || age < MAX_AGE_S) continue
       const c = cmd(pid)
-      if (!isHeavy(c)) continue
-      victims.push({ pid, cmd: c.replace(/\s+/g, " ").slice(0, CMD_CAP), age, sessions })
+      if (!lineIsRunner(c)) continue
+      seen.add(pid)
+      victims.push({ pid, cmd: c.replace(/\s+/g, " ").slice(0, CMD_CAP), age, sessions, reason: "session" })
     }
+  }
+
+  // 2 and 3. Orphans: no live session anywhere above. Never pid 1, systemd, the harness, a kept tree, another user.
+  for (const s of all) {
+    const pid = s.pid
+    if (pid <= 1 || skip.has(pid) || seen.has(pid) || liveTree.has(pid)) continue
+    if (!owned(s) || /^(systemd|init)$/.test(s.comm)) continue
+    if (s.ageS < ORPHAN_AGE_S) continue
+    const c = cmd(pid)
+    if (!c || HARNESS_OWNED.test(c)) continue
+    const orphanRunner = s.ageS >= ORPHAN_AGE_S && lineIsRunner(c)
+    const orphanDev = s.ageS >= ORPHAN_DEV_AGE_S && lineIsDev(c)
+    if (!orphanRunner && !orphanDev) continue
+    seen.add(pid)
+    victims.push({ pid, cmd: c.replace(/\s+/g, " ").slice(0, CMD_CAP), age: s.ageS, sessions: [], reason: "orphan" })
   }
   if (!victims.length) return { killed: [] }
 
@@ -129,7 +344,7 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
       session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
       time: now,
       event: "heavy.killed",
-      data: { pid: v.pid, age: Math.round(v.age), cmd: v.cmd, signal: "SIGTERM", sessions: v.sessions },
+      data: { pid: v.pid, age: Math.round(v.age), cmd: v.cmd, signal: "SIGTERM", sessions: v.sessions, reason: v.reason },
     }
     try {
       append(db, row)
@@ -149,7 +364,7 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
         session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
         time: Date.now(),
         event: "heavy.escalated",
-        data: { pid: v.pid, cmd: v.cmd, signal: "SIGKILL", sessions: v.sessions },
+        data: { pid: v.pid, cmd: v.cmd, signal: "SIGKILL", sessions: v.sessions, reason: v.reason },
       })
     } catch {
       continue
@@ -169,6 +384,7 @@ const alive = (pid: number): boolean => {
 }
 
 // The line a session reads on its next prompt: one per kill, once. Null when there is nothing new.
+// Orphan kills carry no session, so they are never announced.
 export function killedLine(db: Database, session: string, now: number): string | null {
   try {
     const rows = db
