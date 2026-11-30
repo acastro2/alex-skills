@@ -215,6 +215,24 @@ function segmentsForMatch(line: string): string[] {
 const lineIsRunner = (line: string, depth = 0): boolean => segmentsForMatch(line).some((s) => isRunner(command(tokens(s)), depth))
 const lineIsDev = (line: string, depth = 0): boolean => segmentsForMatch(line).some((s) => isDev(command(tokens(s)), depth))
 
+// Generators and builders by program name. Used ONLY by the orphan sweep: a live session may run these for long.
+const GENERATOR_PROGS = /(^|[-_.])(generate|generator|build|compile|bundle|transpile)([-_.]|$)/i
+const GENERATOR_NAMES = new Set(["canon-generate.mjs", "check_canon_contract", "docker-buildx"])
+const INTERPRETERS = /^(node|bun|deno|python3?|bash|sh|zsh)$/
+const base = (p: string): string => p.slice(p.lastIndexOf("/") + 1)
+const isGeneratorName = (n: string): boolean => GENERATOR_NAMES.has(n) || GENERATOR_PROGS.test(n)
+// The command word, or for an interpreter its script, of any segment. Arguments (`make build`) never count.
+const lineIsGenerator = (line: string): boolean =>
+  segmentsForMatch(line).some((s) => {
+    const c = command(tokens(s))
+    if (!c.length) return false
+    const prog = base(c[0]!)
+    if (isGeneratorName(prog)) return true
+    const script = c.slice(1).find((a) => !a.startsWith("-"))
+    return INTERPRETERS.test(prog) && !!script && isGeneratorName(base(script))
+  })
+
+export const isGenerator = (cmd: string): boolean => !!cmd && lineIsGenerator(cmd)
 export const isHeavy = (cmd: string): boolean => !!cmd && lineIsRunner(cmd)
 export const isDevServer = (cmd: string): boolean => !!cmd && lineIsDev(cmd)
 
@@ -255,6 +273,7 @@ export interface Victim {
   age: number
   sessions: string[]
   reason: "session" | "orphan"
+  kind?: "generator" // an orphan caught by the generator-name rule
 }
 
 // Kill slow test and build runs in live sessions, and test/build/dev runs that no live session owns.
@@ -332,9 +351,17 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
     if (!c || HARNESS_OWNED.test(c)) continue
     const orphanRunner = s.ageS >= ORPHAN_AGE_S && lineIsRunner(c)
     const orphanDev = s.ageS >= ORPHAN_DEV_AGE_S && lineIsDev(c)
-    if (!orphanRunner && !orphanDev) continue
+    const orphanGen = !orphanRunner && !orphanDev && lineIsGenerator(c)
+    if (!orphanRunner && !orphanDev && !orphanGen) continue
     seen.add(pid)
-    victims.push({ pid, cmd: c.replace(/\s+/g, " ").slice(0, CMD_CAP), age: s.ageS, sessions: [], reason: "orphan" })
+    victims.push({
+      pid,
+      cmd: c.replace(/\s+/g, " ").slice(0, CMD_CAP),
+      age: s.ageS,
+      sessions: [],
+      reason: "orphan",
+      ...(orphanGen ? { kind: "generator" as const } : {}),
+    })
   }
   if (!victims.length) return { killed: [] }
 
@@ -344,7 +371,7 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
       session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
       time: now,
       event: "heavy.killed",
-      data: { pid: v.pid, age: Math.round(v.age), cmd: v.cmd, signal: "SIGTERM", sessions: v.sessions, reason: v.reason },
+      data: { pid: v.pid, age: Math.round(v.age), cmd: v.cmd, signal: "SIGTERM", sessions: v.sessions, reason: v.reason, ...(v.kind ? { kind: v.kind } : {}) },
     }
     try {
       append(db, row)

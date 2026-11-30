@@ -48,6 +48,8 @@ const ORPHAN_DEV_FAST = 9503
 const GITMSG = 9600
 const GITMSG2 = 9601
 const HARNESS = 9700
+const GEN = 9800
+const MAKE = 9801
 const AGES: Record<number, number> = {
   [ROOT]: 500,
   [SLOW]: 90,
@@ -60,6 +62,8 @@ const AGES: Record<number, number> = {
   [GITMSG]: 900,
   [GITMSG2]: 900,
   [HARNESS]: 900,
+  [GEN]: 900,
+  [MAKE]: 90,
 }
 const VITEST = "node /repo/node_modules/.bin/vitest run"
 const NODEMON = "node /repo/node_modules/.bin/nodemon server.js"
@@ -75,6 +79,8 @@ const CMDS: Record<number, string> = {
   // /proc joins argv with spaces, so a quoted message loses its quotes: a bare `&& vitest` here is message text.
   [GITMSG2]: "zsh -c cd /repo && git commit -q --amend -m fix && vitest run",
   [HARNESS]: "bun /home/u/.agents/skills/harness/src/eval/replay.ts diff",
+  [GEN]: "node /repo/scripts/canon-generate.mjs",
+  [MAKE]: "make build",
 }
 const sample = (pid: number, ppid: number): Sample => ({ pid, ppid, rssKb: 0, cpu: 0, ageS: AGES[pid] ?? 0, comm: pid === ROOT ? "claude" : "node" })
 const tree = (): Sample[] => [sample(ROOT, 1), sample(SLOW, ROOT), sample(FAST, ROOT), sample(OUTSIDE, 1)]
@@ -152,6 +158,14 @@ test("a git commit line that names vitest is never matched, and the harness's ow
   expect(killed).not.toContain(GITMSG)
   expect(killed).not.toContain(GITMSG2)
   expect(killed).not.toContain(HARNESS)
+})
+
+test("an orphan generator 15 min old is killed as kind generator; an orphan `make build` at 90 s is not", async () => {
+  const killed = await run(Date.now(), lonely(GEN, MAKE))
+  expect(killed).toContain(GEN)
+  expect(killed).not.toContain(MAKE)
+  const d = JSON.parse(killedRows().find((r) => JSON.parse(r.data_json).pid === GEN)!.data_json)
+  expect([d.reason, d.kind]).toEqual(["orphan", "generator"])
 })
 
 test("the cgroup cap writes the expected limits where a session tree is placed", () => {
