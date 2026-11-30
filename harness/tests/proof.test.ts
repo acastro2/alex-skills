@@ -219,3 +219,14 @@ describe("recompute", () => {
     expect(recompute(db, b.id)).toBe(false)
   })
 })
+
+// Terminal work: no repo, so verify checks the end state where it is.
+test("outside a git repo, verify runs the checks in place: green when they pass, red when one fails", async () => {
+  const box = join(dir, "box")
+  mkdirSync(box)
+  writeFileSync(join(box, "app.conf"), "port=8080\n")
+  const green = await verify(db, { session: "s1", cwd: box, commands: ["grep -q port=8080 app.conf"] })
+  expect(green.verdict).toBe("green")
+  const red = await verify(db, { session: "s1", cwd: box, commands: ["grep -q port=9090 app.conf"] })
+  expect(red.verdict).toBe("red")
+})

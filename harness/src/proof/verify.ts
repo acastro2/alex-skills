@@ -117,7 +117,7 @@ function store(
       return seq
     })
     .immediate()
-  git(o.cwd, "-c", "user.name=harness", "-c", "user.email=harness@localhost", "notes", "--ref=harness", "add", "-f", "-m", `Verified: ${verdict} ${id}`, head)
+  if (head) git(o.cwd, "-c", "user.name=harness", "-c", "user.email=harness@localhost", "notes", "--ref=harness", "add", "-f", "-m", `Verified: ${verdict} ${id}`, head)
   return {
     id,
     sessionId: o.session,
@@ -188,6 +188,15 @@ function effectiveBase(cwd: string, recorded: string, head: string): { base: str
 
 export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
   let o = opts
+  // Terminal work (a host, /etc, a scratch dir) has no repo: run the checks where they are and record the end state.
+  // No sha, so push-gate never matches this bundle; stop-proof accepts it.
+  if (git(o.cwd, "rev-parse", "--is-inside-work-tree").code !== 0) {
+    const reruns: Rerun[] = []
+    for (const c of o.commands) reruns.push({ ...(await runCommand(c, o.cwd)), command: c })
+    const verdict: Verdict = !reruns.length ? "partial" : reruns.every((r) => r.exit === 0) ? "green" : "red"
+    const verified: Verified = { clean: true, reruns, verdict, ...(reruns.length ? {} : { reason: "no acceptance commands" }) }
+    return store(db, o, "", verdict, { base_sha: null, head_sha: null, no_git: true, cwd: o.cwd }, verified)
+  }
   if (o.baseSha) gitOk(o.cwd, "rev-parse", "--verify", `${o.baseSha}^{commit}`)
   const clean = gitOk(o.cwd, "status", "--porcelain").trim() === ""
   const snapshot = !clean && o.snapshot === true
