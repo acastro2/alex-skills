@@ -1033,7 +1033,8 @@ function supersededBundles(db: Database, rootOf: (sessionId: string | null) => s
   const out = new Set<string>();
   for (const b of rows) {
     if (b.verdict !== "red") continue;
-    const later = greens.filter((g) => g.id > b.id && g.head_sha !== b.head_sha);
+    // No-git bundles (terminal work) all have an empty sha: a later green in the same session still replaces them.
+    const later = greens.filter((g) => g.id > b.id && (g.head_sha !== b.head_sha || !b.head_sha));
     if (later.some((g) => (g.session_id && g.session_id === b.session_id) || (g.worker_id && g.worker_id === b.worker_id))) {
       out.add(b.id);
       continue;

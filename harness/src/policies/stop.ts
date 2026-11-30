@@ -11,20 +11,27 @@ interface Check {
   data?: Record<string, unknown>
 }
 
+const TRIVIAL = /^\s*(true|:|exit\s+0|echo(\s.*)?|printf(\s.*)?)\s*$/
+
 const DONE_CLAIM = /\b(done|fixed|works|working|complete|implemented)\b/i
 
 // D47: a "done" claim after a code edit needs a green bundle from this turn.
 function proofCheck(env: Env, edited: string[], reply: string): Check | null {
   if (!edited.some((p) => !/\.md$/i.test(p))) return null
   if (!DONE_CLAIM.test(reply)) return null
-  const green = q1(
-    env.db,
-    `select 1 as x from journal where session_id = ? and event = 'bundle' and outcome = 'green'
-       and seq > coalesce((select min(seq) from journal where session_id = ? and turn = ?), 0) limit 1`,
-    env.ev.session,
-    env.ev.session,
-    env.turn,
-  )
+  // A green bundle counts only if one of its checks really tests something: `true`, `:`, `echo …`, `exit 0` prove nothing.
+  const green = env.db
+    .query(
+      `select b.verified_json as v from journal j left join bundles b on b.id = json_extract(j.data_json, '$.bundleId')
+        where j.session_id = ? and j.event = 'bundle' and j.outcome = 'green'
+          and j.seq > coalesce((select min(seq) from journal where session_id = ? and turn = ?), 0)`,
+    )
+    .all(env.ev.session, env.ev.session, env.turn)
+    .some((r: any) => {
+      if (!r.v) return true // a bundle row is always written with its journal row; tests may seed the journal alone
+      const cmds: string[] = (JSON.parse(r.v).reruns ?? []).map((x: { command: string }) => x.command)
+      return cmds.some((c) => !TRIVIAL.test(c))
+    })
   return green ? null : { id: "stop-proof", message: "You said it is done, but this turn has no green proof bundle. Call the `verify` tool with the commands that prove it." }
 }
 

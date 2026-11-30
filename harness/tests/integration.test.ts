@@ -264,12 +264,14 @@ describe("stop-proof (D47)", () => {
     const quiet = await decide(ev({ event: "stop", reply: "Changed a.ts.", cwd: r }))
     expect(quiet.outcome).toBe("allow")
 
+    // A check that tests nothing is not proof (decided 2026-11-29): a green `true` bundle still gets sent back.
+    expect((await verify(db, { session: "s1", cwd: r, commands: ["true"] })).verdict).toBe("green")
     const bad = await decide(ev({ event: "stop", reply: "It is done and works.", cwd: r }))
     expect(bad.outcome).toBe("deny")
     expect(bad.ruleId).toBe("stop-proof")
     expect(bad.message).toContain("You said it is done, but this turn has no green proof bundle. Call the `verify` tool with the commands that prove it.")
 
-    const b = await verify(db, { session: "s1", cwd: r, commands: ["true"] })
+    const b = await verify(db, { session: "s1", cwd: r, commands: ["grep -q 'a = 2' a.ts"] })
     expect(b.verdict).toBe("green")
     const good = await decide(ev({ event: "stop", reply: "It is done and works.", cwd: r }))
     expect(good.outcome).toBe("allow")

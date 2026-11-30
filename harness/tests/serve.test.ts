@@ -450,6 +450,24 @@ test("dash2: a red bundle that the same session later passed is superseded, not 
   }
 });
 
+test("dash2: a red no-git bundle (empty sha) that the same session later passed is superseded", async () => {
+  const { ulid } = await import("../src/serve/seed.ts");
+  const d = mkdtempSync(join(tmpdir(), "harness-sup0-"));
+  try {
+    const w = new Database(seedLedger(d), { readwrite: true });
+    const red = w.query("SELECT * FROM bundles WHERE verdict = 'red'").get() as { id: string; session_id: string; worker_id: string };
+    w.query("UPDATE bundles SET head_sha = '' WHERE id = ?").run(red.id);
+    w.query("INSERT INTO bundles (id, worker_id, session_id, head_sha, did_json, works_json, verified_json, verdict, advisory, summary) VALUES (?,?,?,?,?,?,?,?,?,?)")
+      .run(ulid(Date.now() - 60_000, 901), red.worker_id, red.session_id, "", "[]", "{}", "{}", "green", 0.9, "Service is up.");
+    appendJournal(w, { session_id: red.session_id, time: Date.now(), event: "bundle", outcome: "green" });
+    const after = await snapOf(w);
+    expect(after.dash2.items.find((i) => i.id === `bundle:${red.id}`)).toMatchObject({ superseded: true });
+    w.close();
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
 test("dash2: a red head that is an ancestor of a later green head in the same repo is superseded; a side branch is not", async () => {
   const { openLedger } = await import("../src/ledger/db.ts");
   const { ulid } = await import("../src/serve/seed.ts");
