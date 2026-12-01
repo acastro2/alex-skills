@@ -14,7 +14,11 @@ export type ElicitConfirmResult =
   | { status: "unsupported" }
   | { status: "failed"; error: string; response?: string; message: string }
 
-// Plain Accept / Decline MCP form elicitation (no fields). Grants ONLY when r.action === "accept".
+// OpenCode 2.4.3 answers a form with no fields by itself: action "accept" ~50 ms after the request, with no form
+// shown (seen live 2026-12-01, ~30 gh writes). So only a client that shows a fieldless form gets one; every other
+// client must tick a required confirm field, and only accept + confirm === true counts.
+export const plainFormClient = (name: string | undefined): boolean => /^claude/i.test(name ?? "")
+
 export async function elicitConfirm(
   server: Server | undefined,
   message: string,
@@ -22,18 +26,16 @@ export async function elicitConfirm(
 ): Promise<ElicitConfirmResult> {
   if (!server || !server.getClientCapabilities()?.elicitation?.form) return { status: "unsupported" }
 
-  // The form has only Accept and Decline, so the message needs no legend for them.
-  void yesLabel
+  const plain = plainFormClient(server.getClientVersion()?.name)
   const fullMessage = message
   let r: Awaited<ReturnType<Server["elicitInput"]>>
   try {
     r = await server.elicitInput(
       {
         message: fullMessage,
-        requestedSchema: {
-          type: "object",
-          properties: {},
-        },
+        requestedSchema: plain
+          ? { type: "object", properties: {} }
+          : { type: "object", properties: { confirm: { type: "boolean", title: yesLabel } }, required: ["confirm"] },
       },
       { timeout: ELICIT_TIMEOUT_MS },
     )
@@ -41,8 +43,9 @@ export async function elicitConfirm(
     return { status: "failed", error: e instanceof Error ? e.message : String(e), message: fullMessage }
   }
 
-  if (r && r.action === "accept") return { status: "accepted", message: fullMessage }
-  if (r && (r.action === "decline" || r.action === "cancel")) {
+  const confirmed = plain || (r?.content != null && typeof r.content === "object" && r.content.confirm === true)
+  if (r && r.action === "accept" && confirmed) return { status: "accepted", message: fullMessage }
+  if (r && (r.action === "decline" || r.action === "cancel" || r.action === "accept")) {
     return { status: "declined", reason: r.action, response: r.action, message: fullMessage }
   }
   return {

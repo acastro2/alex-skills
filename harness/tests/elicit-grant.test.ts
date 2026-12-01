@@ -40,11 +40,15 @@ interface ElicitParams {
   requestedSchema?: { type?: string; properties?: Record<string, unknown>; required?: string[] }
 }
 
-async function connect(run: Gh, onElicit?: (params: ElicitParams) => ElicitResult | Promise<ElicitResult>) {
+async function connect(
+  run: Gh,
+  onElicit?: (params: ElicitParams) => ElicitResult | Promise<ElicitResult>,
+  clientName = "claude-code",
+) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
   const server = createAgentServer(db, { run })
   const client = new Client(
-    { name: "test-host", version: "1.0.0" },
+    { name: clientName, version: "1.0.0" },
     onElicit ? { capabilities: { elicitation: { form: {} } } } : { capabilities: {} },
   )
   if (onElicit) {
@@ -203,6 +207,29 @@ test("(b) approve_command accept with empty content shows verbatim command and A
     expect(JSON.parse(done!.data_json)).toMatchObject({ code: 0, state: "MERGED" })
     expect(integrity(db).ok).toBe(true)
     expect(verifyChain(db).ok).toBe(true)
+  } finally {
+    await close()
+  }
+})
+
+test("(e) OpenCode gets a required confirm field: its bare auto-accept runs nothing, accept + confirm true runs (seen live 2026-12-01)", async () => {
+  const calls: string[][] = []
+  const fakeGh: Gh = (args) => {
+    calls.push(args)
+    return { code: 0, stdout: "{}", stderr: "" }
+  }
+  const answers: ElicitResult[] = [{ action: "accept", content: {} }, { action: "accept" }, { action: "accept", content: { confirm: true } }]
+  const shown: ElicitParams[] = []
+  const { client, close } = await connect(fakeGh, (p) => (shown.push(p), answers[shown.length - 1]!), "opencode")
+  try {
+    const run = async () =>
+      toolJson(await client.callTool({ name: "approve_command", arguments: { session: "s1", command: "gh repo view o/r --json name" } }))
+    expect((await run()).ok).toBe(false)
+    expect((await run()).ok).toBe(false)
+    expect(calls).toHaveLength(0)
+    expect((await run()).ok).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(shown[0]!.requestedSchema?.required).toEqual(["confirm"])
   } finally {
     await close()
   }
