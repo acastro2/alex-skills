@@ -169,3 +169,102 @@ test("(c) client without elicitation returns fallback naming ask_grant and runs 
     await close()
   }
 })
+
+test("(d) approve_command accept shows verbatim command and ADMIN BYPASS, runs exact argv, and reports post-merge state", async () => {
+  const calls: string[][] = []
+  let received = ""
+  const fakeGh: Gh = (args) => {
+    calls.push(args)
+    if (args[0] === "pr" && args[1] === "view") {
+      return { code: 0, stdout: JSON.stringify({ state: "MERGED", autoMergeRequest: null }), stderr: "" }
+    }
+    return { code: 0, stdout: "Merged pull request #5", stderr: "" }
+  }
+  const { client, close } = await connect(fakeGh, (message) => {
+    received = message
+    return { action: "accept", content: { confirm: true } }
+  })
+  try {
+    const cmd = "gh pr merge 5 -R o/r --merge --admin"
+    const out = toolJson(
+      await client.callTool({
+        name: "approve_command",
+        arguments: { session: "s1", command: cmd, reason: "hotfix" },
+      }),
+    )
+    expect(out.ok).toBe(true)
+    expect(received).toContain(cmd)
+    expect(received).toContain("ADMIN BYPASS")
+    expect(received).toContain("Why: hotfix")
+    expect(calls).toEqual([
+      ["pr", "merge", "5", "-R", "o/r", "--merge", "--admin"],
+      ["pr", "view", "5", "-R", "o/r", "--json", "state,autoMergeRequest"],
+    ])
+    expect(out.message).toContain("MERGED")
+    expect((db.query("select count(*) as n from tokens").get() as { n: number }).n).toBe(0)
+    const approved = db.query("select data_json from journal where event = 'command.approved'").get() as { data_json: string } | null
+    expect(JSON.parse(approved!.data_json)).toMatchObject({
+      command: cmd,
+      argv: ["gh", "pr", "merge", "5", "-R", "o/r", "--merge", "--admin"],
+      message: received,
+    })
+    const done = db.query("select data_json from journal where event = 'command.done'").get() as { data_json: string } | null
+    expect(JSON.parse(done!.data_json)).toMatchObject({ code: 0, state: "MERGED" })
+    expect(integrity(db).ok).toBe(true)
+    expect(verifyChain(db).ok).toBe(true)
+  } finally {
+    await close()
+  }
+})
+
+test("(e) approve_command refuses shell syntax / non-gh without showing a form; decline and confirm:false run nothing", async () => {
+  const calls: string[][] = []
+  let forms = 0
+  const responses: ElicitResult[] = [
+    { action: "decline" },
+    { action: "accept", content: { confirm: false } },
+  ]
+  const fakeGh: Gh = (args) => {
+    calls.push(args)
+    return { code: 0, stdout: "", stderr: "" }
+  }
+  const { client, close } = await connect(fakeGh, () => responses[forms++]!)
+  try {
+    const refused = [
+      "gh pr merge 5; rm -rf ~",
+      "gh pr merge $(x)",
+      "gh pr merge 5 && echo",
+      "echo hi",
+      "gh pr merge 5\necho hi",
+    ]
+    for (const command of refused) {
+      const out = toolJson(
+        await client.callTool({
+          name: "approve_command",
+          arguments: { session: "s1", command },
+        }),
+      )
+      expect(out.ok).toBe(false)
+    }
+    expect(forms).toBe(0)
+    expect(calls).toHaveLength(0)
+
+    for (let i = 0; i < responses.length; i++) {
+      const out = toolJson(
+        await client.callTool({
+          name: "approve_command",
+          arguments: { session: "s1", command: "gh pr merge 5 -R o/r --merge" },
+        }),
+      )
+      expect(out.ok).toBe(false)
+      expect(out.message).toBe("Alex said No. Nothing was run.")
+    }
+    expect(forms).toBe(2)
+    expect(calls).toHaveLength(0)
+    expect((db.query("select count(*) as n from journal where event = 'command.declined'").get() as { n: number }).n).toBe(2)
+    expect((db.query("select count(*) as n from journal where event = 'command.approved'").get() as { n: number }).n).toBe(0)
+    expect(verifyChain(db).ok).toBe(true)
+  } finally {
+    await close()
+  }
+})

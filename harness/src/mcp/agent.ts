@@ -14,6 +14,7 @@ import { verifyChain } from "../ledger/journal.ts"
 import { RULES, mode, seed } from "../ledger/registry.ts"
 import { keepProcess, workstreamUpdate, worktreeNew } from "../worktree/lifecycle.ts"
 import { approvePr, approveRun, askGrant } from "../worktree/approve.ts"
+import { approveCommand } from "../worktree/command.ts"
 import { NEEDS_TOKEN, REPO_RE, mergePr, type Gh } from "../worktree/merge.ts"
 import { elicitGrant, type ElicitGrantArgs } from "./confirm.ts"
 
@@ -150,7 +151,7 @@ export const TOOLS: Tool[] = [
   {
     name: "merge_pr",
     description:
-      "Merge a pull request (rebase when the repo allows it, else squash, else merge commit). Call this tool directly: it asks Alex itself through MCP elicitation and acts on his Yes. If it reports it could not ask Alex, use `ask_grant` (action 'merge', or 'merge-admin' with admin: true) and the question tool, then call this again. Never ask Alex to type MERGE-OK.",
+      "Merge a pull request (rebase when the repo allows it, else squash, else merge commit). Call this tool directly: it asks Alex itself through MCP elicitation and acts on his Yes. If it reports it could not ask Alex, use `ask_grant` (action 'merge', or 'merge-admin' with admin: true) and the question tool, then call this again. Use `approve_command` instead when the repo needs a merge method, queue, or flag `merge_pr` does not handle. Never ask Alex to type MERGE-OK.",
     inputSchema: schema(
       {
         repo: { type: "string", description: "owner/name, e.g. acastro2/alex-skills" },
@@ -410,31 +411,24 @@ export const TOOLS: Tool[] = [
     run: (a, c) => requestRun(c.db, str(a, "name", true)),
   },
   {
-    // Spike (2026-12-01): can this host show Alex an MCP elicitation form? Grants nothing, writes nothing.
-    name: "elicit_probe",
+    name: "approve_command",
     description:
-      "Spike only. Report the MCP client's capabilities and, if it offers elicitation, ask Alex a harmless Yes/No through it and return his answer. Grants nothing.",
-    inputSchema: schema({}),
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    run: async (_a, c) => {
-      const caps = c.server?.getClientCapabilities() ?? null
-      const client = c.server?.getClientVersion() ?? null
-      if (!caps?.elicitation) return { client, capabilities: caps, elicited: false, note: "client does not offer elicitation" }
-      const started = Date.now()
-      try {
-        const r = await c.server!.elicitInput({
-          message: "Harness elicitation probe: tap Yes to prove this form reaches you. Nothing is granted.",
-          requestedSchema: {
-            type: "object",
-            properties: { confirm: { type: "boolean", title: "Yes, the form reached me" } },
-            required: ["confirm"],
-          },
-        })
-        return { client, capabilities: caps, elicited: true, action: r.action, content: r.content ?? null, ms: Date.now() - started }
-      } catch (e) {
-        return { client, capabilities: caps, elicited: false, error: e instanceof Error ? e.message : String(e), ms: Date.now() - started }
-      }
-    },
+      "Run any `gh` write command that needs Alex (merges with any method, --admin, merge queue, PR or workflow approvals, reruns). Pass a single `gh` command with no shell syntax; Alex sees the exact command verbatim in an elicitation form and it runs only on his Yes, in the same call.",
+    inputSchema: schema(
+      {
+        command: {
+          type: "string",
+          description: "Single `gh` command with no shell syntax, e.g. `gh pr merge 940 -R owner/repo --merge --admin`",
+        },
+        reason: {
+          type: "string",
+          description: "Optional short reason shown to Alex under the command",
+        },
+      },
+      ["command"],
+    ),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    run: (a, c) => approveCommand(c.server, c.db, { session: c.session, command: str(a, "command", true), reason: str(a, "reason") }, c.run),
   },
 ]
 
