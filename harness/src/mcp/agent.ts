@@ -20,6 +20,7 @@ type Args = Record<string, unknown>
 interface Ctx {
   db: Database
   session: string
+  server?: Server
 }
 interface Tool {
   name: string
@@ -317,6 +318,33 @@ export const TOOLS: Tool[] = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     run: (a, c) => requestRun(c.db, str(a, "name", true)),
   },
+  {
+    // Spike (2026-12-01): can this host show Alex an MCP elicitation form? Grants nothing, writes nothing.
+    name: "elicit_probe",
+    description:
+      "Spike only. Report the MCP client's capabilities and, if it offers elicitation, ask Alex a harmless Yes/No through it and return his answer. Grants nothing.",
+    inputSchema: schema({}),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    run: async (_a, c) => {
+      const caps = c.server?.getClientCapabilities() ?? null
+      const client = c.server?.getClientVersion() ?? null
+      if (!caps?.elicitation) return { client, capabilities: caps, elicited: false, note: "client does not offer elicitation" }
+      const started = Date.now()
+      try {
+        const r = await c.server!.elicitInput({
+          message: "Harness elicitation probe: tap Yes to prove this form reaches you. Nothing is granted.",
+          requestedSchema: {
+            type: "object",
+            properties: { confirm: { type: "boolean", title: "Yes, the form reached me" } },
+            required: ["confirm"],
+          },
+        })
+        return { client, capabilities: caps, elicited: true, action: r.action, content: r.content ?? null, ms: Date.now() - started }
+      } catch (e) {
+        return { client, capabilities: caps, elicited: false, error: e instanceof Error ? e.message : String(e), ms: Date.now() - started }
+      }
+    },
+  },
 ]
 
 export function createAgentServer(db: Database): Server {
@@ -333,7 +361,7 @@ export function createAgentServer(db: Database): Server {
     try {
       // HARNESS_SESSION wins, so a model cannot name another session's id to borrow its token.
       const session = process.env.HARNESS_SESSION || str(args, "session") || server.getClientVersion()?.name || "unknown"
-      const result = await tool.run(args, { db, session })
+      const result = await tool.run(args, { db, session, server })
       const structured = (typeof result === "object" && result !== null ? result : { result }) as Record<string, unknown>
       return { content: [{ type: "text", text: JSON.stringify(structured, null, 2) }], structuredContent: structured }
     } catch (e) {
