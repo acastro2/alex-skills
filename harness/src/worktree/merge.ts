@@ -59,6 +59,16 @@ export function mergeMethod(repo: string, run: Gh = spawnGh): MergeMethod {
   } catch {}
   return "rebase"
 }
+/** Rule types that apply to a branch (e.g. "merge_queue"). Empty when unreadable. */
+export function branchRules(repo: string, branch: string, run: Gh = spawnGh): string[] {
+  const t = runGhForRepo(repo, ["api", `repos/${repo}/rules/branches/${encodeURIComponent(branch)}`, "--jq", "[.[].type]"], run)
+  try {
+    const v = JSON.parse(t.r.stdout)
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []
+  } catch {
+    return []
+  }
+}
 export const methodWords = (m: MergeMethod) => (m === "rebase" ? "by rebase" : m === "squash" ? "by squash" : "with a merge commit")
 
 export const NEEDS_TOKEN =
@@ -89,22 +99,41 @@ export function mergePr(
     }
   }
 
+  const view = () => {
+    const v = runGhForRepo(a.repo, ["pr", "view", String(a.pr), "--repo", a.repo, "--json", "state,baseRefName,autoMergeRequest"], run)
+    try {
+      const j = JSON.parse(v.r.stdout)
+      return { state: String(j.state ?? "UNKNOWN"), base: typeof j.baseRefName === "string" ? j.baseRefName : "", auto: j.autoMergeRequest != null }
+    } catch {
+      return { state: "UNKNOWN", base: "", auto: false }
+    }
+  }
+  const before = view()
+  if (before.state === "MERGED") {
+    append(db, { session_id: a.session, event: "merge.noop", outcome: "allow", reason: "already merged", data: { ...data, token_id: token } })
+    return { ok: true, message: `${a.repo}#${a.pr} was already merged. Nothing was done.` }
+  }
+  // A base branch that requires a merge queue refuses a direct merge, even with --admin ("Base branch was modified",
+  // seen live 2026-12-01 on builder-hub #958). Enqueue instead: no method flag, GitHub's queue picks it.
+  const queue = before.base !== "" && branchRules(a.repo, before.base, run).includes("merge_queue")
   const method = mergeMethod(a.repo, run)
-  const ghArgs = ["pr", "merge", String(a.pr), "--repo", a.repo, `--${method}`, ...(admin ? ["--admin"] : [])]
+  const ghArgs = queue
+    ? ["pr", "merge", String(a.pr), "--repo", a.repo, "--auto"]
+    : ["pr", "merge", String(a.pr), "--repo", a.repo, `--${method}`, ...(admin ? ["--admin"] : [])]
   const t = runGhForRepo(a.repo, ghArgs, run)
   const r = t.r
-  const who = { ...data, account: t.user ?? "default" }
+  const who = { ...data, account: t.user ?? "default", ...(queue ? { queue: true } : {}) }
   if (r.code === 0) {
     // Exit 0 is not proof: on a protected branch gh can exit 0 having only enabled auto-merge (seen live 2026-11-30,
     // builder-hub #953/#954). Report "Merged" only when GitHub says the PR is MERGED.
-    const v = runGhForRepo(a.repo, ["pr", "view", String(a.pr), "--repo", a.repo, "--json", "state,autoMergeRequest"], run)
-    let state = "UNKNOWN"
-    let auto = false
-    try {
-      const j = JSON.parse(v.r.stdout)
-      state = String(j.state ?? "UNKNOWN")
-      auto = j.autoMergeRequest != null
-    } catch {}
+    const { state, auto } = view()
+    if (queue && state !== "MERGED") {
+      append(db, { session_id: a.session, event: "merge.queued", outcome: "allow", data: { ...who, token_id: token, state } })
+      return {
+        ok: true,
+        message: `QUEUED, not merged yet: ${a.repo}#${a.pr} is in the ${before.base} merge queue; GitHub merges it when the queue's checks pass.${admin ? " Admin bypass does not apply to a merge queue." : ""} Do not report it as merged.`,
+      }
+    }
     if (state === "MERGED") {
       append(db, { session_id: a.session, event: "merge.done", outcome: "allow", data: { ...who, token_id: token } })
       return { ok: true, message: `Merged ${a.repo}#${a.pr} ${methodWords(method)}${admin ? " with --admin" : ""}${t.user ? ` as ${t.user}` : ""}.` }

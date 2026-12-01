@@ -196,9 +196,12 @@ test("(b) rejects No, altered text, extra option, non-root session, expired offe
 test("(c) plain merge token cannot admin-merge; merge-admin passes --admin; approve_run with no token runs nothing", async () => {
   const now = Date.now()
   const calls: string[][] = []
+  let isMerged = false
   const fakeGh: Gh = (args) => {
     if (args[0] === "auth") return { code: 0, stdout: "tok-acastro2\n", stderr: "" }
-    if (args[1] === "view") return { code: 0, stdout: '{"state":"MERGED"}', stderr: "" }
+    if (args[1] === "view") return { code: 0, stdout: JSON.stringify({ state: isMerged ? "MERGED" : "OPEN", baseRefName: "main" }), stderr: "" }
+    if (args[0] === "api" && args[1]?.includes("/rules/branches/")) return { code: 0, stdout: "[]", stderr: "" }
+    if (args[1] === "merge") isMerged = true
     if (args[0] === "api" && /^repos\/[^/]+\/[^/]+$/.test(args[1] ?? "")) return { code: 0, stdout: "[true,true,true]", stderr: "" }
     calls.push(args)
     if (args[0] === "api" && args[1]?.includes("pending_deployments") && !args.includes("POST")) {
