@@ -3,7 +3,7 @@
 //        [--no-mcp] [--mcp-project <dir>] [--opencode-config <path>]
 import { existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync, copyFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { HARNESS_ID_FLAG, MANIFEST, type ManifestEntry } from "./manifest.ts"
 
 type Json = Record<string, any>
@@ -89,9 +89,15 @@ export function applyHooks(current: Json, entries: ManifestEntry[], bun: string,
 }
 
 /** The stable pointer that follows every apply, when it exists. Keeps the host config from changing per apply. */
+// root is <state>/applied/<sha>/harness and current points at <state>/applied/<sha>. Use the pointer only when
+// it resolves to this very root, so a hand run of another copy keeps its own path.
 export function pinRoot(root: string): string {
-  const cur = join(dirname(dirname(root)), "current")
-  return existsSync(cur) ? cur : root
+  const cur = join(dirname(dirname(dirname(root))), "current", basename(root))
+  try {
+    return realpathSync(cur) === realpathSync(root) ? cur : root
+  } catch {
+    return root
+  }
 }
 
 export function pluginSource(root: string): string {
