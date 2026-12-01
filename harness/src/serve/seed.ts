@@ -118,7 +118,7 @@ export function seedLedger(stateDir: string, now = Date.now()): string {
   j(s3, 12, "session.stuck", { turn: 3, outcome: "stuck", reason: "5 nudges in one turn with no progress" });
   j(s4, 14, "egress.warning", { turn: 1, rule_id: "egress-guard", outcome: "warn", reason: "Argument over 2000 characters sent to exa_web_search_exa" });
   const mergeTok = ulid(now - 20 * MIN, 504);
-  const mergeGrant = j(s1, 20, "grant", { turn: 3, outcome: "grant", reason: "MERGE-OK 214 typed by Alex", data: { kind: "merge", pr: 214, token_id: mergeTok } });
+  const mergeGrant = j(s1, 20, "grant", { turn: 3, outcome: "grant", reason: "Merge grant for PR 214", data: { kind: "merge", pr: 214, token_id: mergeTok } });
   j(s1, 19, "watch.wake", { turn: 3, outcome: "ok", reason: "PR 214 merged", data: { kind: "pr", pr: 214 } });
   j(s5, 8, "watch.wake", { turn: 1, outcome: "ok", reason: "CI red on alex-skills#219", data: { kind: "ci" } });
   for (let i = 0; i < 6; i++) j(s1, 45 - i * 6, "prompt", { turn: 2 + i, prompt_text: ["merged", "link?", "what now?", "continue", "ok go", "show me the diff"][i], data: { steering: i < 4 ? 1 : 0 } });

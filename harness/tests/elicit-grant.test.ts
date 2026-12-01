@@ -1,4 +1,4 @@
-// MCP elicitation grants: direct client->server confirmation, strict acceptance, and ask_grant fallback.
+// MCP elicitation grants: direct client->server plain Accept / Decline confirmation for harness_apply and approve_command.
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
@@ -7,11 +7,12 @@ import { join } from "node:path"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { ElicitRequestSchema, type ElicitResult } from "@modelcontextprotocol/sdk/types.js"
-import { openLedger } from "../src/ledger/db.ts"
+import { requestApply } from "../src/ledger/authority.ts"
+import { openLedger, setMeta } from "../src/ledger/db.ts"
 import { integrity } from "../src/ledger/integrity.ts"
 import { verifyChain } from "../src/ledger/journal.ts"
 import { createAgentServer } from "../src/mcp/agent.ts"
-import type { Gh } from "../src/worktree/merge.ts"
+import { accountFor, type Gh } from "../src/worktree/merge.ts"
 
 let dir: string
 let db: Database
@@ -34,20 +35,12 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-function fakeMergeGh(merges: string[][]): Gh {
-  let merged = false
-  return (args) => {
-    if (args[0] === "auth") return { code: 0, stdout: "tok-acastro2\n", stderr: "" }
-    if (args[1] === "view") return { code: 0, stdout: JSON.stringify({ state: merged ? "MERGED" : "OPEN", baseRefName: "main" }), stderr: "" }
-    if (args[0] === "api" && args[1]?.includes("/rules/branches/")) return { code: 0, stdout: "[]", stderr: "" }
-    if (args[0] === "api" && /^repos\/[^/]+\/[^/]+$/.test(args[1] ?? "")) return { code: 0, stdout: "[true,true,true]", stderr: "" }
-    if (args[1] === "merge") merged = true
-    merges.push(args)
-    return { code: 0, stdout: "", stderr: "" }
-  }
+interface ElicitParams {
+  message: string
+  requestedSchema?: { type?: string; properties?: Record<string, unknown>; required?: string[] }
 }
 
-async function connect(run: Gh, onElicit?: (message: string) => ElicitResult | Promise<ElicitResult>) {
+async function connect(run: Gh, onElicit?: (params: ElicitParams) => ElicitResult | Promise<ElicitResult>) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
   const server = createAgentServer(db, { run })
   const client = new Client(
@@ -55,7 +48,7 @@ async function connect(run: Gh, onElicit?: (message: string) => ElicitResult | P
     onElicit ? { capabilities: { elicitation: { form: {} } } } : { capabilities: {} },
   )
   if (onElicit) {
-    client.setRequestHandler(ElicitRequestSchema, async (req) => onElicit(req.params.message))
+    client.setRequestHandler(ElicitRequestSchema, async (req) => onElicit(req.params as ElicitParams))
   }
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
   return {
@@ -67,49 +60,97 @@ async function connect(run: Gh, onElicit?: (message: string) => ElicitResult | P
   }
 }
 
-function toolJson(res: Awaited<ReturnType<Client["callTool"]>>): { ok: boolean; message: string } {
+function toolJson(res: Awaited<ReturnType<Client["callTool"]>>): { ok: boolean; message?: string; reason?: string } {
   const text = ((res as { content?: { type: string; text?: string }[] }).content ?? []).find((c) => c.type === "text")?.text ?? "{}"
-  return ((res as { structuredContent?: unknown }).structuredContent ?? JSON.parse(text)) as { ok: boolean; message: string }
+  return ((res as { structuredContent?: unknown }).structuredContent ?? JSON.parse(text)) as { ok: boolean; message?: string; reason?: string }
 }
 
-test("(a) accept+confirm:true runs admin merge once, records channel elicit, and spends the token", async () => {
-  const merges: string[][] = []
-  let received = ""
-  const { client, close } = await connect(fakeMergeGh(merges), (message) => {
-    received = message
-    return { action: "accept", content: { confirm: true } }
-  })
+const noopGh: Gh = () => ({ code: 0, stdout: "", stderr: "" })
+
+test("(a) harness_apply: accept with empty content mints channel elicit grant; decline, cancel, and unsupported clients mint nothing", async () => {
+  const sha = "deadbeef".repeat(5)
+  const digest = "12345678".repeat(8)
+  const reqId = requestApply(db, { session: "s1", sha, digest, review: "test review" })
+  setMeta(db, `request_repo:${reqId}`, join(dir, "no-repo"))
+
+  // 1. Client without elicitation returns page / CLI fallback and mints nothing.
+  const noElicit = await connect(noopGh)
   try {
     const out = toolJson(
-      await client.callTool({
-        name: "merge_pr",
-        arguments: { session: "s1", repo: "acastro2/alex-skills", pr: 42, admin: true },
+      await noElicit.client.callTool({
+        name: "harness_apply",
+        arguments: { session: "s1", request_id: reqId },
       }),
     )
-    expect(out.ok).toBe(true)
-    expect(merges).toEqual([["pr", "merge", "42", "--repo", "acastro2/alex-skills", "--rebase", "--admin"]])
-    expect(received).toContain("acastro2/alex-skills#42")
-    expect(received).toContain("ADMIN BYPASS")
+    expect(out.ok).toBe(false)
+    expect(out.message).toContain("harness page")
+    expect(out.message).toContain("harness approve deadbeef")
+    expect((db.query("select count(*) as n from tokens").get() as { n: number }).n).toBe(0)
+  } finally {
+    await noElicit.close()
+  }
 
-    const tokens = db.query("select id, kind, target, pr, used_at from tokens").all() as {
+  // 2. decline and cancel mint nothing; accept with empty content mints one channel:"elicit" grant.
+  const received: ElicitParams[] = []
+  const responses: ElicitResult[] = [
+    { action: "decline" },
+    { action: "cancel" },
+    { action: "accept", content: {} },
+  ]
+  let idx = 0
+  const { client, close } = await connect(noopGh, (params) => {
+    received.push(params)
+    return responses[idx++]!
+  })
+  try {
+    for (let i = 0; i < 2; i++) {
+      const out = toolJson(
+        await client.callTool({
+          name: "harness_apply",
+          arguments: { session: "s1", request_id: reqId },
+        }),
+      )
+      expect(out.ok).toBe(false)
+      expect(out.message).toBe("Alex said No. Nothing was done.")
+    }
+    expect((db.query("select count(*) as n from tokens").get() as { n: number }).n).toBe(0)
+    expect((db.query("select count(*) as n from journal where event = 'elicit.declined'").get() as { n: number }).n).toBe(2)
+
+    const accepted = toolJson(
+      await client.callTool({
+        name: "harness_apply",
+        arguments: { session: "s1", request_id: reqId },
+      }),
+    )
+    // Passed the grant gate into apply(), which stopped safely at the missing temp repo without spending or touching host config.
+    expect(accepted.reason).toContain("commit deadbeef is not readable")
+
+    const shown = received[2]!
+    expect(Object.keys(shown.requestedSchema?.properties ?? {})).toEqual([])
+    expect(shown.requestedSchema?.required).toBeUndefined()
+    expect(shown.message).toContain("deadbeef")
+    expect(shown.message).toContain("12345678")
+    expect(shown.message).toContain("Accept = Yes, apply. Decline = do nothing.")
+
+    const tokens = db.query("select id, kind, request_id, target from tokens").all() as {
       id: string
       kind: string
+      request_id: string | null
       target: string | null
-      pr: number | null
-      used_at: number | null
     }[]
     expect(tokens).toHaveLength(1)
-    expect(tokens[0]).toMatchObject({ kind: "merge", target: "merge-admin acastro2/alex-skills#42", pr: 42 })
-    expect(tokens[0]!.used_at).not.toBeNull()
+    expect(tokens[0]).toMatchObject({ kind: "harness", request_id: reqId, target: `harness-apply ${reqId}` })
 
     const grantRow = db
       .query("select data_json from journal where event = 'grant' order by seq desc limit 1")
       .get() as { data_json: string } | null
     expect(JSON.parse(grantRow!.data_json)).toMatchObject({
       channel: "elicit",
-      target: "merge-admin acastro2/alex-skills#42",
+      kind: "harness",
+      request_id: reqId,
+      target: `harness-apply ${reqId}`,
       token_id: tokens[0]!.id,
-      message: received,
+      message: shown.message,
     })
     expect(integrity(db).ok).toBe(true)
     expect(verifyChain(db).ok).toBe(true)
@@ -118,61 +159,9 @@ test("(a) accept+confirm:true runs admin merge once, records channel elicit, and
   }
 })
 
-test("(b) decline, cancel, accept+confirm:false, and accept+confirm:'true' never run gh merge and leave no token", async () => {
-  const merges: string[][] = []
-  const responses: ElicitResult[] = [
-    { action: "decline" },
-    { action: "cancel" },
-    { action: "accept", content: { confirm: false } },
-    { action: "accept", content: { confirm: "true" as unknown as boolean } },
-  ]
-  let idx = 0
-  const { client, close } = await connect(fakeMergeGh(merges), () => responses[idx++]!)
-  try {
-    for (let i = 0; i < responses.length; i++) {
-      const out = toolJson(
-        await client.callTool({
-          name: "merge_pr",
-          arguments: { session: "s1", repo: "acastro2/alex-skills", pr: 42 },
-        }),
-      )
-      expect(out.ok).toBe(false)
-      if (i < 3) expect(out.message).toBe("Alex said No. Nothing was done.")
-    }
-    expect(merges).toHaveLength(0)
-    expect((db.query("select count(*) as n from tokens").get() as { n: number }).n).toBe(0)
-    expect((db.query("select count(*) as n from journal where event = 'elicit.declined'").get() as { n: number }).n).toBe(3)
-    expect((db.query("select count(*) as n from journal where event = 'elicit.failed'").get() as { n: number }).n).toBe(1)
-    expect(integrity(db).ok).toBe(true)
-    expect(verifyChain(db).ok).toBe(true)
-  } finally {
-    await close()
-  }
-})
-
-test("(c) client without elicitation returns fallback naming ask_grant and runs nothing", async () => {
-  const merges: string[][] = []
-  const { client, close } = await connect(fakeMergeGh(merges))
-  try {
-    const out = toolJson(
-      await client.callTool({
-        name: "merge_pr",
-        arguments: { session: "s1", repo: "acastro2/alex-skills", pr: 42 },
-      }),
-    )
-    expect(out.ok).toBe(false)
-    expect(out.message).toContain("ask_grant")
-    expect(out.message).toContain("question tool")
-    expect(merges).toHaveLength(0)
-    expect((db.query("select count(*) as n from tokens").get() as { n: number }).n).toBe(0)
-  } finally {
-    await close()
-  }
-})
-
-test("(d) approve_command accept shows verbatim command and ADMIN BYPASS, runs exact argv, and reports post-merge state", async () => {
+test("(b) approve_command accept with empty content shows verbatim command and ADMIN BYPASS, runs exact argv, and reports post-merge state", async () => {
   const calls: string[][] = []
-  let received = ""
+  let received: ElicitParams | null = null
   const fakeGh: Gh = (args) => {
     calls.push(args)
     if (args[0] === "pr" && args[1] === "view") {
@@ -180,9 +169,9 @@ test("(d) approve_command accept shows verbatim command and ADMIN BYPASS, runs e
     }
     return { code: 0, stdout: "Merged pull request #5", stderr: "" }
   }
-  const { client, close } = await connect(fakeGh, (message) => {
-    received = message
-    return { action: "accept", content: { confirm: true } }
+  const { client, close } = await connect(fakeGh, (params) => {
+    received = params
+    return { action: "accept", content: {} }
   })
   try {
     const cmd = "gh pr merge 5 -R o/r --merge --admin"
@@ -193,9 +182,12 @@ test("(d) approve_command accept shows verbatim command and ADMIN BYPASS, runs e
       }),
     )
     expect(out.ok).toBe(true)
-    expect(received).toContain(cmd)
-    expect(received).toContain("ADMIN BYPASS")
-    expect(received).toContain("Why: hotfix")
+    expect(Object.keys(received!.requestedSchema?.properties ?? {})).toEqual([])
+    expect(received!.requestedSchema?.required).toBeUndefined()
+    expect(received!.message).toContain(cmd)
+    expect(received!.message).toContain("ADMIN BYPASS")
+    expect(received!.message).toContain("Why: hotfix")
+    expect(received!.message).toContain("Accept = Yes, run it. Decline = do nothing.")
     expect(calls).toEqual([
       ["pr", "merge", "5", "-R", "o/r", "--merge", "--admin"],
       ["pr", "view", "5", "-R", "o/r", "--json", "state,autoMergeRequest"],
@@ -206,7 +198,7 @@ test("(d) approve_command accept shows verbatim command and ADMIN BYPASS, runs e
     expect(JSON.parse(approved!.data_json)).toMatchObject({
       command: cmd,
       argv: ["gh", "pr", "merge", "5", "-R", "o/r", "--merge", "--admin"],
-      message: received,
+      message: received!.message,
     })
     const done = db.query("select data_json from journal where event = 'command.done'").get() as { data_json: string } | null
     expect(JSON.parse(done!.data_json)).toMatchObject({ code: 0, state: "MERGED" })
@@ -217,13 +209,10 @@ test("(d) approve_command accept shows verbatim command and ADMIN BYPASS, runs e
   }
 })
 
-test("(e) approve_command refuses shell syntax / non-gh without showing a form; decline and confirm:false run nothing", async () => {
+test("(c) approve_command refuses shell syntax / non-gh without showing a form; decline and cancel run nothing", async () => {
   const calls: string[][] = []
   let forms = 0
-  const responses: ElicitResult[] = [
-    { action: "decline" },
-    { action: "accept", content: { confirm: false } },
-  ]
+  const responses: ElicitResult[] = [{ action: "decline" }, { action: "cancel" }]
   const fakeGh: Gh = (args) => {
     calls.push(args)
     return { code: 0, stdout: "", stderr: "" }
@@ -268,6 +257,44 @@ test("(e) approve_command refuses shell syntax / non-gh without showing a form; 
     expect((db.query("select count(*) as n from journal where event = 'command.declined'").get() as { n: number }).n).toBe(2)
     expect((db.query("select count(*) as n from journal where event = 'command.approved'").get() as { n: number }).n).toBe(0)
     expect(verifyChain(db).ok).toBe(true)
+  } finally {
+    await close()
+  }
+})
+
+test("(d) approve_command routes acastro2 repos through the acastro2 token and other repos through the default account", async () => {
+  expect(accountFor("acastro2/alex-skills")).toBe("acastro2")
+  expect(accountFor("ChamberlainGroup-myQ-Shared/builder-hub")).toBeNull()
+
+  const seen: { args: string[]; token?: string }[] = []
+  const fakeGh: Gh = (args, env) => {
+    if (args[0] === "auth") return { code: 0, stdout: "tok-acastro2\n", stderr: "" }
+    if (args[0] === "pr" && args[1] === "view") {
+      return { code: 0, stdout: JSON.stringify({ state: "MERGED", autoMergeRequest: null }), stderr: "" }
+    }
+    seen.push({ args, token: env?.GH_TOKEN })
+    return { code: 0, stdout: "", stderr: "" }
+  }
+  const { client, close } = await connect(fakeGh, () => ({ action: "accept", content: {} }))
+  try {
+    const r1 = toolJson(
+      await client.callTool({
+        name: "approve_command",
+        arguments: { session: "s1", command: "gh pr merge 3 -R acastro2/alex-skills --rebase" },
+      }),
+    )
+    expect(r1.ok).toBe(true)
+    expect(r1.message).toContain("as acastro2")
+    expect(seen.at(-1)?.token).toBe("tok-acastro2")
+
+    const r2 = toolJson(
+      await client.callTool({
+        name: "approve_command",
+        arguments: { session: "s1", command: "gh pr merge 4 -R acme/thing --rebase" },
+      }),
+    )
+    expect(r2.ok).toBe(true)
+    expect(seen.at(-1)?.token).toBeUndefined()
   } finally {
     await close()
   }

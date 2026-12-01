@@ -2,12 +2,12 @@
 // authority module as channel "page". If that module is not there, the action returns 503.
 //
 // What each action does once the authority module accepts it:
-//   merge, apply  authority.command mints the grant token (`MERGE-OK <pr>`, `HARNESS-OK <sha8> <digest8>`).
+//   apply         authority.command mints the grant token (`HARNESS-OK <sha8> <digest8>`).
 //   off, on       authority.command flips the kill switch.
 //   on <rule>, wrong  authority.command parses the line; the page then writes the journal row that records it.
 //   rollback      authority.command accepts it, then apply.rollback restores the previous applied tree.
 //   answer        NEVER goes through authority.command (O13): the text is stored as `question.answered`,
-//                 so `MERGE-OK 1` typed into an answer is only text.
+//                 so `HARNESS-OK ...` typed into an answer is only text.
 //   run-job       jobs.requestRun: a `job.requested` row the running jobs runner picks up.
 import type { Database } from "bun:sqlite";
 import { append, upsertSession } from "../ledger/journal.ts";
@@ -89,13 +89,8 @@ export function buildPlan(db: Database, action: ActionName, rawArgs: unknown): P
       if (rule && !db.query("SELECT 1 AS ok FROM rules WHERE id = ?").get(rule)) return bad("Unknown rule.");
       return plan(rule ? `harness on ${rule}` : "harness on", rule ? { rule } : {});
     }
-    case "merge": {
-      const pr = int(a.pr);
-      const session = str(a.session_id, 64);
-      if (!pr || !session) return bad("`merge` needs a PR number and the session_id that will merge it.");
-      if (!db.query("SELECT 1 AS ok FROM sessions WHERE id = ?").get(session)) return bad("Unknown session.");
-      return plan(`MERGE-OK ${pr}`, { pr, session_id: session }, session);
-    }
+    case "merge":
+      return { status: 410, body: { error: "Page merge grants were removed; merges go through `approve_command`." } };
     case "apply": {
       const id = str(a.request_id, 64);
       const req = id ? (db.query("SELECT sha, digest, state FROM requests WHERE id = ?").get(id) as { sha: string; digest: string; state: string } | null) : null;

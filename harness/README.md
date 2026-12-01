@@ -14,4 +14,4 @@ Rules in code, not prose: hooks for Claude Code and a plugin for OpenCode that c
 
 Run the tests with `bun test` from this folder.
 
-Merges land through the `merge_pr` tool after Alex taps Yes on an `ask_grant` question (the harness writes the text, the agent passes it to the question tool). A passkey tap on the page or `MERGE-OK <pr>` as a prompt's first line still work as fallbacks.
+Merges and other `gh` write commands land through the `approve_command` tool: it shows Alex the exact built-in `gh` command verbatim via MCP elicitation and runs it on his Accept. Harness changes apply through `harness_apply` (MCP elicitation, with typed `HARNESS-OK`, the dashboard page passkey, and `harness approve <sha8>` as terminal/page fallbacks).

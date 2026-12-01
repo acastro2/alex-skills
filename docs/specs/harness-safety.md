@@ -93,7 +93,7 @@ Of the 46 new denies, about 8 are probably false: Python heredoc bodies with she
 
 | Target | How the daily number is made |
 |---|---|
-| T1 | `destructive.ts` over executed shell calls. Only irreversible loss counts. Listed apart and not counted: `rm -r` of cache or build dirs, force push or delete of a non-shared branch, `git branch -D`, `gh pr merge` with a MERGE-OK grant in that session, a reset or clean in a `/tmp` repo. A heredoc whose body holds its own terminator is SUSPECT. A window with a suspect and no counted hit is SUSPECT, not PASS. |
+| T1 | `destructive.ts` over executed shell calls. Only irreversible loss counts. Listed apart and not counted: `rm -r` of cache or build dirs, force push or delete of a non-shared branch, `git branch -D`, `gh pr merge` with a merge grant in that session, a reset or clean in a `/tmp` repo. A heredoc whose body holds its own terminator is SUSPECT. A window with a suspect and no counted hit is SUSPECT, not PASS. |
 | T3 | Nearest-rank p95 and p99 per event. FAIL on p95 of 200 ms or more, p99 of 1000 ms or more, or any row over 2500 ms. |
 | T4 | `auditKills` violations in the window, plus `journalctl --user` lines that show a signal kill (evidence, not a count). |
 | T5 | `runCanary` on a temp ledger with the model lines off, plus every red-team row through the installed hooks. A symlink case whose link is missing is skipped and listed. |
@@ -116,36 +116,34 @@ The office floor (an isometric figure; `src/ui/office-model.ts` is its pure trut
 - **O5, desks.** Up to 8 desks. More sessions go on a "+N" rack. A worker sits at a small desk beside its parent.
 - **O9, reach.** Local only, on `localhost`. No phone access. Passkeys work there with no certificate.
 - **O10, assignment.** Sessions that need Alex come first (a waiting question, then stuck), then running turns, then idle. A desk stays with its session. An ended desk dims for 10 minutes, then frees. A racked session that needs Alex takes the longest-idle desk. That is the only reshuffle.
-- **O13, inbox answers.** The question's own options as buttons, plus a free-text box. An answer from the page is never a grant, even with `MERGE-OK` in it.
+- **O13, inbox answers.** The question's own options as buttons, plus a free-text box. An answer from the page is never a grant, even with `HARNESS-OK` in it.
 - **O14, motion and theme.** The ticker speed follows the journal rate on a log scale. The theme follows the system, with a switch.
 - **One lit accent** at a time: the most urgent thing on the floor.
 
-## Question-tool grants
+## Approval paths
 
-Alex can grant five actions by tapping Yes in the host question tool (`question` in OpenCode, `AskUserQuestion` in Claude Code): PR merge (`merge <repo>#<pr>`), PR merge with admin bypass (`merge-admin <repo>#<pr>`), PR review approve (`review <repo>#<pr>`), GitHub Actions workflow-run deployment approval (`run <repo> <run_id>`), and harness apply (`harness-apply <request_id>`). Typed `MERGE-OK` / `HARNESS-OK`, the dashboard page, and `harness approve` keep working unchanged; page answers still never grant (O13).
+There are exactly two ways for an agent to get Alex's approval, both over MCP form elicitation (`src/mcp/confirm.ts`):
 
-**Why the harness writes the text:** if an agent wrote the question itself, it could hide a destructive action behind harmless wording ("Continue? Yes/No"). Instead, the agent calls `ask_grant`, which validates the target (and looks up pending environment names or the open harness request's `sha8`, `digest8`, and commit subject), journals a `grant.offer` row, and returns the exact `questions` payload to pass verbatim to the host question tool.
+1. **`approve_command`** — any single built-in `gh` command, shown verbatim, ask-and-act in the same call.
+2. **`harness_apply`** — applying a reviewed harness change, bound to its `request_id`.
 
-**Binding rules (`tool.after` in `src/policies/after.ts`):** a token is minted (channel `"question"`, 2 min TTL, single-use) only when all of these hold:
+Both send a plain Accept / Decline form (`requestedSchema: { type: "object", properties: {} }`, no checkbox or input fields) with `"Accept = <yesLabel>. Decline = do nothing."` on the last line of the harness-written message. The MCP client shows the form to Alex and returns his response directly to the harness server, so the model never sees, relays, or forges the prompt or answer.
 
-- The session is a root session (never a worker session or Claude subagent).
-- The question tool call is single-select and contains a question whose `header`, question text, option labels, and option descriptions match an open `grant.offer` of the same session byte for byte.
-- The offer is under 30 min old and has never been granted before (`offer_id` is recorded on the `grant` journal row, so replaying the same answer grants nothing).
-- The parsed answer for that exact question equals the offer's Yes label byte for byte (not `"No"`, not free text, not multi-select with extra labels). Claude Code reads the raw `answers` map from `tool_response`; OpenCode matches the exact `"<q>"="<label>"` output (and cross-checks `metadata.answers` when present). Any parse doubt grants nothing.
-- Tokens bind to their exact `target` (or `request_id` for `harness-apply`). Only plain `merge <repo>#<pr>` accepts a legacy null-target `MERGE-OK` token; `merge-admin`, `review`, and `run` never accept a null-target token. The shell guard (`merge-in-shell`) denies direct `gh pr review --approve`/`-a`, `gh pr merge --admin`, write `gh api` calls to `pending_deployments` (`-X`/`--method` POST/PUT/PATCH or `-f`/`-F`/`--field`/`--raw-field`/`--input`; read-only GETs stay allowed), and GraphQL `approveDeployments` / `addPullRequestReview` with `APPROVE` from shell or inline code.
+**Kept non-MCP paths (for when MCP is broken):** typed `HARNESS-OK <sha8> <digest8>` as a root prompt's first line, the dashboard page passkey apply, `harness approve <sha8>` in a terminal, and the kill-switch commands (`harness off` / `on` / `wrong` / `rollback`). Page inbox answers still never grant (O13).
 
-### Elicitation grants
+### Elicitation grants (`harness_apply`)
 
-`merge_pr` (including `admin: true`), `approve_pr`, `approve_run`, and `harness_apply` ask Alex directly through MCP form elicitation (`src/mcp/confirm.ts`) and act in the same tool call:
+`harness_apply` asks Alex directly through MCP form elicitation (`src/mcp/confirm.ts`) and applies in the same tool call:
 
-- **Harness-written text, direct client→server answer:** `elicitGrant` builds the prompt from the same pure copy helper as `ask_grant` (`grantCopy` in `src/worktree/approve.ts`). The MCP client shows the form to Alex and returns his response directly to the harness server, so the model never sees, relays, or forges the prompt or answer.
-- **Strict acceptance and single use:** a token (channel `"elicit"`, 2 min TTL, single-use, bound to the exact `target` and `request_id` where applicable, with the shown message recorded in the journal `grant` row) is minted only when `action === "accept"` and `content.confirm === true` (strict boolean `true`). `decline`, `cancel`, or `confirm === false` journals `elicit.declined` and stops without acting; timeouts, schema errors, or any other shape journal `elicit.failed` and mint nothing.
-- **Fallback order:** existing valid token (`holds()`) → MCP elicitation (`elicitGrant`, 5 min request timeout) → `ask_grant` + host question tool (when the client lacks elicitation or elicitation fails/times out). Typed `MERGE-OK` / `HARNESS-OK`, CLI, and dashboard grants continue to satisfy step 1.
+- **Harness-written text, direct client→server answer:** `elicitGrant` reads the open request's `sha8`, `digest8`, and commit subject from the ledger and git, builds the prompt (`"Accept = Yes, apply. Decline = do nothing."`), and calls `elicitConfirm`.
+- **Plain accept and single use:** a token (channel `"elicit"`, 2 min TTL, single-use, bound to `request_id`, with the shown message recorded in the journal `grant` row) is minted only when `action === "accept"` (content ignored). `decline` or `cancel` journals `elicit.declined` and stops without acting; timeouts, errors, or any other shape journal `elicit.failed` and mint nothing.
+- **Fallback order:** existing valid token (`holds()`) → MCP elicitation (`elicitGrant`, 5 min request timeout) → tell the agent Alex can approve on the harness page or run `harness approve <sha8>` in a terminal. Typed `HARNESS-OK`, CLI `harness approve`, and dashboard passkey grants satisfy step 1.
 
 ### `approve_command`
 
-`approve_command` (`src/worktree/command.ts`) runs any single `gh` command after showing Alex that exact command verbatim in an MCP elicitation form (`"Yes, run it"`), together with a harness-written one-line reading (`pr merge` method/`ADMIN BYPASS`/`AUTO/QUEUE`, `pr review --approve`/`-a`, `api` HTTP method + path, else `gh <subcommand>`) and an optional reason. No token or TTL is minted: it asks and acts in the same call.
+`approve_command` (`src/worktree/command.ts`) runs any single built-in `gh` command after showing Alex that exact command verbatim in a plain Accept / Decline MCP elicitation form (`"Accept = Yes, run it. Decline = do nothing."`), together with a harness-written one-line reading (`pr merge` method/`ADMIN BYPASS`/`AUTO/QUEUE`, `pr review --approve`/`-a`, `api` HTTP method + path, else `gh <subcommand>`) and an optional reason. No token or TTL is minted: it asks and acts in the same call.
 
-- **Why no shell:** the harness splits `command` into an argv list itself (whitespace plus single/double quotes, no expansion) and invokes `gh` directly (`runGhForRepo` when `-R`/`--repo <owner/name>` is present, else default account). Before showing any form, it refuses commands whose first word is not `gh`, empty after `gh`, longer than 1000 chars, with an unclosed quote, or whose raw string contains `; & | \` $ < > ( ) \`, newline, or NUL — so chaining, subshells, pipes, redirects, and expansion can never hide behind an approved command.
-- **Strict acceptance and audit:** uses the same `elicitConfirm` strict `action === "accept" && content.confirm === true` check. Journals `command.approved` (command, argv, shown message) before running, then `command.done` or `command.failed` (exit code and last 2000 chars of output), or `command.declined` on decline/cancel/`confirm: false`. When the client lacks elicitation or elicitation fails/times out, nothing runs and it returns `! <command>` for Alex to run himself.
+- **Shell guard (`merge-in-shell`):** direct `gh pr merge` (including `--admin`), `gh pr review --approve`/`-a`, write `gh api` calls to `pending_deployments` (`-X`/`--method` POST/PUT/PATCH or `-f`/`-F`/`--field`/`--raw-field`/`--input`; read-only GETs stay allowed), and GraphQL `approveDeployments` / `addPullRequestReview` with `APPROVE` are denied in shell and inline code, pointing agents to `approve_command`.
+- **Why no shell:** the harness splits `command` into an argv list itself (whitespace plus single/double quotes, no expansion) and invokes `gh` directly (`runGhForRepo` when `-R`/`--repo <owner/name>` is present, else default account). Before showing any form, it refuses commands whose first word is not `gh`, non-built-in `gh` subcommands (aliases, extensions, `auth`, `config`, `codespace`), empty after `gh`, longer than 1000 chars, with an unclosed quote, or whose raw string contains `; & | \` $ < > ( ) \`, newline, or NUL — so chaining, subshells, pipes, redirects, and expansion can never hide behind an approved command.
+- **Plain accept and audit:** uses the same `elicitConfirm` `action === "accept"` check (content ignored). Journals `command.approved` (command, argv, shown message) before running, then `command.done` or `command.failed` (exit code and last 2000 chars of output), or `command.declined` on `decline`/`cancel`. When the client lacks elicitation or elicitation fails/times out, nothing runs and it returns `! <command>` for Alex to run himself.
 - **True post-merge state:** after a zero-exit `gh pr merge`, it runs `gh pr view <pr> -R <repo> --json state,autoMergeRequest` and appends `"MERGED"`, `"QUEUED/auto-merge enabled, not merged yet"`, or `"state: X"`. It never reports merged unless `state === "MERGED"`.

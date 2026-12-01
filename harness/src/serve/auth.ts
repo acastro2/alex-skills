@@ -1,6 +1,6 @@
 // Page auth (D61, O9): a WebAuthn passkey on localhost.
 // Registration opens only while page_auth is empty. A login gives a 30-minute cookie session for read views,
-// answers and `wrong`. merge, apply, off, on and rollback each need a fresh assertion, bound to that action
+// answers and `wrong`. apply, off, on and rollback each need a fresh assertion, bound to that action
 // and its arguments, used once.
 import type { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
@@ -32,7 +32,7 @@ export const cookieName = (req?: Request): string => {
 }
 
 /** Actions that need a fresh passkey assertion. Anything else needs only the session. */
-export const FRESH_ACTIONS = new Set(["merge", "apply", "off", "on", "rollback"]);
+export const FRESH_ACTIONS = new Set(["apply", "off", "on", "rollback"]);
 
 type Challenge =
   | { kind: "register"; challenge: string; exp: number }

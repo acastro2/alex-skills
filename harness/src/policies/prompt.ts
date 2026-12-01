@@ -17,12 +17,7 @@ export function handlePrompt(env: Env): PromptResult {
   const out: PromptResult["out"] = {}
 
   if (cmd.kind === "grant") {
-    const line = text.split(/\r?\n/, 1)[0].trim()
-    context.push(
-      cmd.grant === "merge"
-        ? `harness: merge grant for PR ${/(\d+)$/.exec(line)?.[1] ?? "?"} recorded, valid 30 min.`
-        : "harness: apply grant recorded, valid 30 min.",
-    )
+    context.push("harness: apply grant recorded, valid 30 min.")
     out.data = { command: "grant", kind: cmd.grant, token_id: cmd.tokenId }
   } else if (cmd.kind === "switch") {
     out.data = { command: cmd.action, arg: cmd.arg ?? null }

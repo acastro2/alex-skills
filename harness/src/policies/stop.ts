@@ -39,7 +39,7 @@ function proofCheck(env: Env, edited: string[], reply: string): Check | null {
 // FINISH_NUDGES times a turn, whether it really did everything it could do unattended. A question to Alex,
 // or a blocker only he can clear, ends the turn with no nudge.
 export const FINISH_NUDGES = 3
-const ALEX_ONLY = /\b(HARNESS-OK|MERGE-OK|log ?in|sign in|2FA|passkey|captcha|approv\w*|your (call|decision|tap)|waiting (on|for) you|needs you)\b|\?\s*$/i
+const ALEX_ONLY = /\b(HARNESS-OK|log ?in|sign in|2FA|passkey|captcha|approv\w*|your (call|decision|tap)|waiting (on|for) you|needs you)\b|\?\s*$/i
 
 function finishCheck(env: Env, reply: string): Check | null {
   if (ALEX_ONLY.test(reply.trim())) return null
@@ -48,7 +48,7 @@ function finishCheck(env: Env, reply: string): Check | null {
   return {
     id: "stop-finish",
     message:
-      "Before Alex reviews this: did you really finish everything you could do unattended? If anything is left that you can do yourself (run it, fix it, verify it, push it), do it now. If you are waiting on Alex for a merge, an admin merge, a PR approval, a workflow-run approval or a harness apply, call `ask_grant` and ask him with the question tool, passing its `questions` payload verbatim; never ask him to type a grant line. For anything else only he can do, put the exact step on its own line, copy-ready, no placeholders left in it. If you need nothing from him, end with what is left and why only Alex can do it.",
+      "Before Alex reviews this: did you really finish everything you could do unattended? If anything is left that you can do yourself (run it, fix it, verify it, push it), do it now. For `gh` writes (merges, PR approvals, workflow approvals), call `approve_command`; for a harness apply, call `harness_apply`; never ask Alex to type a line. For anything else only he can do, put the exact step on its own line, copy-ready, no placeholders left in it. If you need nothing from him, end with what is left and why only Alex can do it.",
   }
 }
 

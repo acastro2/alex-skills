@@ -1,4 +1,4 @@
-// Terminal approvals (Alex 2026-11-28). `requests` is read-only. `approve` and `merge-ok` are the human gate:
+// Terminal approvals (Alex 2026-11-28). `requests` is read-only. `approve` is the human gate:
 // the answer is read from the controlling terminal only (never stdin), then Touch ID on macOS, then command().
 // An agent's shell has no terminal, and the shell guard (harness-self) denies these verbs for agents.
 import type { Database } from "bun:sqlite"
@@ -140,39 +140,18 @@ function approve(db: Database, prefix: string | undefined): string {
   return `Approved ${sha8} for 30 minutes (token ${out.tokenId}).\n`
 }
 
-function mergeOk(db: Database, args: string[]): string {
-  const i = args.indexOf("--session")
-  const session = i >= 0 ? args[i + 1] : undefined
-  const prs = args.filter((a, k) => k !== i && k !== i + 1 && /^\d+$/.test(a))
-  if (!prs.length || !session) throw new Exit(1, "usage: harness merge-ok <pr>... --session <id>")
-  if (prs.length > 10) throw new Exit(1, "At most 10 PRs per approval.")
-  if (!db.query("select 1 from sessions where id = ?").get(session)) throw new Exit(1, `Unknown session ${session}.`)
-  const list = prs.join(" ")
-  const many = prs.length > 1
-  const label = many ? `the PR numbers (${list})` : `the PR number (${list})`
-  gate(
-    `\nMerge ${many ? "PRs" : "PR"} ${prs.map((p) => `#${p}`).join(", ")} for session ${session}.\n\n`,
-    list,
-    label,
-    `Approve merge of PR ${list}`,
-  )
-  const out = command(db, { channel: "cli", session, isRootSession: true, text: `MERGE-OK ${list}` })
-  if (out.kind !== "grant") throw new Exit(1, "The authority module did not accept this approval. Nothing granted.")
-  return `Merge of ${many ? "PRs" : "PR"} ${prs.map((p) => `#${p}`).join(", ")} approved for 30 minutes, bound to session ${session} (token ${out.tokenId}).\n`
-}
-
-const USAGE = "usage: harness requests | approve <sha8> | merge-ok <pr>... --session <id>\n"
+const USAGE = "usage: harness requests | approve <sha8>\n"
 
 export function main(argv: string[]): number {
   const [verb, ...rest] = argv
-  if (verb !== "requests" && verb !== "approve" && verb !== "merge-ok") {
+  if (verb !== "requests" && verb !== "approve") {
     process.stderr.write(USAGE)
     return 1
   }
   try {
     const db = openLedger()
     try {
-      process.stdout.write(verb === "requests" ? requests(db) : verb === "approve" ? approve(db, rest[0]) : mergeOk(db, rest))
+      process.stdout.write(verb === "requests" ? requests(db) : approve(db, rest[0]))
     } finally {
       db.close()
     }

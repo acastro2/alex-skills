@@ -232,7 +232,7 @@ export async function approveCommand(
       event: "command.failed",
       outcome: "deny",
       reason: res.error,
-      data: { command: trimmed, argv, message, ...(res.response ? { response: res.response } : {}) },
+      data: { command: trimmed, argv, message: res.message, ...(res.response ? { response: res.response } : {}) },
     })
     return { ok: false, message: manualFallback }
   }
@@ -243,7 +243,7 @@ export async function approveCommand(
       event: "command.declined",
       outcome: "deny",
       reason: res.reason,
-      data: { command: trimmed, argv, message, response: res.response },
+      data: { command: trimmed, argv, message: res.message, response: res.response },
     })
     return { ok: false, message: "Alex said No. Nothing was run." }
   }
@@ -253,8 +253,8 @@ export async function approveCommand(
     session_id: a.session,
     event: "command.approved",
     outcome: "allow",
-    prompt_text: message,
-    data: { command: trimmed, argv, message, ...(repo ? { repo } : {}), ...(why ? { reason: why } : {}) },
+    prompt_text: res.message,
+    data: { command: trimmed, argv, message: res.message, ...(repo ? { repo } : {}), ...(why ? { reason: why } : {}) },
   })
 
   const exec = repo ? runGhForRepo(repo, args, run) : { user: null, r: run(args) }

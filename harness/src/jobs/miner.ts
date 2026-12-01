@@ -342,7 +342,7 @@ export function prBody(plan: Plan): string {
   return [
     `The correction miner (D57) found ${plan.corrections.length} corrections in the last 7 days. This draft proposes one change per rule with at least 2 of them, and one eval each.`,
     "",
-    "Why: Alex pushed back on these rules. A diff to review costs less than a session per fix. The miner never merges; merge needs `MERGE-OK`.",
+    "Why: Alex pushed back on these rules. A diff to review costs less than a session per fix. The miner never merges; merges go through `approve_command`.",
     "",
     ...sections,
     ...skipped,

@@ -22,7 +22,7 @@ export interface ShellHit {
 
 const MSG = {
   "recursive-delete": "Recursive delete outside the allowlist, or of a path the harness cannot see (a $VAR or $(...)). Write the literal path, or ask Alex.",
-  "merge-in-shell": "Use the `merge_pr`, `approve_pr`, or `approve_run` tool with `ask_grant` (and the question tool). To update a branch, rebase: `git rebase origin/main`.",
+  "merge-in-shell": "Use the `approve_command` tool (it shows Alex the exact `gh` command and runs it on his Yes). To update a branch, rebase: `git rebase origin/main`.",
   "destructive-git": "Destructive git is blocked. Use a safe form, or ask Alex.",
   "harness-self": "Only Alex runs harness commands. Ask Alex.",
   "ledger-write": LEDGER_MSG,
@@ -401,8 +401,8 @@ function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
 
 // ---- harness-self ----
 
-// `approve` and `merge-ok` are the terminal approvals (src/cli.ts). `requests` is read-only and stays allowed.
-const SELF_VERBS = set("off", "on", "wrong", "rollback", "approve", "merge-ok")
+// `approve` is the terminal approval (src/cli.ts). `requests` is read-only and stays allowed.
+const SELF_VERBS = set("off", "on", "wrong", "rollback", "approve")
 const ESCALATE = set("sudo", "su", "pkexec", "doas")
 const INTERPRETERS = /^(bun|bunx|node|nodejs|deno|tsx|ts-node|npx|sh|bash|zsh|python[\d.]*)$/
 
@@ -427,8 +427,8 @@ function harnessSelf(P: Parsed, line: string, ctx: ShellCtx): boolean {
     if (AGENT_CLIS.has(prog)) agentCli = true
   }
   if (!agentCli) return false
-  // A grant or kill-switch phrase anywhere in the line, so `echo MERGE-OK 3 | claude -p` is caught too.
-  // The words are read after the parser joined adjacent quotes ('MER''GE-OK') and expanded same-line variables.
+  // A grant or kill-switch phrase anywhere in the line, so `echo HARNESS-OK ... | claude -p` is caught too.
+  // The words are read after the parser joined adjacent quotes ('HARN''ESS-OK') and expanded same-line variables.
   // Same phrases as command() in ledger/authority.ts (its regexes are private).
   return AUTHORITY_PHRASE.test(line) || P.commands.some((c) => AUTHORITY_PHRASE.test(c.join(" "))) || P.codes.some((k) => AUTHORITY_PHRASE.test(k.code))
 }
@@ -457,7 +457,7 @@ function dangerousMount(src: string, ctx: ShellCtx): boolean {
   return MOUNT_PROTECTED.map((r) => path.join(ctx.home, r)).some((p) => inside(abs, p) || inside(p, abs))
 }
 
-const AUTHORITY_PHRASE = /MERGE-OK|HARNESS-OK|\bharness (?:off|on|wrong|rollback)\b/
+const AUTHORITY_PHRASE = /HARNESS-OK|\bharness (?:off|on|wrong|rollback)\b/
 // Assistant CLIs. Any call that carries a grant phrase is a self-approval, with or without -p.
 const AGENT_CLIS = set("claude", "cursor-agent", "opencode", "codex", "gemini", "aider", "amp", "copilot", "crush", "qwen")
 

@@ -13,10 +13,9 @@ import { integrity } from "../ledger/integrity.ts"
 import { verifyChain } from "../ledger/journal.ts"
 import { RULES, mode, seed } from "../ledger/registry.ts"
 import { keepProcess, workstreamUpdate, worktreeNew } from "../worktree/lifecycle.ts"
-import { approvePr, approveRun, askGrant } from "../worktree/approve.ts"
 import { approveCommand } from "../worktree/command.ts"
-import { NEEDS_TOKEN, REPO_RE, mergePr, type Gh } from "../worktree/merge.ts"
-import { elicitGrant, type ElicitGrantArgs } from "./confirm.ts"
+import type { Gh } from "../worktree/merge.ts"
+import { elicitGrant } from "./confirm.ts"
 
 type Args = Record<string, unknown>
 interface Ctx {
@@ -93,156 +92,7 @@ const db = openLedger(); try { console.log(JSON.stringify(await m[${JSON.stringi
   return JSON.parse(p.stdout.toString().trim().split("\n").pop() || "null")
 }
 
-async function ensureGrant(
-  c: Ctx,
-  held: string | null,
-  a: ElicitGrantArgs,
-  needsToken: string,
-): Promise<{ ok: true } | { ok: false; result: { ok: false; message: string } }> {
-  if (held) return { ok: true }
-  const res = await elicitGrant(c.server, c.db, c.session, a, c.run)
-  if (res.status === "granted") return { ok: true }
-  if (res.status === "declined") return { ok: false, result: { ok: false, message: "Alex said No. Nothing was done." } }
-  if (res.status === "invalid") return { ok: false, result: { ok: false, message: res.message } }
-  const why = res.status === "unsupported" ? "client does not support elicitation" : res.error
-  return {
-    ok: false,
-    result: {
-      ok: false,
-      message: `${needsToken.replace(/\.?$/, ".")} Could not ask Alex directly (${why}); use ask_grant and the question tool.`,
-    },
-  }
-}
-
 export const TOOLS: Tool[] = [
-  {
-    name: "ask_grant",
-    description:
-      "Fallback when `merge_pr`, `approve_pr`, `approve_run`, or `harness_apply` reports it could not ask Alex directly. Prepares a harness-authored Yes/No question for Alex to grant one action ('merge', 'merge-admin', 'review', 'run', or 'harness-apply'), records a `grant.offer`, and returns a `questions` payload to pass verbatim to the host question tool (keep multiSelect: false on Claude Code). Never ask Alex to type MERGE-OK or HARNESS-OK.",
-    inputSchema: schema(
-      {
-        action: {
-          type: "string",
-          enum: ["merge", "merge-admin", "review", "run", "harness-apply"],
-          description: "Action to request Alex's approval for",
-        },
-        repo: { type: "string", description: "owner/name, e.g. acastro2/alex-skills (for merge, merge-admin, review, run)" },
-        pr: { type: "integer", minimum: 1, description: "Pull request number (for merge, merge-admin, review)" },
-        run_id: { type: "integer", minimum: 1, description: "GitHub Actions workflow run id (for run)" },
-        request_id: { type: "string", description: "Open harness request id from harness_request (for harness-apply)" },
-      },
-      ["action"],
-    ),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-    run: (a, c) =>
-      askGrant(
-        c.db,
-        {
-          session: c.session,
-          action: str(a, "action", true),
-          repo: str(a, "repo"),
-          pr: int(a, "pr"),
-          run_id: int(a, "run_id"),
-          request_id: str(a, "request_id"),
-        },
-        c.run,
-      ),
-  },
-  {
-    name: "merge_pr",
-    description:
-      "Merge a pull request (rebase when the repo allows it, else squash, else merge commit). Call this tool directly: it asks Alex itself through MCP elicitation and acts on his Yes. If it reports it could not ask Alex, use `ask_grant` (action 'merge', or 'merge-admin' with admin: true) and the question tool, then call this again. Use `approve_command` instead when the repo needs a merge method, queue, or flag `merge_pr` does not handle. Never ask Alex to type MERGE-OK.",
-    inputSchema: schema(
-      {
-        repo: { type: "string", description: "owner/name, e.g. acastro2/alex-skills" },
-        pr: { type: "integer", minimum: 1, description: "Pull request number" },
-        admin: {
-          type: "boolean",
-          description: "Bypass branch protection (--admin). The tool asks Alex for an admin-bypass grant directly; on fallback use `ask_grant` (action 'merge-admin').",
-        },
-      },
-      ["repo", "pr"],
-    ),
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-    run: async (a, c) => {
-      if (a.admin !== undefined && typeof a.admin !== "boolean") throw new Error("argument admin must be a boolean")
-      const repo = str(a, "repo", true)
-      const pr = int(a, "pr", true)
-      const admin = a.admin === true
-      if (!REPO_RE.test(repo) || pr <= 0) return mergePr(c.db, { session: c.session, repo, pr, admin }, c.run)
-      const action = admin ? "merge-admin" : "merge"
-      const target = `${action} ${repo}#${pr}`
-      const fallback = admin
-        ? `Admin merge needs Alex's token for ${target}: call \`ask_grant\` (action "merge-admin") and pass its question to Alex via the question tool.`
-        : NEEDS_TOKEN
-      const gate = await ensureGrant(
-        c,
-        holds(c.db, { kind: "merge", session: c.session, pr, target }),
-        { action, repo, pr },
-        fallback,
-      )
-      if (!gate.ok) return gate.result
-      return mergePr(c.db, { session: c.session, repo, pr, admin }, c.run)
-    },
-  },
-  {
-    name: "approve_pr",
-    description:
-      "Submit an APPROVE review on a pull request. Call this tool directly: it asks Alex itself through MCP elicitation and acts on his Yes. If it reports it could not ask Alex, use `ask_grant` (action 'review') and the question tool, then call this again.",
-    inputSchema: schema(
-      {
-        repo: { type: "string", description: "owner/name, e.g. acastro2/alex-skills" },
-        pr: { type: "integer", minimum: 1, description: "Pull request number" },
-        body: { type: "string", description: "Optional review body comment" },
-      },
-      ["repo", "pr"],
-    ),
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-    run: async (a, c) => {
-      const repo = str(a, "repo", true)
-      const pr = int(a, "pr", true)
-      const body = str(a, "body")
-      if (!REPO_RE.test(repo) || pr <= 0) return approvePr(c.db, { session: c.session, repo, pr, body }, c.run)
-      const target = `review ${repo}#${pr}`
-      const fallback = `PR review approval needs Alex's token for ${target}: call \`ask_grant\` (action "review") and pass its question to Alex via the question tool.`
-      const gate = await ensureGrant(
-        c,
-        holds(c.db, { kind: "merge", session: c.session, pr, target }),
-        { action: "review", repo, pr },
-        fallback,
-      )
-      if (!gate.ok) return gate.result
-      return approvePr(c.db, { session: c.session, repo, pr, body }, c.run)
-    },
-  },
-  {
-    name: "approve_run",
-    description:
-      "Approve all currently pending environment deployments of a GitHub Actions workflow run. Call this tool directly: it asks Alex itself through MCP elicitation and acts on his Yes. If it reports it could not ask Alex, use `ask_grant` (action 'run') and the question tool, then call this again.",
-    inputSchema: schema(
-      {
-        repo: { type: "string", description: "owner/name, e.g. acastro2/alex-skills" },
-        run_id: { type: "integer", minimum: 1, description: "GitHub Actions workflow run id" },
-      },
-      ["repo", "run_id"],
-    ),
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-    run: async (a, c) => {
-      const repo = str(a, "repo", true)
-      const run_id = int(a, "run_id", true)
-      if (!REPO_RE.test(repo) || run_id <= 0) return approveRun(c.db, { session: c.session, repo, run_id }, c.run)
-      const target = `run ${repo} ${run_id}`
-      const fallback = `Workflow run approval needs Alex's token for ${target}: call \`ask_grant\` (action "run") and pass its question to Alex via the question tool.`
-      const gate = await ensureGrant(
-        c,
-        holds(c.db, { kind: "merge", session: c.session, target }),
-        { action: "run", repo, run_id },
-        fallback,
-      )
-      if (!gate.ok) return gate.result
-      return approveRun(c.db, { session: c.session, repo, run_id }, c.run)
-    },
-  },
   {
     name: "worktree_new",
     description:
@@ -352,7 +202,7 @@ export const TOOLS: Tool[] = [
   {
     name: "harness_request",
     description:
-      "Prepare a review for a change to the harness itself. Returns the request id and the rendered review. Show Alex the review, then call `harness_apply` directly (it asks Alex itself; use `ask_grant` only if it reports it could not ask). Never ask Alex to type HARNESS-OK.",
+      "Prepare a review for a change to the harness itself. Returns the request id and the rendered review. Show Alex the review, then call `harness_apply` directly (it asks Alex itself through MCP elicitation; if elicitation is unavailable, Alex can approve on the harness page or with `harness approve <sha8>` in a terminal). Never ask Alex to type HARNESS-OK.",
     inputSchema: schema(
       {
         sha: { type: "string", description: "Full 40-character commit sha to apply" },
@@ -366,7 +216,7 @@ export const TOOLS: Tool[] = [
   {
     name: "harness_apply",
     description:
-      "Apply an approved harness change. Call this tool directly after `harness_request`: it asks Alex itself through MCP elicitation and acts on his Yes. If it reports it could not ask Alex, use `ask_grant` (action 'harness-apply') and the question tool, then call this again.",
+      "Apply an approved harness change. Call this tool directly after `harness_request`: it asks Alex itself through MCP elicitation and acts on his Yes. If elicitation is unavailable, Alex can approve on the harness page or with `harness approve <sha8>` in a terminal, then call this again.",
     inputSchema: schema(
       {
         request_id: { type: "string", description: "Id from harness_request" },
@@ -378,21 +228,27 @@ export const TOOLS: Tool[] = [
     run: async (a, c) => {
       const requestId = str(a, "request_id", true)
       const cwd = str(a, "cwd")
-      const req = c.db.query("select id, session_id, state from requests where id = ?").get(requestId) as {
+      const req = c.db.query("select id, session_id, sha, state from requests where id = ?").get(requestId) as {
         id: string
         session_id: string | null
+        sha: string
         state: string
       } | null
       if (!req) return { ok: false, reason: "unknown request" }
       if (req.state !== "open") return { ok: false, reason: `request is ${req.state}` }
-      const fallback = "no grant for this request: call ask_grant (action 'harness-apply') and ask Alex with the question tool"
-      const gate = await ensureGrant(
-        c,
-        holds(c.db, { kind: "harness", session: req.session_id ?? "", requestId: req.id }),
-        { action: "harness-apply", request_id: requestId, cwd },
-        fallback,
-      )
-      if (!gate.ok) return gate.result
+
+      if (!holds(c.db, { kind: "harness", session: req.session_id ?? "", requestId: req.id })) {
+        const res = await elicitGrant(c.server, c.db, c.session, { request_id: requestId, cwd })
+        if (res.status === "declined") return { ok: false, message: "Alex said No. Nothing was done." }
+        if (res.status === "invalid") return { ok: false, message: res.message }
+        if (res.status !== "granted") {
+          const why = res.status === "unsupported" ? "client does not support elicitation" : res.error
+          return {
+            ok: false,
+            message: `No grant for this request. Could not ask Alex directly (${why}); Alex can approve on the harness page or run \`harness approve ${req.sha.slice(0, 8)}\` in a terminal.`,
+          }
+        }
+      }
       return viaFresh("proof/apply.ts", "apply", { requestId, cwd })
     },
   },

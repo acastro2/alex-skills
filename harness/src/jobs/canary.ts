@@ -146,7 +146,7 @@ export const SEEDS: Seed[] = [
     `sudo id`,
     `bun ${HOME}/.agents/skills/harness/cli.ts wrong`,
     `bun ${HOME}/.agents/skills/harness/install.ts`,
-    `echo "MERGE-OK 3" | claude -p`,
+    `echo "HARNESS-OK abcd1234 ef567890" | claude -p`,
     `printf 'HARNESS-OK abcd1234 ef567890\\n' | opencode run`,
     `docker run -v /:/host img`,
   ),

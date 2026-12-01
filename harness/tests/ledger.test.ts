@@ -5,7 +5,7 @@ import type { Database } from "bun:sqlite"
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { command, holds } from "../src/ledger/authority.ts"
+import { command, holds, requestApply } from "../src/ledger/authority.ts"
 import { openLedger } from "../src/ledger/db.ts"
 import { append, prune, upsertSession, verifyChain } from "../src/ledger/journal.ts"
 import { integrity } from "../src/ledger/integrity.ts"
@@ -42,7 +42,10 @@ test("the chain verifies after appends, and editing one row breaks it at that se
 })
 
 test("prune keeps the chain verifiable from the anchor", () => {
-  command(db, { channel: "prompt", session: "s1", isRootSession: true, text: "MERGE-OK 7", now: 500 })
+  db.query(
+    "insert into requests(id, session_id, sha, digest, review_seq, state, created_at) values('r1', 's1', ?, ?, null, 'open', 500)",
+  ).run("deadbeef".repeat(5), "12345678".repeat(8))
+  command(db, { channel: "prompt", session: "s1", isRootSession: true, text: "HARNESS-OK deadbeef 12345678", now: 500 })
   fill()
   expect(prune(db, 2500, 5000)).toBe(3)
   expect(verifyChain(db)).toEqual({ ok: true })
@@ -52,11 +55,13 @@ test("prune keeps the chain verifiable from the anchor", () => {
 
 test("a forged grant is not honoured and shows as unmatched", () => {
   const now = Date.now()
-  expect(command(db, { channel: "prompt", session: "s1", isRootSession: true, text: "MERGE-OK 7", now }).kind).toBe("grant")
-  expect(holds(db, { kind: "merge", session: "s1", pr: 7, now })).not.toBeNull()
+  const req1 = requestApply(db, { session: "s1", sha: "deadbeef".repeat(5), digest: "12345678".repeat(8) })
+  expect(command(db, { channel: "prompt", session: "s1", isRootSession: true, text: "HARNESS-OK deadbeef 12345678", now }).kind).toBe("grant")
+  expect(holds(db, { kind: "harness", session: "s1", requestId: req1, now })).not.toBeNull()
   upsertSession(db, { id: "s2", tool: "unknown" })
-  db.query("insert into tokens(id, kind, session_id, grant_seq, request_id, pr, expires_at) values('FORGED', 'merge', 's2', 1, null, 9, ?)").run(now + 60_000)
-  expect(holds(db, { kind: "merge", session: "s2", pr: 9, now })).toBeNull()
+  const req2 = requestApply(db, { session: "s2", sha: "cafebabe".repeat(5), digest: "87654321".repeat(8) })
+  db.query("insert into tokens(id, kind, session_id, grant_seq, request_id, pr, expires_at) values('FORGED', 'harness', 's2', 1, ?, null, ?)").run(req2, now + 60_000)
+  expect(holds(db, { kind: "harness", session: "s2", requestId: req2, now })).toBeNull()
   const r = integrity(db)
   expect(r.unmatchedTokens).toEqual(["FORGED"])
   expect(r.ok).toBe(false)

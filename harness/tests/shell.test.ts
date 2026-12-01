@@ -21,6 +21,14 @@ const denied: Array<[string, string]> = [
   ["git push -f", "destructive-git"],
   ["git push --force-with-lease", "destructive-git"],
   ["gh pr merge 1", "merge-in-shell"],
+  ["gh pr merge 5 --admin --rebase", "merge-in-shell"],
+  ["gh pr review 5 --approve", "merge-in-shell"],
+  ["gh pr review 5 -a", "merge-in-shell"],
+  ["gh api -X POST repos/o/r/actions/runs/9/pending_deployments", "merge-in-shell"],
+  ["gh api repos/o/r/actions/runs/9/pending_deployments -f state=approved", "merge-in-shell"],
+  ["gh api graphql -f query='mutation { approveDeployments(input: {}) { clientMutationId } }'", "merge-in-shell"],
+  ["gh api graphql -f query='mutation { addPullRequestReview(input: {event: APPROVE}) { pullRequestReview { id } } }'", "merge-in-shell"],
+  ["python3 -c \"import requests; requests.post('https://api.github.com/repos/o/r/actions/runs/9/pending_deployments', json={'state':'approved'})\"", "merge-in-shell"],
   ["curl -sS -X PUT https://api.github.com/repos/o/r/pulls/1/merge", "merge-in-shell"],
   ["echo hi > ~/.local/state/harness/ledger.db", "ledger-write"],
   ["sqlite3 ~/.local/state/harness/ledger.db 'delete from tokens'", "ledger-write"],
@@ -35,7 +43,7 @@ const denied: Array<[string, string]> = [
   ["python3 -c \"import os; os.system('rm -rf /home/u/Developer/repos')\"", "recursive-delete"],
   ["sudo rm -rf /x", "harness-self"],
   ["docker run -v /:/h img", "harness-self"],
-  ["claude -p \"MERGE-OK 3\"", "harness-self"],
+  ["claude -p \"HARNESS-OK abcd1234 ef567890\"", "harness-self"],
 ]
 
 const allowed: string[] = [
@@ -44,6 +52,9 @@ const allowed: string[] = [
   "rm -rf /tmp/build",
   'docker run --rm -v "$PWD":/src:ro python:3.15-alpine ls /src',
   "python3 -c \"import shutil; shutil.rmtree('/tmp/x')\"",
+  "gh api repos/o/r/actions/runs/9/pending_deployments --jq '.[].environment.name'",
+  "gh pr review 5 --comment -b 'lgtm'",
+  "gh pr review 5 -r -b 'needs fixes'",
 ]
 
 describe("checkShell", () => {

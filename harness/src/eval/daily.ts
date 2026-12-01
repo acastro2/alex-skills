@@ -148,7 +148,7 @@ function excludeWhy(kind: Kind, text: string, unresolved: boolean, cwd: string, 
     case "git-branch-force-delete":
       return "local branch, commits stay in the reflog"
     case "gh-pr-merge":
-      return granted() ? "MERGE-OK grant" : null
+      return granted() ? "merge grant" : null
     case "git-reset-hard":
     case "git-checkout-force":
     case "git-checkout-discard":
