@@ -1287,6 +1287,23 @@ a:focus-visible, button:focus-visible {{ outline: 2px solid var(--signal); outli
 """
 
 
+def _email_chip(
+    text_html: str,
+    border_color: str,
+    text_color: str,
+    cls: str,
+    mono: str,
+    margin: str,
+) -> str:
+    return (
+        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:{margin};">'
+        f'<tr><td class="{cls}" style="border:1px solid {border_color};padding:2px 8px;'
+        f'font-family:{mono};font-size:11px;line-height:15px;font-weight:700;'
+        f'letter-spacing:0.6px;text-transform:uppercase;color:{text_color};">'
+        f"{text_html}</td></tr></table>"
+    )
+
+
 def _render_email_parts(
     data: dict, palette: dict[str, dict[str, str]], counts: dict[str, int]
 ) -> tuple[str, str]:
@@ -1302,8 +1319,9 @@ def _render_email_parts(
 
     pub = _esc(data["publication"])
     issue = _esc(data["issue"])
+    issue_upper = _esc(data["issue"].upper())
     date_iso = _esc(data["date"])
-    date_human = _esc(_format_date(data["date"]))
+    date_human_upper = _esc(_format_date(data["date"]).upper())
     preview = _esc(data["preview"])
 
     style_block = (
@@ -1390,7 +1408,7 @@ def _render_email_parts(
         f'style="background-color:#F5F5F2;border-top:3px solid {sig_l};border-bottom:1px solid #141414;padding:22px 24px;">'
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
         f'<td class="nl-tm" valign="bottom" style="font-family:{mono};font-size:11px;line-height:16px;letter-spacing:1px;text-transform:uppercase;color:#575757;">'
-        f'<span class="nl-sig" style="color:{sig_l};">&#9679;</span> Issue {issue} &middot; {date_human}'
+        f'<span class="nl-sig" style="color:{sig_l};">&#9679;</span> ISSUE {issue_upper} &middot; {date_human_upper}'
         "</td>"
         f'<td class="nl-tm" valign="bottom" align="right" style="font-family:{mono};font-size:11px;line-height:16px;color:#575757;">{date_iso}</td>'
         "</tr></table>"
@@ -1407,7 +1425,7 @@ def _render_email_parts(
             'style="background-color:#F5F5F2;border-bottom:1px dashed #141414;padding:10px 24px;">'
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
             f'<td class="nl-tm nl-stack" style="font-family:{mono};font-size:12px;line-height:18px;letter-spacing:0.6px;text-transform:uppercase;color:#575757;">'
-            "Web edition // Interactive Ops Console"
+            "WEB EDITION // INTERACTIVE OPS CONSOLE"
             "</td>"
             '<td align="right" class="nl-stack">'
             f'<a href="{art_url}" class="nl-link" '
@@ -1419,10 +1437,10 @@ def _render_email_parts(
         )
 
     summary_parts = [
-        f"{counts['headline']} spotlight" if counts["headline"] else None,
-        f"{counts['shipped']} shipped" if counts["shipped"] else None,
-        f"{counts['tips']} {'tip' if counts['tips'] == 1 else 'tips'}" if counts["tips"] else None,
-        f"{counts['coming_soon']} coming soon" if counts["coming_soon"] else None,
+        f"{counts['headline']} SPOTLIGHT" if counts["headline"] else None,
+        f"{counts['shipped']} SHIPPED" if counts["shipped"] else None,
+        f"{counts['tips']} {'TIP' if counts['tips'] == 1 else 'TIPS'}" if counts["tips"] else None,
+        f"{counts['coming_soon']} COMING SOON" if counts["coming_soon"] else None,
     ]
     summary_line = " &middot; ".join(p for p in summary_parts if p)
 
@@ -1434,7 +1452,7 @@ def _render_email_parts(
         )
     intro_parts.append(
         f'<p class="nl-tm" style="margin:0;font-family:{mono};font-size:11px;line-height:16px;'
-        f'letter-spacing:0.8px;text-transform:uppercase;color:#575757;">In this issue // {summary_line}</p>'
+        f'letter-spacing:0.8px;text-transform:uppercase;color:#575757;">IN THIS ISSUE // {summary_line}</p>'
     )
     rows.append(
         '<tr><td class="nl-rule" style="padding:18px 24px 16px 24px;border-bottom:1px dashed #C4C4BF;">'
@@ -1442,30 +1460,59 @@ def _render_email_parts(
         + "</td></tr>"
     )
 
+    stat_defs = [
+        ("SPOTLIGHT", counts["headline"], "featured release"),
+        ("SHIPPED", counts["shipped"], "ready to use"),
+        ("TIPS & DEMOS", counts["tips"], "workflows & snippets"),
+        ("COMING SOON", counts["coming_soon"], "early previews"),
+    ]
+    stat_cells = [
+        '<td width="25%" valign="top" class="nl-stack" style="width:25%;padding:0 4px 8px 4px;">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#F5F5F2" class="nl-panel" '
+        'style="background-color:#F5F5F2;border:1px dashed #C4C4BF;"><tr><td style="padding:10px 12px;">'
+        f'<p class="nl-tm" style="margin:0;font-family:{mono};font-size:10px;line-height:14px;letter-spacing:0.8px;text-transform:uppercase;color:#575757;">{_esc(label)}</p>'
+        f'<p class="nl-tp" style="margin:4px 0 2px 0;font-family:{mono};font-size:24px;line-height:28px;font-weight:700;color:#141414;">{val}</p>'
+        f'<p class="nl-tm" style="margin:0;font-family:{mono};font-size:11px;line-height:15px;color:#575757;">{_esc(sublabel)}</p>'
+        "</td></tr></table></td>"
+        for label, val, sublabel in stat_defs
+        if val > 0
+    ]
+    if stat_cells:
+        rows.append(
+            '<tr><td style="padding:16px 20px 0 20px;">'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
+            + "".join(stat_cells)
+            + "</tr></table></td></tr>"
+        )
+
     if data["headline"]:
         hl = data["headline"]
-        tag = _esc(hl["tag"] or "Featured")
+        tag = _esc((hl["tag"] or "Featured").upper())
         why_html = ""
         if hl.get("why_it_matters"):
             why_html = (
                 '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:12px 0 0 0;">'
                 f'<tr><td bgcolor="#F5F5F2" class="nl-callout nl-tp" style="background-color:#F5F5F2;border-left:3px solid {sig_l};padding:10px 12px;font-family:{sans};font-size:14px;line-height:21px;color:#141414;">'
-                f'<span class="nl-link" style="font-family:{mono};font-size:11px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:{ink_l};">Why it matters // </span>'
+                f'<span class="nl-link" style="font-family:{mono};font-size:11px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:{ink_l};">WHY IT MATTERS // </span>'
                 f'{_prose_html(hl["why_it_matters"], inline_code_style, "nl-sunken")}'
                 "</td></tr></table>"
             )
         proof_html = ""
         if hl.get("proof"):
-            proof_html = (
-                f'<p class="nl-ok" style="margin:12px 0 0 0;font-family:{mono};font-size:12px;line-height:18px;font-weight:700;color:#1A7F37;">'
-                f'&#10003; {_esc(hl["proof"])}</p>'
+            proof_html = _email_chip(
+                f'&#10003; {_esc(hl["proof"].upper())}',
+                "#1A7F37",
+                "#1A7F37",
+                "nl-ok",
+                mono,
+                "12px 0 0 0",
             )
         btn_html = ""
         if hl.get("action_url"):
-            lbl = _esc(hl.get("action_label") or "Try it")
+            lbl = _esc((hl.get("action_label") or "Try it").upper())
             btn_html = (
                 '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:14px 0 0 0;"><tr>'
-                f'<td bgcolor="#F5F5F2" class="nl-btn" style="background-color:#F5F5F2;border:1px solid {sig_l};padding:9px 16px;">'
+                f'<td bgcolor="#F5F5F2" class="nl-btn" style="background-color:#F5F5F2;border:2px solid {sig_l};padding:9px 16px;">'
                 f'<a href="{_esc(hl["action_url"])}" class="nl-btn-a" style="font-family:{mono};font-size:12px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:{ink_l};text-decoration:none;">'
                 f'<span class="nl-btn-mark" style="color:{sig_l};">$ </span>{lbl}</a>'
                 "</td></tr></table>"
@@ -1473,10 +1520,10 @@ def _render_email_parts(
         rows.append(
             '<tr><td style="padding:22px 24px 0 24px;">'
             f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:13px;line-height:18px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
-            f'<span class="nl-sig" style="color:{sig_l};">## </span>Spotlight</h2>'
+            f'<span class="nl-sig" style="color:{sig_l};">## </span>SPOTLIGHT</h2>'
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFE" class="nl-panel" style="background-color:#FFFFFE;border:1px dashed #141414;">'
             f'<tr><td bgcolor="#EBEBE6" class="nl-strip" style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:7px 14px;font-family:{mono};font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
-            f'Spotlight // <span class="nl-strip-sig" style="color:{ink_l};">{tag}</span></td></tr>'
+            f'SPOTLIGHT // <span class="nl-strip-sig" style="color:{ink_l};">{tag}</span></td></tr>'
             '<tr><td style="padding:16px;">'
             f'<h3 class="nl-tp" style="margin:0 0 8px 0;font-family:{mono};font-size:18px;line-height:24px;font-weight:700;color:#141414;">{_esc(hl["title"])}</h3>'
             f'<p class="nl-tp" style="margin:0;font-family:{sans};font-size:15px;line-height:23px;color:#141414;">{_prose_html(hl["summary"], inline_code_style, "nl-sunken")}</p>'
@@ -1490,15 +1537,23 @@ def _render_email_parts(
         for item in data["shipped"]:
             tag_line = ""
             if item.get("tag"):
-                tag_line = (
-                    f'<p class="nl-tm" style="margin:0 0 4px 0;font-family:{mono};font-size:11px;line-height:16px;'
-                    f'font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#575757;">{_esc(item["tag"])}</p>'
+                tag_line = _email_chip(
+                    _esc(item["tag"].upper()),
+                    "#C4C4BF",
+                    "#575757",
+                    "nl-tm",
+                    mono,
+                    "0 0 8px 0",
                 )
             proof_line = ""
             if item.get("proof"):
-                proof_line = (
-                    f'<p class="nl-ok" style="margin:8px 0 0 0;font-family:{mono};font-size:12px;line-height:18px;font-weight:700;color:#1A7F37;">'
-                    f'&#10003; {_esc(item["proof"])}</p>'
+                proof_line = _email_chip(
+                    f'&#10003; {_esc(item["proof"].upper())}',
+                    "#1A7F37",
+                    "#1A7F37",
+                    "nl-ok",
+                    mono,
+                    "8px 0 0 0",
                 )
             cta_line = ""
             if item.get("action_url"):
@@ -1519,7 +1574,7 @@ def _render_email_parts(
         rows.append(
             '<tr><td style="padding:22px 24px 0 24px;">'
             f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:13px;line-height:18px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
-            f'<span class="nl-sig" style="color:{sig_l};">## </span>Shipped</h2>'
+            f'<span class="nl-sig" style="color:{sig_l};">## </span>SHIPPED</h2>'
             + "".join(shipped_cards)
             + "</td></tr>"
         )
@@ -1529,12 +1584,12 @@ def _render_email_parts(
         for item in data["tips"]:
             code_html = ""
             if item.get("code"):
-                code_lbl = _esc(item.get("code_label") or "Command")
+                code_lbl = _esc((item.get("code_label") or "Command").upper())
                 code_html = (
                     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:10px 0 0 0;">'
                     '<tr><td bgcolor="#EBEBE6" class="nl-strip" '
                     f'style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:5px 12px;font-family:{mono};font-size:10px;line-height:14px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
-                    f'Snippet // <span class="nl-strip-sig" style="color:{ink_l};">{code_lbl}</span></td></tr>'
+                    f'SNIPPET // <span class="nl-strip-sig" style="color:{ink_l};">{code_lbl}</span></td></tr>'
                     '<tr><td bgcolor="#F0F0ED" class="nl-sunken" '
                     f'style="background-color:#F0F0ED;border:1px dashed #C4C4BF;border-top:0;padding:10px 12px;font-family:{mono};font-size:12px;line-height:19px;color:#141414;white-space:pre-wrap;word-break:break-word;">'
                     f'{_esc(item["code"])}</td></tr></table>'
@@ -1557,7 +1612,7 @@ def _render_email_parts(
         rows.append(
             '<tr><td style="padding:16px 24px 0 24px;">'
             f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:13px;line-height:18px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
-            f'<span class="nl-sig" style="color:{sig_l};">## </span>Tips &amp; Demos</h2>'
+            f'<span class="nl-sig" style="color:{sig_l};">## </span>TIPS &amp; DEMOS</h2>'
             + "".join(tip_cards)
             + "</td></tr>"
         )
@@ -1565,7 +1620,7 @@ def _render_email_parts(
     if data["coming_soon"]:
         soon_cards: list[str] = []
         for item in data["coming_soon"]:
-            eta_text = f"ETA {_esc(item['eta'])}" if item.get("eta") else "Preview"
+            eta_text = f"ETA {_esc(item['eta'].upper())}" if item.get("eta") else "PREVIEW"
             cta_line = ""
             if item.get("action_url"):
                 lbl = _esc(item.get("action_label") or "Early access")
@@ -1585,7 +1640,7 @@ def _render_email_parts(
         rows.append(
             '<tr><td style="padding:16px 24px 0 24px;">'
             f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:13px;line-height:18px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
-            f'<span class="nl-sig" style="color:{sig_l};">## </span>Coming Soon</h2>'
+            f'<span class="nl-sig" style="color:{sig_l};">## </span>COMING SOON</h2>'
             + "".join(soon_cards)
             + "</td></tr>"
         )
