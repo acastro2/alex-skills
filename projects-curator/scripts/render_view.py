@@ -1841,11 +1841,13 @@ _JS_TEMPLATE = r"""
           sel.removeAllRanges();
           sel.addRange(range);
         }
+        var handled = false;
         var onCopy = function (ev) {
           if (ev.clipboardData) {
             ev.preventDefault();
             ev.clipboardData.setData("text/html", htmlStr);
             ev.clipboardData.setData("text/plain", plainStr);
+            handled = true;
           }
         };
         document.addEventListener("copy", onCopy, true);
@@ -1857,13 +1859,13 @@ _JS_TEMPLATE = r"""
           if (sel) sel.removeAllRanges();
           if (box.parentNode) box.parentNode.removeChild(box);
         }
-        return Boolean(ok);
+        return Boolean(ok && handled);
       } catch (e) {
         return false;
       }
     }
 
-    function copyRichHtml(htmlStr, plainStr) {
+    function copyRichAsync(htmlStr, plainStr) {
       if (
         navigator.clipboard &&
         typeof navigator.clipboard.write === "function" &&
@@ -1876,13 +1878,30 @@ _JS_TEMPLATE = r"""
           });
           return navigator.clipboard.write([item]).then(
             function () { return true; },
-            function () { return copyRichFallback(htmlStr, plainStr); }
+            function () { return false; }
           );
         } catch (e) {
-          return Promise.resolve(copyRichFallback(htmlStr, plainStr));
+          return Promise.resolve(false);
         }
       }
-      return Promise.resolve(copyRichFallback(htmlStr, plainStr));
+      return Promise.resolve(false);
+    }
+
+    function finishCopy(copied, isSandboxed, composeUrl) {
+      if (isSandboxed) {
+        if (copied) {
+          showToast("\u2713 OK //", "Email HTML copied \u2014 switch to Outlook and press Cmd/Ctrl+V", false);
+        } else {
+          showToast("\u25B2 WARN //", "Clipboard blocked \u2014 allow clipboard access and try again, or copy the summary above", true);
+        }
+        return;
+      }
+      window.open(composeUrl, "_blank", "noopener,noreferrer");
+      if (copied) {
+        showToast("\u2713 OK //", "Email HTML copied \u2014 press Cmd/Ctrl+V in Outlook", false, composeUrl, "Open Outlook \u2192");
+      } else {
+        showToast("\u25B2 WARN //", "Clipboard blocked \u2014 allow clipboard access and try again, or copy the summary above", true, composeUrl, "Open Outlook \u2192");
+      }
     }
 
     btn.addEventListener("click", function () {
@@ -1891,20 +1910,23 @@ _JS_TEMPLATE = r"""
       var subject = String(email.subject || document.title || "");
       var htmlBody = String(email.html || "");
       var plainBody = String(email.plain || "");
-      var composeUrl = "https://outlook.office.com/mail/deeplink/compose?subject=" + encodeURIComponent(subject);
+      var composeUrl = "https://outlook.cloud.microsoft/mail/deeplink/compose?subject=" + encodeURIComponent(subject);
+      var isSandboxed = (window.origin === "null");
+      if (copyRichFallback(htmlBody, plainBody)) {
+        finishCopy(true, isSandboxed, composeUrl);
+        return;
+      }
+      if (isSandboxed) {
+        finishCopy(false, true, composeUrl);
+        return;
+      }
       busy = true;
-      copyRichHtml(htmlBody, plainBody).then(function (copied) {
+      copyRichAsync(htmlBody, plainBody).then(function (copied) {
         busy = false;
-        window.open(composeUrl, "_blank", "noopener,noreferrer");
-        if (copied) {
-          showToast("\u2713 OK //", "Email HTML copied \u2014 press Cmd/Ctrl+V in Outlook", false, composeUrl, "Open Outlook \u2192");
-        } else {
-          showToast("\u25B2 WARN //", "Clipboard blocked \u2014 allow clipboard access and try again, or copy the summary above", true, composeUrl, "Open Outlook \u2192");
-        }
+        finishCopy(copied, false, composeUrl);
       }, function () {
         busy = false;
-        window.open(composeUrl, "_blank", "noopener,noreferrer");
-        showToast("\u25B2 WARN //", "Clipboard blocked \u2014 allow clipboard access and try again, or copy the summary above", true, composeUrl, "Open Outlook \u2192");
+        finishCopy(false, false, composeUrl);
       });
     });
   })();
@@ -2875,10 +2897,10 @@ def _render_email_parts(
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
             'class="ev-panel ev-border" bgcolor="#F5F5F2" '
             'style="background-color:#F5F5F2;border:1px dashed #141414;">'
-            f'<tr><td class="ev-strip" bgcolor="#141414" style="background-color:#141414;color:#FFFFFE;'
-            f'border-bottom:1px solid #141414;padding:8px 14px;font-family:{mono};font-size:11px;line-height:15px;font-weight:600;'
+            f'<tr><td class="ev-strip" bgcolor="#EBEBE6" style="background-color:#EBEBE6;color:#141414;'
+            f'border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:8px 14px;font-family:{mono};font-size:11px;line-height:15px;font-weight:600;'
             'text-transform:uppercase;letter-spacing:0.08em;">'
-            f'<h2 style="margin:0;font:inherit;">Executive summary // <span class="ev-sig" style="color:{sig_d};">{_e(note)}</span></h2></td></tr>'
+            f'<h2 style="margin:0;font:inherit;">Executive summary // <span class="ev-ink" style="color:{ink_l};">{_e(note)}</span></h2></td></tr>'
             '<tr><td style="padding:14px 14px 6px 14px;">'
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
             f"{sum_rows}</table></td></tr></table></td></tr>"
@@ -2920,10 +2942,10 @@ def _render_email_parts(
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
             'class="ev-panel ev-border" bgcolor="#F5F5F2" '
             'style="background-color:#F5F5F2;border:1px dashed #141414;">'
-            f'<tr><td class="ev-strip" bgcolor="#141414" style="background-color:#141414;color:#FFFFFE;'
-            f'border-bottom:1px solid #141414;padding:8px 14px;font-family:{mono};font-size:11px;line-height:15px;font-weight:600;'
+            f'<tr><td class="ev-strip" bgcolor="#EBEBE6" style="background-color:#EBEBE6;color:#141414;'
+            f'border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:8px 14px;font-family:{mono};font-size:11px;line-height:15px;font-weight:600;'
             'text-transform:uppercase;letter-spacing:0.08em;">'
-            f'<h2 style="margin:0;font:inherit;">Stage moves // <span class="ev-sig" style="color:{sig_d};">{n_mv} recorded</span></h2></td></tr>'
+            f'<h2 style="margin:0;font:inherit;">Stage moves // <span class="ev-ink" style="color:{ink_l};">{n_mv} recorded</span></h2></td></tr>'
             '<tr><td style="padding:14px 14px 4px 14px;">'
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
             f'{"".join(mv_rows)}</table></td></tr></table></td></tr>'
@@ -2969,10 +2991,10 @@ def _render_email_parts(
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
             'class="ev-panel ev-border" bgcolor="#F5F5F2" '
             'style="background-color:#F5F5F2;border:1px dashed #141414;">'
-            f'<tr><td class="ev-strip" bgcolor="#141414" style="background-color:#141414;color:#FFFFFE;'
-            f'border-bottom:1px solid #141414;padding:8px 14px;font-family:{mono};font-size:11px;line-height:15px;font-weight:600;'
+            f'<tr><td class="ev-strip" bgcolor="#EBEBE6" style="background-color:#EBEBE6;color:#141414;'
+            f'border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:8px 14px;font-family:{mono};font-size:11px;line-height:15px;font-weight:600;'
             'text-transform:uppercase;letter-spacing:0.08em;">'
-            f'<h2 style="margin:0;font:inherit;">What shipped // <span class="ev-sig" style="color:{sig_d};">{n_sh} outcomes</span></h2></td></tr>'
+            f'<h2 style="margin:0;font:inherit;">What shipped // <span class="ev-ink" style="color:{ink_l};">{n_sh} outcomes</span></h2></td></tr>'
             '<tr><td style="padding:14px 14px 4px 14px;">'
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
             f'{"".join(sh_rows)}</table></td></tr></table></td></tr>'
@@ -2982,13 +3004,15 @@ def _render_email_parts(
     if artifact_url:
         sections.append(
             '<tr><td style="padding:16px 24px 20px 24px;" align="left">'
-            f'<a href="{_e(artifact_url)}" class="ev-btn" '
-            f'style="display:inline-block;padding:11px 18px;background-color:#141414;color:#FFFFFE;'
-            f'border:1px solid #141414;border-radius:999px;font-family:{mono};font-size:12px;'
+            '<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>'
+            f'<td class="ev-btn" bgcolor="#F5F5F2" '
+            f'style="background-color:#F5F5F2;border:1px solid {sig_l};padding:10px 18px;">'
+            f'<a href="{_e(artifact_url)}" class="ev-ink" '
+            f'style="display:inline-block;color:{ink_l};font-family:{mono};font-size:12px;'
             'line-height:16px;font-weight:600;text-transform:uppercase;letter-spacing:0.08em;'
             'text-decoration:none;">'
-            f'<span class="ev-sig" style="color:{sig_d};">$ </span>Open full interactive portfolio</a>'
-            "</td></tr>"
+            f'<span class="ev-sig" style="color:{sig_l};">$ </span>Open full interactive portfolio</a>'
+            "</td></tr></table></td></tr>"
         )
 
     # Footer
@@ -3475,9 +3499,16 @@ def main(argv: list[str] | None = None) -> int:
                         view["brand"] = cfg["brand"]
                     if "brand_placeholder" not in view and cfg.get("brand_placeholder") is not None:
                         view["brand_placeholder"] = cfg["brand_placeholder"]
-                for key in ("audience", "scope"):
-                    if not view.get(key) and cfg.get(key):
-                        view[key] = cfg[key]
+                if not view.get("scope") and isinstance(cfg.get("scope"), str) and cfg["scope"].strip():
+                    view["scope"] = cfg["scope"]
+                if not view.get("audience"):
+                    raw_aud = cfg.get("audience")
+                    if isinstance(raw_aud, str) and raw_aud.strip():
+                        view["audience"] = raw_aud
+                    elif isinstance(raw_aud, dict):
+                        exec_aud = raw_aud.get("executive")
+                        if isinstance(exec_aud, str) and exec_aud.strip():
+                            view["audience"] = exec_aud
 
         if args.board is not None and not view.get("rows"):
             view["rows"] = _load_board_csv(args.board)

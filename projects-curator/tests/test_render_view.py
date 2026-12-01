@@ -156,6 +156,11 @@ class TestRenderViewSecurityAndContract(unittest.TestCase):
         html_fallback, _ = render_view.render(view)
         self.assertNotIn("box.innerHTML", html_fallback)
         self.assertNotIn("outlook.office365.com/owa/?ItemID=", html_fallback)
+        # Must target outlook.cloud.microsoft (not outlook.office.com which hits Entra account picker)
+        # and guard sandboxed opaque-origin iframes (window.origin === "null") from broken popups.
+        self.assertIn("https://outlook.cloud.microsoft/mail/deeplink/compose?subject=", html_fallback)
+        self.assertNotIn("outlook.office.com/mail/deeplink", html_fallback)
+        self.assertRegex(html_fallback, r'window\.origin\s*===\s*"null"')
 
         email_html = render_view.render_email(view)
         self.assertTrue(email_html.lstrip().startswith("<html"), "Outlook email must start with <html>")
@@ -164,6 +169,11 @@ class TestRenderViewSecurityAndContract(unittest.TestCase):
         self.assertIn('[class~="', email_html)
         self.assertIn("https://hub.acme.test/_a/art_view_1", email_html)
         self.assertNotIn("CONFIDENTIAL-EMAIL-LEAK", email_html)
+        # Light-mode email body must never use #141414 filled cells/buttons: Outlook Web dark mode
+        # Merge Formatting inverts #141414 fills to near-white while forcing text white (1.11 contrast).
+        body = email_html.split("</head>", 1)[1].lower()
+        self.assertNotIn("background-color:#141414", body.replace(" ", ""))
+        self.assertNotIn('bgcolor="#141414"', body)
         head = email_html.split("</head>", 1)[0].replace(" ", "")
         for cls in ("ev-card", "ev-panel", "ev-strip", "ev-btn"):
             self.assertRegex(
@@ -277,6 +287,26 @@ class TestRenderViewSecurityAndContract(unittest.TestCase):
             self.assertIn("2026-11-19", rendered)
             self.assertIn("data-theme-toggle", rendered)
             self.assertIn("@media print", rendered)
+
+            # Real curated.json stores config.audience as {"executive": ..., "why": ...}.
+            dict_ledger = tmp_path / "dict-ledger.json"
+            dict_ledger.write_text(
+                json.dumps(
+                    {
+                        "config": {
+                            "scope": "team",
+                            "brand": "#002F6C",
+                            "audience": {"executive": "VP Engineering", "why": "manager"},
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rc_dict = render_view.main(
+                ["--view", str(view_path), "--board", str(csv_path), "--ledger", str(dict_ledger), "--out", str(out_path)]
+            )
+            self.assertEqual(rc_dict, 0)
+            self.assertIn("VP Engineering", out_path.read_text(encoding="utf-8"))
 
             bad_csv = tmp_path / "missing-stage.csv"
             bad_csv.write_text("Row ID,Title\nR-1,No stage column\n", encoding="utf-8")
