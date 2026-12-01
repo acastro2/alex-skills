@@ -126,7 +126,7 @@ Alex can grant five actions by tapping Yes in the host question tool (`question`
 
 **Why the harness writes the text:** if an agent wrote the question itself, it could hide a destructive action behind harmless wording ("Continue? Yes/No"). Instead, the agent calls `ask_grant`, which validates the target (and looks up pending environment names or the open harness request's `sha8`, `digest8`, and commit subject), journals a `grant.offer` row, and returns the exact `questions` payload to pass verbatim to the host question tool.
 
-**Binding rules (`tool.after` in `src/policies/after.ts`):** a token is minted (channel `"question"`, 30 min TTL, single-use) only when all of these hold:
+**Binding rules (`tool.after` in `src/policies/after.ts`):** a token is minted (channel `"question"`, 2 min TTL, single-use) only when all of these hold:
 
 - The session is a root session (never a worker session or Claude subagent).
 - The question tool call is single-select and contains a question whose `header`, question text, option labels, and option descriptions match an open `grant.offer` of the same session byte for byte.
