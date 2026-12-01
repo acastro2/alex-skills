@@ -132,6 +132,52 @@ repeat, so a Dropped match never comes back and a Parked match comes back only o
 }
 ```
 
+## Newsletter suitability questions
+
+One call per candidate item during `--newsletter` ([newsletter.md](newsletter.md)), after the
+hard gates pass. Put the candidate summary, verified evidence (PR, release, doc, metric, or link),
+and target audience from `config.newsletter.audience` inside `state`.
+
+| ID | Type | Answers | Decides |
+|---|---|---|---|
+| `newsletter_worthy` | noul | 0–1 | Is this concrete, useful, and ready for the engineering audience this week? |
+| `newsletter_slot` | choice | `headline` / `shipped` / `tip` / `coming_soon` | Best section for the item |
+| `needs_reframe` | noul | 0–1 | Does the draft read like internal plumbing, team status, or a PR title instead of a builder outcome? |
+
+Thresholds:
+
+- `newsletter_worthy` ≥ 0.80: **INCLUDE** in the editorial slate.
+- `newsletter_worthy` ≤ 0.20: **DROP** and tell Alex what would make it worthy next week.
+- Between 0.20 and 0.80: **UNSURE / Needs you** — surface to Alex with the score and missing piece.
+- `newsletter_slot` confidence < 0.80: show the runner-up slot so Alex can pick.
+- `needs_reframe` ≥ 0.80: draft a builder-facing rewrite (what a builder can now do, one proof point, one try-it link) before asking Alex to approve it.
+
+```json
+{
+  "state": "<candidate title, summary, verified evidence, try-it link or ETA, and target audience>",
+  "questions": {
+    "newsletter_worthy": {
+      "type": "noul",
+      "instructions": "Is this candidate concrete, useful, and ready to publish in a weekly engineering newsletter for the audience in the state? Answer yes only if a builder can act on it, benefit from it now, or opt into a real preview."
+    },
+    "newsletter_slot": {
+      "type": "choice",
+      "instructions": "Which single newsletter section fits this item best, based on the state?",
+      "criteria": {
+        "headline": "The one standout release or workflow upgrade this week with clear proof and broad builder impact",
+        "shipped": "A completed, ready-to-use tool, feature, or platform improvement",
+        "tip": "A practical workflow tip, command snippet, or short demo an engineer can run today",
+        "coming_soon": "An upcoming capability with a real ETA or early-access opt-in that is not generally available yet"
+      }
+    },
+    "needs_reframe": {
+      "type": "noul",
+      "instructions": "Is the candidate currently written as internal team plumbing, a ticket update, or a PR title rather than a clear outcome for an engineer or builder?"
+    }
+  }
+}
+```
+
 ## Not a Jev question
 
 - **`Title` wording** — voice and brevity, not classification. Follow the field mapping.
