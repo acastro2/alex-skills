@@ -122,14 +122,27 @@ The office floor (an isometric figure; `src/ui/office-model.ts` is its pure trut
 
 ## Approval paths
 
-There are exactly two ways for an agent to get Alex's approval, both over MCP form elicitation (`src/mcp/confirm.ts`):
+There are exactly two ways for an agent to get Alex's approval (`src/mcp/confirm.ts`):
 
-1. **`approve_command`** — any single built-in `gh` command, shown verbatim, ask-and-act in the same call.
+1. **`approve_command`** — any single built-in `gh` command, shown verbatim.
 2. **`harness_apply`** — applying a reviewed harness change, bound to its `request_id`.
 
-Both send a form whose first line is the harness's reading of the action. A Claude Code client gets a plain Accept / Decline form (no fields). Every other client, OpenCode included, gets one required boolean `confirm` field, and only `accept` with `confirm === true` counts: OpenCode 2.4.3 answers a fieldless form by itself with `accept` about 50 ms after the request, without showing it (seen live 2026-12-01, about 30 `gh` writes and two harness applies ran unapproved between 10:45 and 13:00). The MCP client shows the form to Alex and returns his response directly to the harness server, so the model never sees, relays, or forges the prompt or answer.
+Claude Code (and any non-OpenCode client) uses MCP form elicitation. Both send a form whose first line is the harness's reading of the action. A Claude Code client gets a plain Accept / Decline form (no fields). Every other non-OpenCode client gets one required boolean `confirm` field, and only `accept` with `confirm === true` counts: OpenCode 2.4.3 answered a fieldless form by itself with `accept` about 50 ms after the request, without showing it (seen live 2026-12-01, about 30 `gh` writes and two harness applies ran unapproved between 10:45 and 13:00). The MCP client shows the form to Alex and returns his response directly to the harness server, so the model never sees, relays, or forges the prompt or answer.
+
+OpenCode clients (`questionToolClient`: `/^opencode/i`) use OpenCode's in-chat `question` tool instead of MCP elicitation (see below).
 
 **Kept non-MCP paths (for when MCP is broken):** typed `HARNESS-OK <sha8> <digest8>` as a root prompt's first line, the dashboard page passkey apply, `harness approve <sha8>` in a terminal, and the kill-switch commands (`harness off` / `on` / `wrong` / `rollback`). Page inbox answers still never grant (O13).
+
+### OpenCode: question tool
+
+- **Why (verified live 2026-12-01):** OpenCode runs one harness MCP process per project folder, shared by every chat in that folder, and shows a server-initiated elicitation in all of those chats. The `question` tool runs inside the asking chat, and the harness plugin's `tool.after` hook sees it with the real session id, so it routes to the right chat.
+- **Offer flow:** when `questionToolClient` matches and no valid token is held for the target (`cmd <trimmed>` for `approve_command`, `request_id` for `harness_apply`), the MCP tool journals a `grant.offer` row and returns `{ ok: false, needs_question: true, questions }` without running anything. The agent passes `questions` verbatim to the `question` tool, then calls the MCP tool again. Refusals (shell syntax, non-built-in `gh`) still refuse before any offer.
+- **Binding rules (`src/policies/after.ts`, `src/ledger/authority.ts`):**
+  - Root session only (no `parentSession`, no subagent `agentId`, no `sessions.parent_session_id`).
+  - Byte-for-byte match of `header`, `question`, and every option `label` and `description` against a `grant.offer` in the same session younger than 30 min (`GRANT_TTL_MS`).
+  - Single-select only (`multiple` / `multiSelect` refused); answer must equal `yes_label` strictly (OpenCode raw `{ answers: string[][] }` matched by position, or the text form; any parse doubt grants nothing).
+  - Single use per `offer_id` (checked inside `grant()`'s transaction).
+  - Mints a 2 min single-use token (`channel: "question"`, D70 journal join) matched by exact `target` (no legacy fallback). `command()` ignores channel `"question"`.
 
 ### Elicitation grants (`harness_apply`)
 

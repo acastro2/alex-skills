@@ -15,7 +15,7 @@ import { RULES, mode, seed } from "../ledger/registry.ts"
 import { keepProcess, workstreamUpdate, worktreeNew } from "../worktree/lifecycle.ts"
 import { approveCommand } from "../worktree/command.ts"
 import type { Gh } from "../worktree/merge.ts"
-import { elicitGrant } from "./confirm.ts"
+import { elicitGrant, offerHarnessApply, questionToolClient } from "./confirm.ts"
 
 type Args = Record<string, unknown>
 interface Ctx {
@@ -216,7 +216,7 @@ export const TOOLS: Tool[] = [
   {
     name: "harness_apply",
     description:
-      "Apply an approved harness change. Call this tool directly after `harness_request`: it asks Alex itself through MCP elicitation and acts on his Yes. If elicitation is unavailable, Alex can approve on the harness page or with `harness approve <sha8>` in a terminal, then call this again.",
+      "Apply an approved harness change. Call this tool directly after `harness_request`. In Claude Code it asks Alex directly through MCP elicitation and acts on his Yes. In OpenCode the first call returns `questions` to pass verbatim to the `question` tool, then call `harness_apply` again with the same `request_id`. If elicitation is unavailable, Alex can approve on the harness page or with `harness approve <sha8>` in a terminal, then call this again.",
     inputSchema: schema(
       {
         request_id: { type: "string", description: "Id from harness_request" },
@@ -238,6 +238,9 @@ export const TOOLS: Tool[] = [
       if (req.state !== "open") return { ok: false, reason: `request is ${req.state}` }
 
       if (!holds(c.db, { kind: "harness", session: req.session_id ?? "", requestId: req.id })) {
+        if (questionToolClient(c.server?.getClientVersion()?.name)) {
+          return offerHarnessApply(c.db, c.session, { request_id: requestId, cwd })
+        }
         const res = await elicitGrant(c.server, c.db, c.session, { request_id: requestId, cwd })
         if (res.status === "declined") return { ok: false, message: "Alex said No. Nothing was done." }
         if (res.status === "invalid") return { ok: false, message: res.message }
@@ -269,7 +272,7 @@ export const TOOLS: Tool[] = [
   {
     name: "approve_command",
     description:
-      "Run any `gh` write command that needs Alex (merges with any method, --admin, merge queue, PR or workflow approvals, reruns). Pass a single `gh` command with no shell syntax; Alex sees the exact command verbatim in an elicitation form and it runs only on his Yes, in the same call.",
+      "Run any `gh` write command that needs Alex (merges with any method, --admin, merge queue, PR or workflow approvals, reruns). Pass a single `gh` command with no shell syntax. In Claude Code it asks Alex directly in an elicitation form and runs on his Yes in the same call. In OpenCode the first call returns `questions` to pass verbatim to the `question` tool, then call `approve_command` again with the same command.",
     inputSchema: schema(
       {
         command: {

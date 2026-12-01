@@ -1,10 +1,11 @@
-// Direct client->server MCP elicitation: the harness writes the text, and the model never sees or forges the answer.
+// Direct client->server MCP elicitation (Claude Code / other clients) and journaled question-tool offers (OpenCode).
 import type { Database } from "bun:sqlite"
 import { existsSync } from "node:fs"
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { grant } from "../ledger/authority.ts"
 import { getMeta } from "../ledger/db.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
+import { ulid } from "../ledger/ulid.ts"
 
 export const ELICIT_TIMEOUT_MS = 5 * 60 * 1000
 
@@ -14,10 +15,77 @@ export type ElicitConfirmResult =
   | { status: "unsupported" }
   | { status: "failed"; error: string; response?: string; message: string }
 
+export interface OfferOption {
+  label: string
+  description: string
+}
+
+export interface OfferQuestion {
+  header: string
+  question: string
+  options: [OfferOption, OfferOption]
+}
+
+export interface QuestionOfferResponse {
+  ok: false
+  needs_question: true
+  questions: [OfferQuestion]
+  message: string
+}
+
 // OpenCode 2.4.3 answers a form with no fields by itself: action "accept" ~50 ms after the request, with no form
 // shown (seen live 2026-12-01, ~30 gh writes). So only a client that shows a fieldless form gets one; every other
 // client must tick a required confirm field, and only accept + confirm === true counts.
 export const plainFormClient = (name: string | undefined): boolean => /^claude/i.test(name ?? "")
+
+// OpenCode runs one harness MCP process per project folder shared across every chat in that folder and shows
+// server-initiated elicitation in all of them (verified live 2026-12-01). OpenCode clients use the in-chat
+// question tool instead, which runs inside the asking chat and carries its real session id to tool.after.
+export const questionToolClient = (name: string | undefined): boolean => /^opencode/i.test(name ?? "")
+
+export function createQuestionOffer(
+  db: Database,
+  o: {
+    session: string
+    kind: "merge" | "harness"
+    target: string
+    requestId?: string | null
+    header: string
+    question: string
+    options: [OfferOption, OfferOption]
+    message: string
+    now?: number
+  },
+): QuestionOfferResponse {
+  const now = o.now ?? Date.now()
+  const offerId = ulid(now)
+  upsertSession(db, { id: o.session, tool: "unknown" })
+  append(db, {
+    session_id: o.session,
+    event: "grant.offer",
+    outcome: "allow",
+    data: {
+      offer_id: offerId,
+      kind: o.kind,
+      target: o.target,
+      request_id: o.requestId ?? null,
+      header: o.header,
+      question: o.question,
+      options: o.options.map((x) => x.label),
+      descriptions: o.options.map((x) => x.description),
+      yes_label: o.options[0].label,
+      session: o.session,
+      time: now,
+    },
+    time: now,
+  })
+  return {
+    ok: false,
+    needs_question: true,
+    questions: [{ header: o.header, question: o.question, options: o.options }],
+    message: o.message,
+  }
+}
 
 export async function elicitConfirm(
   server: Server | undefined,
@@ -84,6 +152,49 @@ function record(db: Database, session: string, event: "elicit.declined" | "elici
   append(db, { session_id: session, event, outcome: "deny", reason, data })
 }
 
+function harnessApplySpec(
+  db: Database,
+  a: ElicitGrantArgs,
+): { ok: true; requestId: string; target: string; message: string } | { ok: false; message: string } {
+  if (!a.request_id || typeof a.request_id !== "string") return { ok: false, message: "missing request_id" }
+  const req = db
+    .query("select id, sha, digest, state from requests where id = ?")
+    .get(a.request_id) as { id: string; sha: string; digest: string; state: string } | null
+  if (!req) return { ok: false, message: `unknown request: ${a.request_id}` }
+  if (req.state !== "open") return { ok: false, message: `request is ${req.state}` }
+
+  const repoDir = getMeta(db, `request_repo:${req.id}`) ?? a.cwd ?? process.cwd()
+  const rawSubject = commitSubject(repoDir, req.sha).replace(/\s+/g, " ").replace(/"/g, "'").slice(0, 120).trim()
+  const subject = rawSubject.endsWith("?") ? rawSubject.slice(0, -1) : rawSubject
+  const sha8 = req.sha.slice(0, 8)
+  const digest8 = req.digest.slice(0, 8)
+  const target = `harness-apply ${req.id}`
+  const message = `Apply harness change ${sha8} (digest ${digest8}): ${subject}?\n\nOne-time grant, valid 2 min, to apply harness change ${sha8} (digest ${digest8}).`
+  return { ok: true, requestId: req.id, target, message }
+}
+
+export function offerHarnessApply(
+  db: Database,
+  session: string,
+  a: ElicitGrantArgs,
+): QuestionOfferResponse | { ok: false; message: string } {
+  const spec = harnessApplySpec(db, a)
+  if (!spec.ok) return spec
+  return createQuestionOffer(db, {
+    session,
+    kind: "harness",
+    target: spec.target,
+    requestId: spec.requestId,
+    header: "Apply patch",
+    question: spec.message,
+    options: [
+      { label: "Yes, apply", description: "Applies this harness change once, now." },
+      { label: "No", description: "Nothing runs." },
+    ],
+    message: "Pass `questions` verbatim to the question tool, then call harness_apply again with the same request_id.",
+  })
+}
+
 export async function elicitGrant(
   server: Server | undefined,
   db: Database,
@@ -93,20 +204,9 @@ export async function elicitGrant(
   // Check capability before reading the request so unsupported clients make no extra db/git lookups.
   if (!server || !server.getClientCapabilities()?.elicitation?.form) return { status: "unsupported" }
 
-  if (!a.request_id || typeof a.request_id !== "string") return { status: "invalid", message: "missing request_id" }
-  const req = db
-    .query("select id, sha, digest, state from requests where id = ?")
-    .get(a.request_id) as { id: string; sha: string; digest: string; state: string } | null
-  if (!req) return { status: "invalid", message: `unknown request: ${a.request_id}` }
-  if (req.state !== "open") return { status: "invalid", message: `request is ${req.state}` }
-
-  const repoDir = getMeta(db, `request_repo:${req.id}`) ?? a.cwd ?? process.cwd()
-  const rawSubject = commitSubject(repoDir, req.sha).replace(/\s+/g, " ").replace(/"/g, "'").slice(0, 120).trim()
-  const subject = rawSubject.endsWith("?") ? rawSubject.slice(0, -1) : rawSubject
-  const sha8 = req.sha.slice(0, 8)
-  const digest8 = req.digest.slice(0, 8)
-  const target = `harness-apply ${req.id}`
-  const baseMessage = `Apply harness change ${sha8} (digest ${digest8}): ${subject}?\n\nOne-time grant, valid 2 min, to apply harness change ${sha8} (digest ${digest8}).`
+  const spec = harnessApplySpec(db, a)
+  if (!spec.ok) return { status: "invalid", message: spec.message }
+  const { requestId, target, message: baseMessage } = spec
 
   const res = await elicitConfirm(server, baseMessage, "Yes, apply")
   if (res.status === "unsupported") return { status: "unsupported" }
@@ -129,7 +229,7 @@ export async function elicitGrant(
     return { status: "declined" }
   }
 
-  const latest = db.query("select state from requests where id = ?").get(req.id) as { state: string } | null
+  const latest = db.query("select state from requests where id = ?").get(requestId) as { state: string } | null
   if (latest?.state !== "open") {
     const reason = `request is ${latest?.state ?? "unknown"}`
     record(db, session, "elicit.failed", reason, { action: "harness-apply", target, message: res.message })
@@ -142,7 +242,7 @@ export async function elicitGrant(
     { channel: "elicit", session, isRootSession: true, text: res.message, now },
     res.message,
     now,
-    { kind: "harness", requestId: req.id, target, message: res.message },
+    { kind: "harness", requestId, target, message: res.message },
   )
   if (cmd.kind === "grant") return { status: "granted" }
   const error = "grant was not recorded"

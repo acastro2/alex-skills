@@ -4,8 +4,8 @@ import { append, upsertSession } from "./journal.ts"
 import { ulid } from "./ulid.ts"
 
 export const GRANT_TTL_MS = 30 * 60 * 1000
-// An elicited Yes is spent by the same harness_apply call, so its token lives 2 min.
-// GRANT_TTL_MS stays the typed-line, CLI and page window.
+// An elicited or question-tool Yes is spent by the next tool call, so its token lives 2 min.
+// GRANT_TTL_MS stays the typed-line, CLI and page window, and how long a grant.offer can be answered.
 export const ELICIT_GRANT_TTL_MS = 2 * 60 * 1000
 
 export type Command =
@@ -14,7 +14,7 @@ export type Command =
   | { kind: "switch"; action: "off" | "on" | "wrong" | "on-rule" | "rollback"; arg?: string }
 
 export interface Channel {
-  channel: "prompt" | "page" | "cli" | "elicit"
+  channel: "prompt" | "page" | "cli" | "question" | "elicit"
   session: string
   isRootSession: boolean
   text: string
@@ -35,13 +35,20 @@ export function grant(
   ch: Channel,
   line: string,
   now: number,
-  g: { kind: "merge" | "harness"; requestId?: string; target?: string; message?: string },
+  g: { kind: "merge" | "harness"; requestId?: string; target?: string; offerId?: string; message?: string },
 ): Command {
-  if (ch.channel === "prompt" && !ch.isRootSession) return NONE
+  if ((ch.channel === "prompt" || ch.channel === "question") && !ch.isRootSession) return NONE
   return db
     .transaction((): Command => {
+      // Single use per offer: a second answer to the same grant.offer grants nothing.
+      if (g.offerId) {
+        const used = db
+          .query("select 1 as x from journal where event = 'grant' and json_extract(data_json, '$.offer_id') = ? limit 1")
+          .get(g.offerId)
+        if (used) return NONE
+      }
       upsertSession(db, { id: ch.session, tool: "unknown" })
-      const ttl = ch.channel === "elicit" ? ELICIT_GRANT_TTL_MS : GRANT_TTL_MS
+      const ttl = ch.channel === "elicit" || ch.channel === "question" ? ELICIT_GRANT_TTL_MS : GRANT_TTL_MS
       const message = ch.channel === "elicit" ? (g.message ?? ch.text) : g.message
       const tokenId = ulid(now)
       const seq = append(db, {
@@ -56,6 +63,7 @@ export function grant(
           request_id: g.requestId ?? null,
           channel: ch.channel,
           ...(g.target !== undefined ? { target: g.target } : {}),
+          ...(g.offerId !== undefined ? { offer_id: g.offerId } : {}),
           ...(message !== undefined ? { message } : {}),
         },
         time: now,
@@ -78,7 +86,7 @@ function setKillSwitch(db: Database, ch: Channel, off: boolean, now: number): vo
 
 // Only the first line counts, and only in a root session or on the page/cli. Everything else is none (D35).
 export function command(db: Database, ch: Channel): Command {
-  if (ch.channel === "elicit") return NONE
+  if (ch.channel === "elicit" || ch.channel === "question") return NONE
   if (ch.channel === "prompt" && !ch.isRootSession) return NONE
   const now = ch.now ?? Date.now()
   const line = ch.text.split(/\r?\n/, 1)[0].trim()
@@ -104,21 +112,24 @@ export function command(db: Database, ch: Channel): Command {
 }
 
 // Harness tokens bind to the request (when requestId is given, else to the session).
+// When target is given, it must match t.target exactly (no legacy null-target fallback).
 // A token counts only when its grant_seq points at the journal 'grant' row that names it (D70). A row inserted
 // behind the guard's back has no such journal row, so it is never honoured.
 export function holds(
   db: Database,
-  q: { kind: "merge" | "harness"; session: string; requestId?: string; now?: number },
+  q: { kind: "merge" | "harness"; session: string; requestId?: string; target?: string; now?: number },
 ): string | null {
+  const target = q.target ?? null
   const row = db
     .query(
       `select t.id from tokens t
        join journal j on j.seq = t.grant_seq and j.event = 'grant' and json_extract(j.data_json, '$.token_id') = t.id
        where t.kind = ? and t.used_at is null and t.expires_at > ?
+         and (? is null or t.target = ?)
          and (case when ? is null then t.session_id = ? else t.request_id = ? end)
        order by t.id desc limit 1`,
     )
-    .get(q.kind, q.now ?? Date.now(), q.requestId ?? null, q.session, q.requestId ?? null) as { id: string } | null
+    .get(q.kind, q.now ?? Date.now(), target, target, q.requestId ?? null, q.session, q.requestId ?? null) as { id: string } | null
   return row ? row.id : null
 }
 

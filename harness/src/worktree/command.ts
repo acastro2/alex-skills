@@ -1,8 +1,9 @@
-// approve_command: show Alex one verbatim `gh` command via MCP elicitation and execute it as argv (no shell) on his Yes.
+// approve_command: show Alex one verbatim `gh` command (MCP elicitation in Claude Code, question-tool offer in OpenCode) and execute it as argv (no shell) on his Yes.
 import type { Database } from "bun:sqlite"
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
+import { consume, holds } from "../ledger/authority.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
-import { elicitConfirm } from "../mcp/confirm.ts"
+import { createQuestionOffer, elicitConfirm, questionToolClient, type OfferQuestion } from "../mcp/confirm.ts"
 import { REPO_RE, runGhForRepo, spawnGh, type Gh } from "./merge.ts"
 
 const MAX_COMMAND_LEN = 1000
@@ -211,7 +212,7 @@ export async function approveCommand(
   db: Database,
   a: { session: string; command: string; reason?: string },
   run: Gh = spawnGh,
-): Promise<{ ok: boolean; message: string; code?: number; output?: string; state?: string }> {
+): Promise<{ ok: boolean; message: string; code?: number; output?: string; state?: string; needs_question?: boolean; questions?: OfferQuestion[] }> {
   const parsed = parseGhCommand(a.command)
   if (!parsed.ok) return { ok: false, message: `Refused: ${parsed.reason}.` }
 
@@ -225,31 +226,54 @@ export async function approveCommand(
   const head = reading.startsWith("gh ") ? "" : `${reading}\n`
   const message = `${head}${trimmed}` + (why ? `\nWhy: ${why}` : "")
 
-  const res = await elicitConfirm(server, message, "Yes, run it")
-  const manualFallback = `Could not ask Alex directly. He can run it himself: ! ${trimmed}`
+  let approvedMessage = message
+  let tokenId: string | undefined
+  if (questionToolClient(server?.getClientVersion()?.name)) {
+    const target = `cmd ${trimmed}`
+    const token = holds(db, { kind: "merge", session: a.session, target })
+    if (!token || !consume(db, token)) {
+      return createQuestionOffer(db, {
+        session: a.session,
+        kind: "merge",
+        target,
+        header: "Run command",
+        question: message,
+        options: [
+          { label: "Yes, run it", description: "Runs this exact command once, now." },
+          { label: "No", description: "Nothing runs." },
+        ],
+        message: "Pass `questions` verbatim to the question tool, then call approve_command again with the same command.",
+      })
+    }
+    tokenId = token
+  } else {
+    const res = await elicitConfirm(server, message, "Yes, run it")
+    const manualFallback = `Could not ask Alex directly. He can run it himself: ! ${trimmed}`
 
-  if (res.status === "unsupported") return { ok: false, message: manualFallback }
-  if (res.status === "failed") {
-    upsertSession(db, { id: a.session, tool: "unknown" })
-    append(db, {
-      session_id: a.session,
-      event: "command.failed",
-      outcome: "deny",
-      reason: res.error,
-      data: { command: trimmed, argv, message: res.message, ...(res.response ? { response: res.response } : {}) },
-    })
-    return { ok: false, message: manualFallback }
-  }
-  if (res.status === "declined") {
-    upsertSession(db, { id: a.session, tool: "unknown" })
-    append(db, {
-      session_id: a.session,
-      event: "command.declined",
-      outcome: "deny",
-      reason: res.reason,
-      data: { command: trimmed, argv, message: res.message, response: res.response },
-    })
-    return { ok: false, message: "Alex said No. Nothing was run." }
+    if (res.status === "unsupported") return { ok: false, message: manualFallback }
+    if (res.status === "failed") {
+      upsertSession(db, { id: a.session, tool: "unknown" })
+      append(db, {
+        session_id: a.session,
+        event: "command.failed",
+        outcome: "deny",
+        reason: res.error,
+        data: { command: trimmed, argv, message: res.message, ...(res.response ? { response: res.response } : {}) },
+      })
+      return { ok: false, message: manualFallback }
+    }
+    if (res.status === "declined") {
+      upsertSession(db, { id: a.session, tool: "unknown" })
+      append(db, {
+        session_id: a.session,
+        event: "command.declined",
+        outcome: "deny",
+        reason: res.reason,
+        data: { command: trimmed, argv, message: res.message, response: res.response },
+      })
+      return { ok: false, message: "Alex said No. Nothing was run." }
+    }
+    approvedMessage = res.message
   }
 
   upsertSession(db, { id: a.session, tool: "unknown" })
@@ -257,8 +281,15 @@ export async function approveCommand(
     session_id: a.session,
     event: "command.approved",
     outcome: "allow",
-    prompt_text: res.message,
-    data: { command: trimmed, argv, message: res.message, ...(repo ? { repo } : {}), ...(why ? { reason: why } : {}) },
+    prompt_text: approvedMessage,
+    data: {
+      command: trimmed,
+      argv,
+      message: approvedMessage,
+      ...(tokenId ? { token_id: tokenId } : {}),
+      ...(repo ? { repo } : {}),
+      ...(why ? { reason: why } : {}),
+    },
   })
 
   const exec = repo ? runGhForRepo(repo, args, run) : { user: null, r: run(args) }
