@@ -105,23 +105,24 @@ export function askGrant(
     if (a.pr === undefined || !Number.isInteger(a.pr) || a.pr <= 0) return { ok: false, message: `bad PR number: ${a.pr}` }
     pr = a.pr
     target = `${action} ${a.repo}#${a.pr}`
+    const how = "rebase if the repo allows it, else squash, else a merge commit"
     if (action === "merge") {
       header = "Merge PR"
-      question = `Merge ${a.repo}#${a.pr} by rebase?`
+      question = `Merge ${a.repo}#${a.pr}?`
       yesLabel = "Yes, merge"
-      yesDesc = `Grant a one-time 30 min token to rebase-merge ${a.repo}#${a.pr}.`
+      yesDesc = `One-time grant, valid 2 min, to merge ${a.repo}#${a.pr} (${how}).`
       noDesc = "Do not merge. No grant is recorded."
     } else if (action === "merge-admin") {
       header = "Admin merge"
-      question = `Merge ${a.repo}#${a.pr} by rebase, with ADMIN BYPASS of branch protection?`
+      question = `Merge ${a.repo}#${a.pr} with ADMIN BYPASS of branch protection?`
       yesLabel = "Yes, admin merge"
-      yesDesc = `Grant a one-time 30 min token to rebase-merge ${a.repo}#${a.pr} with --admin.`
+      yesDesc = `One-time grant, valid 2 min, to merge ${a.repo}#${a.pr} with --admin (${how}).`
       noDesc = "Do not merge. No grant is recorded."
     } else {
       header = "Approve PR"
       question = `Submit an APPROVE review on ${a.repo}#${a.pr}?`
       yesLabel = "Yes, approve"
-      yesDesc = `Grant a one-time 30 min token to approve PR ${a.repo}#${a.pr}.`
+      yesDesc = `One-time grant, valid 2 min, to approve PR ${a.repo}#${a.pr}.`
       noDesc = "Do not approve. No grant is recorded."
     }
   } else if (action === "run") {
@@ -138,7 +139,7 @@ export function askGrant(
     header = "Approve run"
     question = `Approve the waiting deployment of GitHub Actions run ${a.run_id} in ${a.repo} (environments: ${envNames})?`
     yesLabel = "Yes, approve"
-    yesDesc = `Grant a one-time 30 min token to approve pending deployments (${envNames}) on run ${a.run_id}.`
+    yesDesc = `One-time grant, valid 2 min, to approve pending deployments (${envNames}) on run ${a.run_id}.`
     noDesc = "Do not approve. No grant is recorded."
   } else {
     if (!a.request_id || typeof a.request_id !== "string") return { ok: false, message: "missing request_id" }
@@ -158,7 +159,7 @@ export function askGrant(
     header = "Apply patch"
     question = `Apply harness change ${sha8} (digest ${digest8}): ${subject}?`
     yesLabel = "Yes, apply"
-    yesDesc = `Grant a one-time 30 min token to apply harness change ${sha8} (digest ${digest8}).`
+    yesDesc = `One-time grant, valid 2 min, to apply harness change ${sha8} (digest ${digest8}).`
     noDesc = "Do not apply. No grant is recorded."
   }
 

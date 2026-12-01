@@ -47,10 +47,25 @@ export function runGhForRepo(
   return t
 }
 
+// The merge method the repo allows: rebase first (D26), then squash, then a merge commit. Some repos refuse rebase
+// (bt-canon allows merge commits only, seen live 2026-11-30). Unreadable settings keep rebase, so GitHub decides.
+export type MergeMethod = "rebase" | "squash" | "merge"
+export function mergeMethod(repo: string, run: Gh = spawnGh): MergeMethod {
+  const t = runGhForRepo(repo, ["api", `repos/${repo}`, "--jq", "[.allow_rebase_merge, .allow_squash_merge, .allow_merge_commit]"], run)
+  try {
+    const [rebase, squash, merge] = JSON.parse(t.r.stdout)
+    if (rebase === false && squash === true) return "squash"
+    if (rebase === false && squash === false && merge === true) return "merge"
+  } catch {}
+  return "rebase"
+}
+export const methodWords = (m: MergeMethod) => (m === "rebase" ? "by rebase" : m === "squash" ? "by squash" : "with a merge commit")
+
 export const NEEDS_TOKEN =
   "Merge needs Alex's Yes: call `ask_grant` (action \"merge\"), pass its `questions` payload verbatim to the question tool, then call merge_pr again. Do not ask him to type MERGE-OK."
 
-// Always a rebase merge, never a merge commit (D26). The token is single use and bound to this session, target and PR.
+// Rebase when the repo allows it (D26), else what the repo allows (mergeMethod). The token is single use and bound to
+// this session, target and PR.
 export function mergePr(
   db: Database,
   a: { session: string; repo: string; pr: number; admin?: boolean },
@@ -74,13 +89,32 @@ export function mergePr(
     }
   }
 
-  const ghArgs = ["pr", "merge", String(a.pr), "--repo", a.repo, "--rebase", ...(admin ? ["--admin"] : [])]
+  const method = mergeMethod(a.repo, run)
+  const ghArgs = ["pr", "merge", String(a.pr), "--repo", a.repo, `--${method}`, ...(admin ? ["--admin"] : [])]
   const t = runGhForRepo(a.repo, ghArgs, run)
   const r = t.r
   const who = { ...data, account: t.user ?? "default" }
   if (r.code === 0) {
-    append(db, { session_id: a.session, event: "merge.done", outcome: "allow", data: { ...who, token_id: token } })
-    return { ok: true, message: `Merged ${a.repo}#${a.pr} by rebase${admin ? " with --admin" : ""}${t.user ? ` as ${t.user}` : ""}.` }
+    // Exit 0 is not proof: on a protected branch gh can exit 0 having only enabled auto-merge (seen live 2026-11-30,
+    // builder-hub #953/#954). Report "Merged" only when GitHub says the PR is MERGED.
+    const v = runGhForRepo(a.repo, ["pr", "view", String(a.pr), "--repo", a.repo, "--json", "state,autoMergeRequest"], run)
+    let state = "UNKNOWN"
+    let auto = false
+    try {
+      const j = JSON.parse(v.r.stdout)
+      state = String(j.state ?? "UNKNOWN")
+      auto = j.autoMergeRequest != null
+    } catch {}
+    if (state === "MERGED") {
+      append(db, { session_id: a.session, event: "merge.done", outcome: "allow", data: { ...who, token_id: token } })
+      return { ok: true, message: `Merged ${a.repo}#${a.pr} ${methodWords(method)}${admin ? " with --admin" : ""}${t.user ? ` as ${t.user}` : ""}.` }
+    }
+    const what = auto ? "only enabled auto-merge" : `left the PR ${state}`
+    append(db, { session_id: a.session, event: "merge.pending", outcome: "deny", reason: what, data: { ...who, token_id: token, state, auto } })
+    return {
+      ok: false,
+      message: `NOT merged: gh exited 0 but ${what} on ${a.repo}#${a.pr}${auto ? "; GitHub merges it when the branch rules pass (required reviews or checks)" : ""}. The token is spent. Do not report this as merged.`,
+    }
   }
   const reason = (r.stderr || r.stdout).trim()
   append(db, { session_id: a.session, event: "merge.failed", outcome: "deny", reason, data: { ...who, token_id: token, code: r.code } })

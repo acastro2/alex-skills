@@ -198,6 +198,8 @@ test("(c) plain merge token cannot admin-merge; merge-admin passes --admin; appr
   const calls: string[][] = []
   const fakeGh: Gh = (args) => {
     if (args[0] === "auth") return { code: 0, stdout: "tok-acastro2\n", stderr: "" }
+    if (args[1] === "view") return { code: 0, stdout: '{"state":"MERGED"}', stderr: "" }
+    if (args[0] === "api" && /^repos\/[^/]+\/[^/]+$/.test(args[1] ?? "")) return { code: 0, stdout: "[true,true,true]", stderr: "" }
     calls.push(args)
     if (args[0] === "api" && args[1]?.includes("pending_deployments") && !args.includes("POST")) {
       return { code: 0, stdout: JSON.stringify([{ environment: { id: 777, name: "prod" } }]), stderr: "" }

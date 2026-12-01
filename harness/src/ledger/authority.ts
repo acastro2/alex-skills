@@ -4,6 +4,9 @@ import { append, upsertSession } from "./journal.ts"
 import { ulid } from "./ulid.ts"
 
 export const GRANT_TTL_MS = 30 * 60 * 1000
+// A question-tool Yes is spent by the very next tool call, so its token lives 2 min (Alex 2026-11-30).
+// GRANT_TTL_MS stays the typed-line and page window, and how long a grant.offer can be answered.
+export const QUESTION_GRANT_TTL_MS = 2 * 60 * 1000
 
 export type Command =
   | { kind: "none" }
@@ -70,7 +73,7 @@ export function grant(
         })
         db.query(
           "insert into tokens(id, kind, session_id, grant_seq, request_id, pr, target, expires_at) values(?, ?, ?, ?, ?, ?, ?, ?)",
-        ).run(tokenId, g.kind, ch.session, seq, g.requestId ?? null, pr, g.target ?? null, now + GRANT_TTL_MS)
+        ).run(tokenId, g.kind, ch.session, seq, g.requestId ?? null, pr, g.target ?? null, now + (ch.channel === "question" ? QUESTION_GRANT_TTL_MS : GRANT_TTL_MS))
       }
       return { kind: "grant", grant: g.kind, tokenId: first }
     })

@@ -260,7 +260,7 @@ export function afterTool(env: Env): Out {
   if (kind === "question") {
     const granted = grantFromQuestion(env)
     if (granted.length) base.grants = granted
-    const context = granted.length ? granted.map((g) => `harness: grant recorded for ${g.target}, valid 30 min.`).join("\n") : undefined
+    const context = granted.length ? granted.map((g) => `harness: grant recorded for ${g.target}, valid 2 min, single use. Run the action now.`).join("\n") : undefined
     const decision = context ? { outcome: "allow" as const, context } : { outcome: "allow" as const }
     const last = q1<{ event: string }>(
       db,

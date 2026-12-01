@@ -25,6 +25,7 @@ test("an acastro2 repo merges with the acastro2 token, other repos use the defau
   const seen: { args: string[]; token?: string }[] = []
   const run = (args: string[], env?: Record<string, string>) => {
     if (args[0] === "auth") return { code: 0, stdout: "tok-acastro2\n", stderr: "" }
+    if (args[1] === "view") return { code: 0, stdout: '{"state":"MERGED"}', stderr: "" }
     seen.push({ args, token: env?.GH_TOKEN })
     return own
   }
@@ -40,13 +41,31 @@ test("an acastro2 repo merges with the acastro2 token, other repos use the defau
   expect(seen.at(-1)?.token).toBeUndefined()
 })
 
+test("exit 0 with only auto-merge is not 'Merged'; a repo that refuses rebase gets --merge (both seen live 2026-11-30)", () => {
+  const merges: string[][] = []
+  const run = (args: string[]) => {
+    if (args[0] === "auth") return { code: 0, stdout: "", stderr: "" }
+    if (args[0] === "api") return { code: 0, stdout: "[false,false,true]", stderr: "" }
+    if (args[1] === "view") return { code: 0, stdout: '{"state":"OPEN","autoMergeRequest":{"mergeMethod":"MERGE"}}', stderr: "" }
+    merges.push(args)
+    return { code: 0, stdout: "", stderr: "" }
+  }
+  grant(9)
+  const r = mergePr(db, { session: "s1", repo: "acme/canon", pr: 9 }, run)
+  expect(r.ok).toBe(false)
+  expect(r.message).toContain("NOT merged")
+  expect(r.message).toContain("auto-merge")
+  expect(merges.at(-1)).toContain("--merge")
+  expect(merges.at(-1)).not.toContain("--rebase")
+})
+
 test("when the default account hits the EMU wall, it retries once as the repo owner", () => {
   const calls: (string | undefined)[] = []
   const run = (args: string[], env?: Record<string, string>) => {
     if (args[0] === "auth") return { code: 0, stdout: "tok-acastro2\n", stderr: "" }
     calls.push(env?.GH_TOKEN)
     return env?.GH_TOKEN
-      ? { code: 0, stdout: "", stderr: "" }
+      ? { code: 0, stdout: args[1] === "view" ? '{"state":"MERGED"}' : "", stderr: "" }
       : { code: 1, stdout: "", stderr: "GraphQL: Unauthorized: As an Enterprise Managed User, you cannot access this content" }
   }
   grant(7)
