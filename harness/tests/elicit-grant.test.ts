@@ -212,7 +212,7 @@ test("(b) approve_command accept with empty content shows verbatim command and A
   }
 })
 
-test("(e) OpenCode gets a required confirm field: its bare auto-accept runs nothing, accept + confirm true runs (seen live 2026-12-01)", async () => {
+test("(e) a client other than Claude Code or OpenCode gets a required confirm field: a bare auto-accept runs nothing, accept + confirm true runs (seen live 2026-12-01)", async () => {
   const calls: string[][] = []
   const fakeGh: Gh = (args) => {
     calls.push(args)
@@ -220,7 +220,7 @@ test("(e) OpenCode gets a required confirm field: its bare auto-accept runs noth
   }
   const answers: ElicitResult[] = [{ action: "accept", content: {} }, { action: "accept" }, { action: "accept", content: { confirm: true } }]
   const shown: ElicitParams[] = []
-  const { client, close } = await connect(fakeGh, (p) => (shown.push(p), answers[shown.length - 1]!), "opencode")
+  const { client, close } = await connect(fakeGh, (p) => (shown.push(p), answers[shown.length - 1]!), "other-client")
   try {
     const run = async () =>
       toolJson(await client.callTool({ name: "approve_command", arguments: { session: "s1", command: "gh repo view o/r --json name" } }))
