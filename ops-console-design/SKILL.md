@@ -5,7 +5,7 @@ description: "Alex's Ops Console visual system. Use for ANY visual output: web p
 
 # Ops Console design system
 
-Version 2.2 (2026-11-29). Changelog at the end.
+Version 2.3 (2026-11-30). Changelog at the end.
 
 ## Asking
 
@@ -164,7 +164,7 @@ Uppercase only for label and heading. Numbers are right-aligned with tabular num
 - **Toggle:** 46x26 pill; on = signal border, tinted track, signal knob.
 - **Table:** ui text, muted label heads, dashed soft row rules, no zebra, no outer cell borders.
 - **Meter:** 8px pill track in sunken with signal fill; name left, value right.
-- **Chart (single series):** one hue (signal). For two or more series, scales and diverging data see Chart colors. Thin bars, 4px rounded tops, flat base, dashed soft gridlines, muted 10px mono axis text, direct label only on the latest value, hover tooltip on web, table fallback. For multi-series or anything beyond this, follow the dataviz skill and keep text in text tokens.
+- **Charts:** the Charts section has the forms, anatomy, marks and states; Chart colors has the palettes.
 - **Callout:** 3px signal bar on the left, 10% signal tint, mono text, opens with `NOTE //`.
 - **Code block / log:** sunken fill, code type, inside a panel with a strip naming file and language. Comments muted, keywords signal-ink. Logs color only the level word.
 - **Eyebrow:** label line above a title, opened by a signal LED dot.
@@ -264,9 +264,123 @@ Same as Word when it is a document, same as slides when it is a deck. Additional
 - **README / Markdown:** no custom color available, so carry the system through structure: use sentence-case headings, tables for specs, fenced code, and status as symbol plus word.
 - **Anything new:** build it from panels, strips, labels and one signal, and it will match.
 
+## Charts
+
+Charts are hand-built SVG drawn from the tokens, with no chart library, so the look holds in any page or artifact. Draw from the container's real width and redraw when it changes (ResizeObserver). Never scale a fixed viewBox: text must stay at its true size.
+
+### Pick the form
+
+Start from what the reader has to do. Sometimes the answer is a number, not a chart.
+
+| The reader needs to | Use | Avoid |
+|---|---|---|
+| Read one number | Stat tile, with a sparkline when the trend matters | A one-bar chart |
+| See a trend over time | Line. Area for a single series | Bars past about 20 points |
+| Compare amounts | Bars. Horizontal when names are long or ranked | Donut |
+| Compare two or three series side by side | Grouped bars | Two y-axes |
+| See how one whole splits | Segmented bar, up to six parts | Pie; donut for close values |
+| See a split change over time | Stacked bars | Stacked lines |
+| Check one value against limits | Meter. Gauge when it has warn and critical lines | A gauge per table row |
+| Find a relationship | Scatter | Two lines on two scales |
+| See the spread of values | Histogram, or percentile bands over time | An average line alone |
+| See when things were healthy | Status timeline. Uptime strip for many days | A line of ones and zeros |
+| Follow steps or flow | Funnel for steps in order. Sankey for many-to-many | Sankey for a simple sequence |
+| See size within groups | Treemap | Nested pies |
+| See a plan over time | Roadmap bars with a today line | A calendar screenshot |
+
+### Anatomy
+
+Every chart sits in a panel and is built from the same nine parts.
+
+1. **Strip header:** `Name // note`, with the unit on the right. Units never go on tick labels.
+2. **Legend:** always present for two or more things. Top left, above the plot. Swatch plus name in text color. A single series has no legend; the header names it.
+3. **Gridlines:** solid hairlines in line-soft, three to six, on round numbers.
+4. **Baseline:** one solid line in line color at zero. Bars always start from it.
+5. **Threshold:** 1.25px dashed line in its status color, labelled at the right end with symbol and value (`▲ warn 250`). The stretch where the series is over the warn line may carry a 10% warn tint.
+6. **Marker:** a 1px dotted vertical line in text color with a small uppercase label on a surface chip, for events such as deploys.
+7. **Direct label:** only the latest or most important value, in text color, 11px mono 500.
+8. **Tooltip:** inverted chip on hover or focus. It adds detail and never holds the only copy of a value.
+9. **Table view:** the same numbers in a table, one click away (`details` under the chart).
+
+Dashes carry meaning: a dashed line is a threshold or a plan. Gridlines are never dashed.
+
+### Marks
+
+| Mark | Spec |
+|---|---|
+| Bar | At most 24px thick. 4px rounded data end, square at the baseline. 2px surface gap between touching bars and stacked segments |
+| Line | 2px, round joins. End dot r 4.5 with a 2px surface ring |
+| Area | The series hue at 10% opacity under a normal 2px line |
+| Band | The series hue at 16% between two bounds |
+| Point | r 4.5 with a 2px surface ring. Hover target at least 24px |
+| Ribbon (Sankey) | Source color at 40% |
+| Track (gauge, ring, meter) | line-soft |
+| Axis text | 10px mono, text-muted |
+| Big figure | 26px mono 500, in the middle of a donut, gauge or ring |
+| Annotation | 9px mono 500, uppercase, tracked, on a surface chip |
+
+- Text never takes the series color. Inside a colored fill it is white or #111 by the fill's lightness: white on blue, violet and pink; #111 on teal and orange.
+- Sizes: small 120px tall, standard 210px, tall 240 to 320px. Left margin 24 to 34px for ticks, bottom 22px for labels.
+- Numbers: plain ticks under 10,000, compact above (10K, 1.2M), one style per axis. Times as `14:00`, `W48`, `11-28`.
+- Label only what fits. A label that does not fit inside a mark moves outside it or goes to the tooltip; never clip it.
+
+### Types
+
+Core:
+- **Line:** up to five series in the fixed colors, end dots, names at the line ends when there is room.
+- **Area:** one series only. Wash plus line plus end label.
+- **Grouped bars:** two or three series per period, 2px apart. A reference series such as a target goes text-muted so the real one stands out in signal.
+- **Stacked bars:** fixed colors bottom to top in legend order, only the top segment rounded, total labelled on the latest bar.
+- **Horizontal bars:** ranked largest first, one color, name right-aligned on the left, value at the tip, 16px bars on a 30px row.
+- **Segmented bar (default for part of a whole):** one 28px bar, parts 2px apart with 4px corners, share printed inside a part when it fits, legend above. Up to six parts.
+- **Donut:** only when a ring is asked for. Up to five parts, 20px ring with small gaps, starts at 12 o'clock, total as the big figure in the middle. Never a pie.
+- **Scatter:** points in signal, both axes named, at most three series, an optional solid trend line in text-muted.
+- **Heatmap:** the four-step brand scale, 2px gaps, sunken for zero, a Less to More scale legend.
+
+Small figures (no axes, no legend):
+- **Sparkline:** 1.5px line in text-muted with the last point as a signal dot. In stat tiles and table cells.
+- **Meter:** see Components. Use a meter list for several ratios.
+- **Gauge:** a half ring for one value with limits. 14px track, value arc in the color of its current state, tick marks at the warn and critical values, big figure, unit, and a status line with symbol and word.
+- **Progress ring:** a full ring for one completion share, signal arc from 12 o'clock, percent as the big figure.
+
+Ops (status colors are allowed here because the color means a state):
+- **Time series with thresholds:** the anatomy chart. Signal line, warn and critical lines, event markers, tinted breach stretch.
+- **Percentile bands:** one hue. Solid 2px median, washed band from p50 to p95, thin text-muted line for p99, names at the right end.
+- **Histogram:** touching bars with a 2px gap, a dotted marker for the median.
+- **Status timeline:** one row per service, one rounded block per unbroken state in ok, warn or critical, sunken with a soft outline for no data. Legend uses symbol plus word.
+- **Uptime strip:** one cell per day in the status color, the percentage at the end of the row. 60 days wide, 30 on phones.
+
+Flow and structure:
+- **Funnel:** left-aligned horizontal bars in signal, count at the tip, the share that continues written between steps. Not a tapered shape.
+- **Sankey:** two or three columns. Source nodes and ribbons take the fixed colors; outcome nodes are text-colored with their totals.
+- **Treemap:** squarified tiles 2px apart, color by group in the fixed colors, name and value inside only when the tile is larger than about 62 by 34px.
+- **Roadmap:** 16px bars per row on a week grid. Done = text-muted fill, in progress = signal, blocked = warn outline with a tint and `▲ blocked`, planned = dashed outline with no fill. A 1.5px signal line marks today; a diamond marks a milestone.
+
+### States
+
+Each state keeps the panel at the chart's size so the page does not jump.
+
+- **Empty:** dashed soft frame, `[ ]`, one sentence on how to get data, one primary button.
+- **Loading (first load):** the gridlines and baseline with the text spinner and a verb.
+- **Error:** a critical alert that says what failed, plus a retry button.
+- **Refreshing:** keep the previous chart at 40% opacity with a small `refreshing` chip. Never flash a skeleton over data that was already shown.
+
+### Access and interaction
+
+- `role="img"` and an `aria-label` that states the finding in one sentence, with numbers.
+- Every value is reachable without hover: a direct label, the legend, or the table view.
+- Tooltips work on hover and keyboard focus and stay inside the chart's bounds.
+- Filters sit in one row above all the charts they affect, never inside a chart.
+- On narrow screens drop every other axis label, move end labels into the legend, shorten long names with an ellipsis, and halve dense strips. Never shrink text.
+- Slides and documents: same rules, no hover, direct labels carry more, and the table view becomes an appendix table.
+
+### Never
+
+Two y-axes. Pie charts, 3D, gradients or shadows on marks. Dashed gridlines. A number on every point. Text in the series color. More than five colors. A darker-is-bigger ramp on unordered categories. A tooltip as the only place a value lives.
+
 ## Chart colors
 
-Three jobs, three palettes. Follow the dataviz skill for chart form and marks; these are the colors.
+Three jobs, three palettes. The Charts section has the forms and marks; these are the colors.
 
 **Categorical (two or more series).** A fixed set of five, in this order, independent of the brand, so a series keeps its color in every chart and under every brand. Validated for colorblind separation in both themes in this exact order.
 
@@ -282,7 +396,7 @@ Three jobs, three palettes. Follow the dataviz skill for chart form and marks; t
 - Teal, orange and dark pink are under 3:1 against the surface, so a legend plus direct labels or a table view is mandatory, not optional.
 - Legend always present for two or more series; direct-label up to four. Text stays in text colors; the mark carries the color.
 - 2px surface gap between stacked segments; 2px lines; end markers with a 2px surface ring.
-- These five are never used for status, and status colors are never used as series.
+- These five are never used for status, and status colors are never used as series. Status colors appear in a chart only where the color means a state: thresholds, status timelines, uptime strips, gauges and blocked roadmap bars.
 
 **Sequential (magnitude, heatmaps).** One hue: the brand. Four steps at fixed OKLCH lightness, brand hue, chroma capped at 0.15. Light and paper: L 0.70, 0.59, 0.48, 0.37 (low to high). Dark: L 0.44, 0.55, 0.66, 0.77 (low to high). Zero or no-data cells use sunken. Compute with `toHex(L, min(C, 0.15), h)` from the derive code.
 
@@ -493,7 +607,7 @@ On screens, motion is part of the system. Alex likes purposeful motion: build it
 - **Boot sequence:** panels arrive in reading order, 60ms apart, at most six staggered (later ones arrive with the sixth). Per panel: the strip header wipes in left to right (180ms), then the body rises 6px and fades in (base, out).
 - **Header follow-through:** after the type-on, lead text, buttons and stat row rise in 60ms apart.
 - **Count-up:** stat values tick from 0 to the value in 12 steps over 600ms, tabular numerals. Never for values the reader must compare mid-animation.
-- **Chart draw:** bars grow from the baseline (data, out, 20ms stagger); lines draw left to right with `stroke-dashoffset` (about 700ms, move, 90ms stagger per series); meters fill from the left. Once, when the chart first appears.
+- **Chart draw:** bars grow from the baseline (data, out, 20ms stagger); lines draw left to right with `stroke-dashoffset` (about 700ms, move, 90ms stagger per series); meters, horizontal bars, timeline blocks and roadmap bars fill from the left; rings, gauges and donut parts sweep clockwise; points, tiles, ribbons, area washes and labels fade in after the lines. Once, when the chart first appears, and not again on resize or refresh.
 - **LED pulse:** the dot on a live status pulses on a 2s loop. Only for state that is live right now.
 - **Marching dashes:** a dashed stroke whose dash offset moves (0.9s linear loop) marks the focus path in a diagram, an asynchronous edge that is flowing, or a drop zone while a file is over it. Still when idle.
 - **Row flash:** when a row's status changes, its background flashes once with a tint of the new status color and fades over 700ms. Pair it with the pill change, and a toast when the change came from elsewhere.
@@ -610,7 +724,7 @@ Write like a careful operator's log: short, literal, low drama. Labels are nouns
 6. Web works in light and dark and has the theme toggle; documents are paper; slides state their theme.
 7. One primary button, at most one cursor and one type-on per view.
 8. You told Alex which brand and theme you used, and flagged it if a brand hex was a placeholder.
-9. Multi-series charts use the fixed five in order, with a legend and labels or a table view.
+9. Charts: the form fits the reader's job, multi-series use the fixed five in order, every chart has a legend or a naming header, a one-sentence description and a table view, gridlines are solid, and no chart has two y-axes.
 10. Anything floating has a solid border and the background ring, and no blurred shadow.
 11. Nothing is below the accessibility floors: 11px text, 44px touch targets, 4.5:1 body contrast.
 12. Logos are real files in their slots, or a text lockup that you called out.
@@ -618,6 +732,7 @@ Write like a careful operator's log: short, literal, low drama. Labels are nouns
 
 ## Changelog
 
+- **2.3 (2026-11-30):** chart system: form picker, nine-part anatomy, mark specs, 22 chart types (core, small figures, ops, flow), four states, access rules. Gridlines change from dashed to solid so that dashes can mean threshold or plan.
 - **2.2 (2026-11-29):** theme toggle on every web page: sun and moon icon button with draw motion, circular page reveal, system-following behavior, placement rules and the full snippet.
 - **2.1 (2026-11-29):** motion system: four jobs, duration and easing tokens, limits, signature patterns (type-on, boot sequence, count-up, chart draw, LED pulse, marching dashes, row flash, overlay and control motion, log-stream loading), rules per medium and reduced motion. Replaces the old "motion is minimal" rule.
 - **2.0 (2026-11-29):** default primaries for every hue; chart colors (categorical, sequential, diverging); diagram language and Mermaid theme; layered UI; empty, loading, navigation, selection, date, file and step components; logo slots and co-branding; Lucide icons; Tailwind, Marp, Grafana and CLI targets; blog and spreadsheet playbooks; accessibility floors; label size raised to 0.7rem.
