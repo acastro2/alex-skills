@@ -235,6 +235,10 @@ test("(e) approve_command refuses shell syntax / non-gh without showing a form; 
       "gh pr merge $(x)",
       "gh pr merge 5 && echo",
       "echo hi",
+      "gh deploy",
+      "gh alias set x '!rm -rf ~' --shell",
+      "gh extension exec foo",
+      "gh auth token",
       "gh pr merge 5\necho hi",
     ]
     for (const command of refused) {

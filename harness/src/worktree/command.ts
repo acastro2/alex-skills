@@ -9,6 +9,10 @@ const MAX_COMMAND_LEN = 1000
 // Reject shell metacharacters, backslashes, newlines, and NUL in the raw string before quote parsing.
 const FORBIDDEN_RAW = /[;&|`$<>()\\\r\n\0]/
 const SUBCMD_WORD = /^[a-z][a-z0-9-]*$/
+const GH_BUILTINS = new Set([
+  "api", "attestation", "browse", "cache", "gist", "gpg-key", "issue", "label", "org", "pr", "project",
+  "release", "repo", "ruleset", "run", "search", "secret", "ssh-key", "status", "variable", "workflow",
+])
 
 export type ParseResult =
   | { ok: true; trimmed: string; argv: string[]; args: string[] }
@@ -54,6 +58,10 @@ export function parseGhCommand(raw: string): ParseResult {
   if (argv[0] !== "gh") return { ok: false, reason: "first word must be `gh`" }
   const args = argv.slice(1)
   if (args.length === 0 || args.every((x) => x === "")) return { ok: false, reason: "missing gh subcommand" }
+  // Built-in gh commands only. An alias can run a shell (`gh alias set x '!…' --shell`) and an extension runs any
+  // binary, so the text Alex reads would not be what runs; gh never lets an alias shadow a built-in. auth, config
+  // and codespace (ssh, exec) are left out: they change credentials or run commands elsewhere.
+  if (!GH_BUILTINS.has(args[0]!)) return { ok: false, reason: `gh ${args[0]} is not an allowed built-in gh command` }
 
   return { ok: true, trimmed, argv, args }
 }
