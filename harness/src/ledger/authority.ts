@@ -14,7 +14,7 @@ export type Command =
   | { kind: "switch"; action: "off" | "on" | "wrong" | "on-rule" | "rollback"; arg?: string }
 
 export interface Channel {
-  channel: "prompt" | "page" | "cli" | "question"
+  channel: "prompt" | "page" | "cli" | "question" | "elicit"
   session: string
   isRootSession: boolean
   text: string
@@ -37,7 +37,7 @@ export function grant(
   ch: Channel,
   line: string,
   now: number,
-  g: { kind: "merge" | "harness"; prs?: number[]; requestId?: string; target?: string; offerId?: string },
+  g: { kind: "merge" | "harness"; prs?: number[]; requestId?: string; target?: string; offerId?: string; message?: string },
 ): Command {
   if ((ch.channel === "prompt" || ch.channel === "question") && !ch.isRootSession) return NONE
   return db
@@ -51,6 +51,8 @@ export function grant(
       }
       upsertSession(db, { id: ch.session, tool: "unknown" })
       // One token and one journal grant row per PR (D70). A harness grant has one token and no PR.
+      const ttl = ch.channel === "question" || ch.channel === "elicit" ? QUESTION_GRANT_TTL_MS : GRANT_TTL_MS
+      const message = ch.channel === "elicit" ? (g.message ?? ch.text) : g.message
       let first = ""
       for (const pr of g.prs?.length ? g.prs : [null]) {
         const tokenId = ulid(now)
@@ -68,12 +70,13 @@ export function grant(
             channel: ch.channel,
             ...(g.target !== undefined ? { target: g.target } : {}),
             ...(g.offerId !== undefined ? { offer_id: g.offerId } : {}),
+            ...(message !== undefined ? { message } : {}),
           },
           time: now,
         })
         db.query(
           "insert into tokens(id, kind, session_id, grant_seq, request_id, pr, target, expires_at) values(?, ?, ?, ?, ?, ?, ?, ?)",
-        ).run(tokenId, g.kind, ch.session, seq, g.requestId ?? null, pr, g.target ?? null, now + (ch.channel === "question" ? QUESTION_GRANT_TTL_MS : GRANT_TTL_MS))
+        ).run(tokenId, g.kind, ch.session, seq, g.requestId ?? null, pr, g.target ?? null, now + ttl)
       }
       return { kind: "grant", grant: g.kind, tokenId: first }
     })
@@ -90,7 +93,7 @@ function setKillSwitch(db: Database, ch: Channel, off: boolean, now: number): vo
 
 // Only the first line counts, and only in a root session or on the page. Everything else is none (D35).
 export function command(db: Database, ch: Channel): Command {
-  if (ch.channel === "question") return NONE
+  if (ch.channel === "question" || ch.channel === "elicit") return NONE
   if (ch.channel === "prompt" && !ch.isRootSession) return NONE
   const now = ch.now ?? Date.now()
   const line = ch.text.split(/\r?\n/, 1)[0].trim()
