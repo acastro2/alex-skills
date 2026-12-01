@@ -664,7 +664,7 @@ def _render_artifact(
     else:
         outlook_btn_html = (
             '<button class="btn btn-outlook" type="button" data-open-outlook '
-            'data-outlook-mode="clipboard">Open in Outlook</button>'
+            'data-outlook-mode="clipboard">Copy for Outlook</button>'
         )
         outlook_toast_html = '\n<div id="outlook-toast" class="toast" aria-hidden="true"></div>'
         outlook_js = r"""
@@ -733,21 +733,21 @@ def _render_artifact(
     return Boolean(ok&&handled);
   }
   function copyRichHtml(htmlStr,plainStr,returnFocus,onDone){
-    if(legacyCopyHtml(htmlStr,plainStr,returnFocus)){
-      onDone(true);
+    if(isSandboxed){
+      onDone(legacyCopyHtml(htmlStr,plainStr,returnFocus));
       return;
     }
-    if(!isSandboxed&&navigator.clipboard&&navigator.clipboard.write&&typeof ClipboardItem!=="undefined"){
+    if(navigator.clipboard&&navigator.clipboard.write&&typeof ClipboardItem!=="undefined"){
       try{
         var item=new ClipboardItem({
           "text/html":new Blob([htmlStr],{type:"text/html"}),
           "text/plain":new Blob([plainStr||""],{type:"text/plain"})
         });
-        navigator.clipboard.write([item]).then(function(){onDone(true);}).catch(function(){onDone(false);});
+        navigator.clipboard.write([item]).then(function(){onDone(true);}).catch(function(){onDone(legacyCopyHtml(htmlStr,plainStr,returnFocus));});
         return;
       }catch(e){}
     }
-    onDone(false);
+    onDone(legacyCopyHtml(htmlStr,plainStr,returnFocus));
   }
   var outlookPayload=null;
   var dataNode=document.getElementById("newsletter-data");

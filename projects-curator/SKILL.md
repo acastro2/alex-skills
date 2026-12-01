@@ -46,7 +46,7 @@ Three invariants that override everything below:
 | `--daily` | A small truth-up of what changed since the last daily run. It writes a daily report note with what weekly needs. Procedure: [references/daily-pass.md](references/daily-pass.md). |
 | `--maintain` | The weekly run, and the default when no flag is given. It reads every daily report note first, then runs the full weekly controls. |
 | `--audit` | Discovery plus maintenance, in one review. |
-| `--newsletter` | Co-write the weekly engineering newsletter from verified evidence, filter and frame candidates with Jev, publish the web artifact (mandatory on every real run: private preview first, shared on explicit yes), and hand off an unsent Outlook draft (Graph draft-only via `outlook_draft.py` or the topbar `Open in Outlook` clipboard fallback). Procedure: [references/newsletter.md](references/newsletter.md). |
+| `--newsletter` | Co-write the weekly engineering newsletter from verified evidence, filter and frame candidates with Jev, publish the web artifact (mandatory on every real run: private preview first, shared on explicit yes), and hand off an unsent Outlook draft (Graph draft-only via `outlook_draft.py` or the topbar `Copy for Outlook` clipboard fallback). Procedure: [references/newsletter.md](references/newsletter.md). |
 
 Why two cadences: a daily run keeps the tracker and wiki close to true. The weekly run still owns
 stage moves, new rows, row comments and the roll-up, and it must see everything the daily runs saw.

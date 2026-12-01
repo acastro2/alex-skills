@@ -107,7 +107,7 @@ class TestRenderNewsletterSecurityAndContract(unittest.TestCase):
         art_fallback, _, _ = render_newsletter.render(data)
         self.assertIn("<button", art_fallback)
         self.assertIn("data-open-outlook", art_fallback)
-        self.assertIn("Open in Outlook", art_fallback)
+        self.assertIn('data-outlook-mode="clipboard">Copy for Outlook</button>', art_fallback)
         self.assertNotIn("div.innerHTML", art_fallback)
         # Must target outlook.cloud.microsoft (not outlook.office.com which hits Entra account picker)
         # and guard sandboxed opaque-origin iframes (window.origin === "null") from broken popups.
@@ -120,6 +120,7 @@ class TestRenderNewsletterSecurityAndContract(unittest.TestCase):
         data_direct["outlook_draft_url"] = "https://outlook.office365.com/owa/?ItemID=Draft123"
         art_direct, _, _ = render_newsletter.render(data_direct)
         self.assertIn('href="https://outlook.office365.com/owa/?ItemID=Draft123"', art_direct)
+        self.assertIn('data-outlook-mode="direct">Open in Outlook</a>', art_direct)
         self.assertIn('rel="noopener noreferrer"', art_direct)
         self.assertNotIn("data-open-outlook", art_direct)
 

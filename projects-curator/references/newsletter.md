@@ -126,11 +126,11 @@ in gitignored `curated.json`.
      the live page and the shared artifact strips any `outlook_draft_url`.
    - **Never pass `--outlook-draft-url` when publishing the shared artifact:** a Graph `webLink`
      contains Alex's private mailbox `ItemID`. Pass `--shared` / `--no-outlook-draft` on the shared
-     upload so any reader clicking `Open in Outlook` gets the self-contained Copy-Rich-HTML + Open
+     upload so any reader clicking `Copy for Outlook` gets the self-contained Copy-Rich-HTML + Open
      Outlook Compose fallback.
 6. **Create the Outlook draft (never auto-send):**
-   Every rendered web artifact carries an `Open in Outlook` topbar button (hidden in print) for
-   the direct and fallback draft paths:
+   Every rendered web artifact carries a topbar button (`Open in Outlook` for direct draft,
+   `Copy for Outlook` for clipboard fallback; hidden in print):
    - **Preferred (0 paste — Microsoft Graph draft-only):** run
      [outlook_draft.py](../scripts/outlook_draft.py) (`create` subcommand) or pass
      `--create-outlook-draft` to `render_newsletter.py`. It requests only `Mail.ReadWrite` and
@@ -141,7 +141,7 @@ in gitignored `curated.json`.
      draft; after sharing the artifact publicly/org-wide, hand Alex his direct Graph `webLink` in
      chat.
    - **Shared artifact & offline fallback (no Graph login needed):** when `--outlook-draft-url` is
-     omitted, clicking `Open in Outlook` in the web artifact copies the embedded rich HTML email
+     omitted, clicking `Copy for Outlook` in the web artifact copies the embedded rich HTML email
      (`text/html` + `text/plain`) to the clipboard, opens Outlook Web compose with the prefilled
      subject, and displays a toast prompting `Cmd/Ctrl+V`. On macOS, `--draft` also remains
      available to open a local unsent draft via Outlook AppleScript. Sending is always Alex's click.
