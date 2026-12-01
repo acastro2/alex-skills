@@ -592,6 +592,13 @@ def _validate_view(view: Any) -> tuple[dict[str, Any], dt.date, str, dict[str, d
             raise ViewError(f"weekly_movement[{idx}].stage_moves must be a non-negative integer.")
         weekly_movement.append({"week": label, "shipped": sh_cnt, "stage_moves": mv_cnt})
 
+    artifact_url, _ = _validate_url(
+        view.get("artifact_url"), "artifact_url", allow_plain_text=False
+    )
+    outlook_draft_url, _ = _validate_url(
+        view.get("outlook_draft_url"), "outlook_draft_url", allow_plain_text=False
+    )
+
     cleaned: dict[str, Any] = {
         "title": title,
         "as_of": as_of_date.isoformat(),
@@ -600,6 +607,8 @@ def _validate_view(view: Any) -> tuple[dict[str, Any], dt.date, str, dict[str, d
         "scope": scope,
         "brand": brand_name,
         "brand_placeholder": is_placeholder,
+        "artifact_url": artifact_url,
+        "outlook_draft_url": outlook_draft_url,
         "summary": summary,
         "stage_moves": stage_moves,
         "shipped": shipped,
@@ -1051,6 +1060,7 @@ button, a, summary { touch-action: manipulation; -webkit-tap-highlight-color: tr
   max-width: 1120px;
   margin: 0 auto;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -1106,6 +1116,8 @@ button, a, summary { touch-action: manipulation; -webkit-tap-highlight-color: tr
   font: 500 0.7rem/1 var(--mono);
   text-transform: uppercase;
   letter-spacing: 0.1em;
+  text-decoration: none;
+  white-space: nowrap;
   cursor: pointer;
   transition: transform var(--t-instant) var(--e-out), background-color var(--t-fast) var(--e-out), color var(--t-fast) var(--e-out);
 }
@@ -1535,6 +1547,58 @@ table.mini-table th.num, table.mini-table td.num { text-align: right; white-spac
   color: var(--muted);
 }
 
+/* Visually hidden live status + Ops Console flat toast */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.ops-toast {
+  position: fixed;
+  right: max(16px, env(safe-area-inset-right, 0px));
+  bottom: max(16px, env(safe-area-inset-bottom, 0px));
+  z-index: 90;
+  max-width: min(440px, calc(100vw - 32px));
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--ok);
+  border-radius: 3px;
+  box-shadow: 0 0 0 3px var(--bg);
+  padding: 10px 14px;
+  font: 400 0.8rem/1.45 var(--mono);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(12px);
+  pointer-events: none;
+  transition: opacity var(--t-fast) var(--e-in), transform var(--t-fast) var(--e-in), visibility 0s linear var(--t-fast);
+}
+.ops-toast[data-visible="1"] {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+  pointer-events: auto;
+  transition: opacity var(--t-base) var(--e-out), transform var(--t-base) var(--e-out), visibility 0s;
+}
+.ops-toast-warn { border-color: var(--warn); }
+.ops-toast-tag { font-weight: 500; color: var(--ok); }
+.ops-toast-warn .ops-toast-tag { color: var(--warn); }
+.ops-toast-link {
+  display: inline-block;
+  margin-left: 8px;
+  color: var(--signal-ink);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+
 /* Motion (Ops Console v2.3) */
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 @keyframes blink { 50% { opacity: 0; } }
@@ -1550,6 +1614,7 @@ table.mini-table th.num, table.mini-table td.num { text-align: right; white-spac
 @media (prefers-reduced-motion: reduce) {
   .reveal, .led, .cursor, .svg-fillx, .svg-growy { animation: none !important; }
   .theme-btn *, .btn, .filter-btn, .chart-tooltip, .chart-table-wrap summary::before { transition: none !important; }
+  .ops-toast { transform: none !important; transition: opacity 100ms linear !important; }
   ::view-transition-new(root) { animation: none !important; }
 }
 
@@ -1592,7 +1657,7 @@ table.mini-table th.num, table.mini-table td.num { text-align: right; white-spac
     -webkit-print-color-adjust: exact;
   }
   .topbar { position: static; background: #FFFFFF; }
-  .topbar-actions, .filter-bar, [data-theme-toggle], .skip-link, .chart-tooltip { display: none !important; }
+  .topbar-actions, .filter-bar, [data-theme-toggle], .skip-link, .chart-tooltip, .ops-toast { display: none !important; }
   .cursor, .led, .reveal, .svg-fillx, .svg-growy { animation: none !important; opacity: 1 !important; }
   .panel, .stat-tile, .alert, tr { break-inside: avoid; }
   .chart-host svg { max-width: 100%; width: 100%; height: auto; }
@@ -1698,11 +1763,153 @@ _JS_TEMPLATE = r"""
     } catch (e) {}
   })();
 
-  /* 3. ResizeObserver SVG charts */
+  /* 3. Embedded data + Open in Outlook clipboard fallback */
   var dataEl = document.getElementById("portfolio-data");
   if (!dataEl) return;
   var DATA;
   try { DATA = JSON.parse(dataEl.textContent || "{}"); } catch (e) { return; }
+
+  (function () {
+    var btn = document.querySelector("[data-open-outlook]");
+    if (!btn) return;
+    var toastEl = document.getElementById("ops-toast");
+    var liveEl = document.getElementById("outlook-live-status");
+    var toastTimer = null;
+    var liveTimer = null;
+    var busy = false;
+
+    function showToast(tag, message, isWarn, actionUrl, actionLabel) {
+      if (toastTimer) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+      }
+      if (liveTimer) {
+        clearTimeout(liveTimer);
+        liveTimer = null;
+      }
+      if (toastEl) {
+        toastEl.className = isWarn ? "ops-toast ops-toast-warn" : "ops-toast";
+        toastEl.textContent = "";
+        var tagNode = document.createElement("span");
+        tagNode.className = "ops-toast-tag";
+        tagNode.textContent = tag + " ";
+        var msgNode = document.createElement("span");
+        msgNode.textContent = message;
+        toastEl.appendChild(tagNode);
+        toastEl.appendChild(msgNode);
+        if (actionUrl) {
+          var linkNode = document.createElement("a");
+          linkNode.className = "ops-toast-link";
+          linkNode.href = actionUrl;
+          linkNode.target = "_blank";
+          linkNode.rel = "noopener noreferrer";
+          linkNode.textContent = actionLabel || "Open Outlook \u2192";
+          toastEl.appendChild(linkNode);
+        }
+        toastEl.setAttribute("data-visible", "1");
+        toastEl.setAttribute("aria-hidden", "false");
+        toastTimer = setTimeout(function () {
+          toastEl.setAttribute("data-visible", "0");
+          toastEl.setAttribute("aria-hidden", "true");
+          toastTimer = null;
+        }, 8000);
+      }
+      if (liveEl) {
+        liveEl.textContent = "";
+        liveTimer = setTimeout(function () {
+          liveEl.textContent = tag + " " + message;
+          liveTimer = null;
+        }, 20);
+      }
+    }
+
+    function copyRichFallback(htmlStr, plainStr) {
+      try {
+        var box = document.createElement("div");
+        box.setAttribute("aria-hidden", "true");
+        box.style.position = "fixed";
+        box.style.left = "-9999px";
+        box.style.top = "0";
+        box.style.opacity = "0";
+        box.style.pointerEvents = "none";
+        box.textContent = plainStr || " ";
+        document.body.appendChild(box);
+        var sel = window.getSelection();
+        var range = document.createRange();
+        range.selectNodeContents(box);
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        var onCopy = function (ev) {
+          if (ev.clipboardData) {
+            ev.preventDefault();
+            ev.clipboardData.setData("text/html", htmlStr);
+            ev.clipboardData.setData("text/plain", plainStr);
+          }
+        };
+        document.addEventListener("copy", onCopy, true);
+        var ok = false;
+        try {
+          ok = document.execCommand("copy");
+        } finally {
+          document.removeEventListener("copy", onCopy, true);
+          if (sel) sel.removeAllRanges();
+          if (box.parentNode) box.parentNode.removeChild(box);
+        }
+        return Boolean(ok);
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function copyRichHtml(htmlStr, plainStr) {
+      if (
+        navigator.clipboard &&
+        typeof navigator.clipboard.write === "function" &&
+        typeof window.ClipboardItem === "function"
+      ) {
+        try {
+          var item = new window.ClipboardItem({
+            "text/html": new Blob([htmlStr], { type: "text/html" }),
+            "text/plain": new Blob([plainStr], { type: "text/plain" })
+          });
+          return navigator.clipboard.write([item]).then(
+            function () { return true; },
+            function () { return copyRichFallback(htmlStr, plainStr); }
+          );
+        } catch (e) {
+          return Promise.resolve(copyRichFallback(htmlStr, plainStr));
+        }
+      }
+      return Promise.resolve(copyRichFallback(htmlStr, plainStr));
+    }
+
+    btn.addEventListener("click", function () {
+      if (busy) return;
+      var email = (DATA && DATA.outlook_email) || {};
+      var subject = String(email.subject || document.title || "");
+      var htmlBody = String(email.html || "");
+      var plainBody = String(email.plain || "");
+      var composeUrl = "https://outlook.office.com/mail/deeplink/compose?subject=" + encodeURIComponent(subject);
+      busy = true;
+      copyRichHtml(htmlBody, plainBody).then(function (copied) {
+        busy = false;
+        window.open(composeUrl, "_blank", "noopener,noreferrer");
+        if (copied) {
+          showToast("\u2713 OK //", "Email HTML copied \u2014 press Cmd/Ctrl+V in Outlook", false, composeUrl, "Open Outlook \u2192");
+        } else {
+          showToast("\u25B2 WARN //", "Clipboard blocked \u2014 allow clipboard access and try again, or copy the summary above", true, composeUrl, "Open Outlook \u2192");
+        }
+      }, function () {
+        busy = false;
+        window.open(composeUrl, "_blank", "noopener,noreferrer");
+        showToast("\u25B2 WARN //", "Clipboard blocked \u2014 allow clipboard access and try again, or copy the summary above", true, composeUrl, "Open Outlook \u2192");
+      });
+    });
+  })();
+
+  /* 4. ResizeObserver SVG charts */
 
   var SVG_NS = "http://www.w3.org/2000/svg";
   var STAGES = ["1. Exploring", "2. Committed", "3. Delivering", "4. Delivered", "5. Stopped"];
@@ -2409,10 +2616,445 @@ _JS_TEMPLATE = r"""
 """
 
 
-def _render_with_meta(view: dict[str, Any]) -> tuple[str, dict[str, Any], str, bool]:
+def _email_subject(cleaned: dict[str, Any]) -> str:
+    if cleaned["week"]:
+        return f'{cleaned["title"]} \u2014 {cleaned["week"]}'
+    return f'{cleaned["title"]} ({cleaned["as_of"]})'
+
+
+def _email_hex(color: str) -> str:
+    """Avoid #FFFFFF in email HTML (Apple Mail dark-mode quirk); use #FFFFFE instead."""
+    return "#FFFFFE" if color.upper() == "#FFFFFF" else color
+
+
+def _eyebrow_text(cleaned: dict[str, Any]) -> str:
+    parts: list[str] = []
+    if cleaned["scope"]:
+        parts.append(f'{cleaned["scope"]} portfolio')
+    else:
+        parts.append("Portfolio view")
+    if cleaned["audience"]:
+        parts.append(f'Audience: {cleaned["audience"]}')
+    parts.append(f'As of {cleaned["as_of"]}')
+    if cleaned["week"]:
+        parts.append(cleaned["week"])
+    return " // ".join(parts)
+
+
+def _alert_messages(overdue_ids: list[str], blank_sponsor_ids: list[str]) -> list[str]:
+    messages: list[str] = []
+    if overdue_ids:
+        n = len(overdue_ids)
+        noun = "initiative is" if n == 1 else "initiatives are"
+        ids = ", ".join(overdue_ids)
+        messages.append(
+            f"{n} open {noun} more than 7 days past milestone ({ids}). "
+            "Update milestone dates or record a stage move."
+        )
+    if blank_sponsor_ids:
+        n = len(blank_sponsor_ids)
+        noun = "initiative has" if n == 1 else "initiatives have"
+        ids = ", ".join(blank_sponsor_ids)
+        messages.append(
+            f"{n} committed or later {noun} a blank sponsor ({ids}). "
+            "Confirm the accountable executive sponsor."
+        )
+    return messages
+
+
+def _render_email_plain(cleaned: dict[str, Any], metrics: dict[str, Any]) -> str:
+    """Build a clean plain-text portfolio summary from validated data only."""
+    total = len(cleaned["rows"])
+    delivering_cnt = metrics["stage_counts"]["3. Delivering"]
+    delivered_cnt = metrics["stage_counts"]["4. Delivered"]
+    overdue_cnt = len(metrics["overdue_ids"])
+    lines: list[str] = [
+        f'> {cleaned["title"]}',
+        _eyebrow_text(cleaned),
+    ]
+    if cleaned["artifact_url"]:
+        lines.append(f'Interactive portfolio: {cleaned["artifact_url"]}')
+    lines.append("")
+    lines.append(
+        f'Snapshot: Active {metrics["active_count"]}/{total} | '
+        f"Delivering {delivering_cnt} | Overdue (>7d) {overdue_cnt} | Delivered {delivered_cnt}"
+    )
+
+    alerts = _alert_messages(metrics["overdue_ids"], metrics["blank_sponsor_ids"])
+    if alerts:
+        lines.append("")
+        for msg in alerts:
+            lines.append(f"\u25b2 WARN // {msg}")
+
+    if cleaned["summary"]:
+        lines.append("")
+        lines.append("EXECUTIVE SUMMARY")
+        for pt in cleaned["summary"]:
+            lines.append(f"- {pt}")
+
+    if cleaned["stage_moves"]:
+        lines.append("")
+        lines.append("STAGE MOVES")
+        for mv in cleaned["stage_moves"]:
+            prefix = f'[{mv["row_id"]}] ' if mv["row_id"] else ""
+            from_s = mv["from_stage"] or "New"
+            to_s = mv["to_stage"] or "-"
+            why_s = f' \u2014 {mv["why"]}' if mv["why"] else ""
+            lines.append(f'- {prefix}{mv["title"]}: {from_s} -> {to_s}{why_s}')
+
+    if cleaned["shipped"]:
+        lines.append("")
+        lines.append("WHAT SHIPPED")
+        for item in cleaned["shipped"]:
+            outcome = f': {item["outcome"]}' if item["outcome"] else ""
+            refs = ", ".join(
+                f'{r["label"]} ({r["url"]})' if r["url"] else r["label"]
+                for r in item["refs"]
+            )
+            ref_tail = f" [{refs}]" if refs else ""
+            lines.append(f'- {item["title"]}{outcome}{ref_tail}')
+
+    lines.append("")
+    lines.append(f'{cleaned["title"]} // as of {cleaned["as_of"]}')
+    return "\n".join(lines)
+
+
+def _render_email_parts(
+    cleaned: dict[str, Any],
+    metrics: dict[str, Any],
+    brand_name: str,
+    palette: dict[str, dict[str, str]],
+    is_placeholder: bool,
+) -> tuple[str, str]:
+    """Render an Outlook-safe Ops Console summary email as (full_doc, card_fragment)."""
+    mono = "'JetBrains Mono',Consolas,Menlo,'Courier New',monospace"
+    sans = "'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,Helvetica,Arial,sans-serif"
+
+    sig_l = _email_hex(palette["light"]["signal"])
+    ink_l = _email_hex(palette["light"]["ink"])
+    sig_d = _email_hex(palette["dark"]["signal"])
+    ink_d = _email_hex(palette["dark"]["ink"])
+
+    total = len(cleaned["rows"])
+    delivering_cnt = metrics["stage_counts"]["3. Delivering"]
+    delivered_cnt = metrics["stage_counts"]["4. Delivered"]
+    stopped_cnt = metrics["stage_counts"]["5. Stopped"]
+    overdue_cnt = len(metrics["overdue_ids"])
+    eyebrow = _eyebrow_text(cleaned)
+    brand_badge = f"{brand_name} (placeholder)" if is_placeholder else brand_name
+    note = cleaned["week"] or cleaned["as_of"]
+    artifact_url = cleaned["artifact_url"]
+
+    style_block = (
+        "<style>"
+        ":root{color-scheme:light dark;supported-color-schemes:light dark;}"
+        "@media only screen and (max-width:600px){"
+        '[class~="ev-card"],.ev-card{width:100% !important;}'
+        '[class~="ev-stack"],.ev-stack{display:block !important;width:100% !important;box-sizing:border-box !important;padding-right:0 !important;text-align:left !important;}'
+        "}"
+        "@media (prefers-color-scheme: dark){"
+        '[class~="ev-page"]{background-color:transparent !important;background-image:none !important;}'
+        '[class~="ev-card"]{background-color:#050505 !important;background-image:none !important;border-color:#454A52 !important;}'
+        '[class~="ev-panel"]{background-color:#050505 !important;background-image:none !important;border-color:#454A52 !important;}'
+        '[class~="ev-strip"]{background-color:#050505 !important;background-image:none !important;border-color:#454A52 !important;color:#E3E5E8 !important;}'
+        '[class~="ev-bar"]{background-color:#050505 !important;background-image:none !important;border-color:#454A52 !important;}'
+        f'[class~="ev-btn"]{{background-color:#050505 !important;background-image:none !important;border-color:{sig_d} !important;color:{ink_d} !important;}}'
+        '[class~="ev-alert"]{background-color:transparent !important;background-image:none !important;border-color:#D29922 !important;}'
+        '[class~="ev-fg"]{color:#E3E5E8 !important;}'
+        '[class~="ev-muted"]{color:#8D939B !important;}'
+        f'[class~="ev-sig"]{{color:{sig_d} !important;}}'
+        f'[class~="ev-ink"]{{color:{ink_d} !important;}}'
+        '[class~="ev-ok"]{color:#3FB950 !important;}'
+        '[class~="ev-warn"]{color:#D29922 !important;}'
+        '[class~="ev-crit"]{color:#F85149 !important;}'
+        '[class~="ev-border"]{border-color:#454A52 !important;}'
+        '[class~="ev-soft"]{border-color:#2A2D32 !important;}'
+        '[class~="ev-tag"]{background-color:transparent !important;background-image:none !important;border-color:#454A52 !important;color:#E3E5E8 !important;}'
+        "}"
+        "</style>"
+    )
+
+    sections: list[str] = []
+
+    if artifact_url:
+        sections.append(
+            f'<tr><td class="ev-bar ev-border" bgcolor="#F5F5F2" '
+            f'style="background-color:#F5F5F2;border-bottom:1px solid #141414;padding:10px 24px;">'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
+            f'<td class="ev-stack ev-muted" style="font-family:{mono};font-size:11px;line-height:16px;'
+            'color:#575757;text-transform:uppercase;letter-spacing:0.06em;">'
+            "Interactive portfolio with roadmap &amp; charts</td>"
+            f'<td align="right" class="ev-stack" style="font-family:{mono};font-size:11px;line-height:16px;'
+            'text-transform:uppercase;letter-spacing:0.06em;">'
+            f'<a href="{_e(artifact_url)}" class="ev-ink" style="color:{ink_l};font-weight:600;'
+            'text-decoration:underline;">Open web view &rarr;</a></td>'
+            "</tr></table></td></tr>"
+        )
+
+    # Header band
+    sections.append(
+        f'<tr><td class="ev-panel ev-border" bgcolor="#F5F5F2" '
+        f'style="background-color:#F5F5F2;border-bottom:1px solid #141414;padding:22px 24px;">'
+        f'<div class="ev-muted" style="font-family:{mono};font-size:11px;line-height:16px;'
+        'color:#575757;text-transform:uppercase;letter-spacing:0.08em;margin:0 0 8px 0;">'
+        f'<span class="ev-sig" style="color:{sig_l};">&#9679;</span> {_e(eyebrow)}</div>'
+        f'<h1 class="ev-fg" style="margin:0;font-family:{mono};font-size:24px;line-height:30px;'
+        f'font-weight:600;color:#141414;letter-spacing:-0.02em;">'
+        f'<span class="ev-sig" style="color:{sig_l};">&gt; </span>{_e(cleaned["title"])}</h1>'
+        "</td></tr>"
+    )
+
+    # 4-stat snapshot table
+    overdue_color = "#8A5A00" if overdue_cnt else "#1A7F37"
+    overdue_cls = "ev-warn" if overdue_cnt else "ev-ok"
+    overdue_sub = "&#9650; action needed" if overdue_cnt else "&#10003; within 7d"
+    delivered_sub = f"+ {stopped_cnt} stopped" if stopped_cnt else "outcomes live"
+
+    stat_cells = [
+        ("Active", f'{metrics["active_count"]}', f"/ {total}", "ev-fg", "#141414", "ev-muted", "#575757"),
+        ("Delivering", f"{delivering_cnt}", "in flight", "ev-fg", "#141414", "ev-muted", "#575757"),
+        ("Overdue (&gt;7d)", f"{overdue_cnt}", overdue_sub, overdue_cls, overdue_color, overdue_cls, overdue_color),
+        ("Delivered", f"{delivered_cnt}", delivered_sub, "ev-fg", "#141414", "ev-muted", "#575757"),
+    ]
+    stat_tds: list[str] = []
+    for idx, (label, val, sub, val_cls, val_color, sub_cls, sub_color) in enumerate(stat_cells):
+        pad_right = "8px" if idx < 3 else "0"
+        stat_tds.append(
+            f'<td width="25%" valign="top" class="ev-stack" style="padding:0 {pad_right} 8px 0;">'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+            'class="ev-panel ev-border" bgcolor="#F5F5F2" '
+            'style="background-color:#F5F5F2;border:1px dashed #141414;">'
+            '<tr><td style="padding:12px 12px 10px 12px;">'
+            f'<div class="ev-muted" style="font-family:{mono};font-size:10px;line-height:14px;'
+            f'text-transform:uppercase;letter-spacing:0.08em;color:#575757;">{label}</div>'
+            f'<div class="{val_cls}" style="font-family:{mono};font-size:24px;line-height:30px;'
+            f'font-weight:600;color:{val_color};margin:4px 0 2px 0;">{val}</div>'
+            f'<div class="{sub_cls}" style="font-family:{mono};font-size:11px;line-height:15px;'
+            f'color:{sub_color};">{sub}</div>'
+            "</td></tr></table></td>"
+        )
+
+    sections.append(
+        '<tr><td style="padding:20px 24px 8px 24px;">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
+        f'<tr>{"".join(stat_tds)}</tr>'
+        "</table></td></tr>"
+    )
+
+    # Alerts box
+    alerts = _alert_messages(metrics["overdue_ids"], metrics["blank_sponsor_ids"])
+    if alerts:
+        alert_rows = "".join(
+            '<tr><td class="ev-alert" bgcolor="#F8F2E6" '
+            f'style="background-color:#F8F2E6;border:1px solid #8A5A00;padding:10px 14px;'
+            f'font-family:{mono};font-size:12px;line-height:18px;color:#141414;">'
+            '<span class="ev-warn" style="color:#8A5A00;font-weight:600;">&#9650; WARN //</span> '
+            f'<span class="ev-fg" style="color:#141414;">{_e(msg)}</span></td></tr>'
+            '<tr><td height="8" style="font-size:1px;line-height:8px;">&nbsp;</td></tr>'
+            for msg in alerts
+        )
+        sections.append(
+            '<tr><td style="padding:4px 24px 8px 24px;">'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
+            f"{alert_rows}</table></td></tr>"
+        )
+
+    # Executive Summary
+    if cleaned["summary"]:
+        sum_rows = "".join(
+            '<tr>'
+            f'<td width="18" valign="top" class="ev-ink" style="font-family:{mono};font-size:13px;'
+            f'line-height:22px;color:{ink_l};font-weight:600;padding:0 6px 8px 0;">&rarr;</td>'
+            f'<td valign="top" class="ev-fg" style="font-family:{sans};font-size:14px;line-height:22px;'
+            f'color:#141414;padding:0 0 8px 0;">{_e(pt)}</td>'
+            "</tr>"
+            for pt in cleaned["summary"]
+        )
+        sections.append(
+            '<tr><td style="padding:10px 24px 8px 24px;">'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+            'class="ev-panel ev-border" bgcolor="#F5F5F2" '
+            'style="background-color:#F5F5F2;border:1px dashed #141414;">'
+            f'<tr><td class="ev-strip" bgcolor="#141414" style="background-color:#141414;color:#FFFFFE;'
+            f'border-bottom:1px solid #141414;padding:8px 14px;font-family:{mono};font-size:11px;line-height:15px;font-weight:600;'
+            'text-transform:uppercase;letter-spacing:0.08em;">'
+            f'<h2 style="margin:0;font:inherit;">Executive summary // <span class="ev-sig" style="color:{sig_d};">{_e(note)}</span></h2></td></tr>'
+            '<tr><td style="padding:14px 14px 6px 14px;">'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
+            f"{sum_rows}</table></td></tr></table></td></tr>"
+        )
+
+    # Stage Moves
+    if cleaned["stage_moves"]:
+        mv_rows: list[str] = []
+        for idx, mv in enumerate(cleaned["stage_moves"]):
+            border_css = "border-top:1px dashed #C4C4BF;padding-top:10px;" if idx > 0 else ""
+            badge = (
+                f'<span class="ev-tag" style="display:inline-block;padding:1px 6px;margin-right:6px;'
+                f'border:1px solid #C4C4BF;background-color:#EAEAE7;font-family:{mono};font-size:11px;'
+                f'color:#141414;">{_e(mv["row_id"])}</span>'
+                if mv["row_id"]
+                else ""
+            )
+            from_s = _e(mv["from_stage"]) if mv["from_stage"] else "New"
+            to_s = _e(mv["to_stage"]) if mv["to_stage"] else "&mdash;"
+            why_html = (
+                f'<div class="ev-fg" style="font-family:{sans};font-size:13px;line-height:20px;'
+                f'color:#141414;margin:4px 0 0 0;">{_e(mv["why"])}</div>'
+                if mv["why"]
+                else ""
+            )
+            mv_rows.append(
+                f'<tr><td class="ev-soft" style="padding:0 0 10px 0;{border_css}">'
+                f'<div class="ev-fg" style="font-family:{mono};font-size:13px;line-height:19px;'
+                f'font-weight:600;color:#141414;">{badge}{_e(mv["title"])}</div>'
+                f'<div style="font-family:{mono};font-size:12px;line-height:18px;margin-top:3px;">'
+                f'<span class="ev-muted" style="color:#575757;">{from_s}</span> '
+                f'<span class="ev-ink" style="color:{ink_l};">&rarr;</span> '
+                f'<span class="ev-fg" style="color:#141414;">{to_s}</span></div>'
+                f"{why_html}</td></tr>"
+            )
+        n_mv = len(cleaned["stage_moves"])
+        sections.append(
+            '<tr><td style="padding:10px 24px 8px 24px;">'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+            'class="ev-panel ev-border" bgcolor="#F5F5F2" '
+            'style="background-color:#F5F5F2;border:1px dashed #141414;">'
+            f'<tr><td class="ev-strip" bgcolor="#141414" style="background-color:#141414;color:#FFFFFE;'
+            f'border-bottom:1px solid #141414;padding:8px 14px;font-family:{mono};font-size:11px;line-height:15px;font-weight:600;'
+            'text-transform:uppercase;letter-spacing:0.08em;">'
+            f'<h2 style="margin:0;font:inherit;">Stage moves // <span class="ev-sig" style="color:{sig_d};">{n_mv} recorded</span></h2></td></tr>'
+            '<tr><td style="padding:14px 14px 4px 14px;">'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
+            f'{"".join(mv_rows)}</table></td></tr></table></td></tr>'
+        )
+
+    # Shipped Outcomes
+    if cleaned["shipped"]:
+        sh_rows: list[str] = []
+        for idx, item in enumerate(cleaned["shipped"]):
+            border_css = "border-top:1px dashed #C4C4BF;padding-top:10px;" if idx > 0 else ""
+            outcome_html = (
+                f'<div class="ev-fg" style="font-family:{sans};font-size:13px;line-height:20px;'
+                f'color:#141414;margin:4px 0 0 0;">{_e(item["outcome"])}</div>'
+                if item["outcome"]
+                else ""
+            )
+            ref_parts: list[str] = []
+            for ref in item["refs"]:
+                if ref["url"]:
+                    ref_parts.append(
+                        f'<a href="{_e(ref["url"])}" class="ev-ink" style="font-family:{mono};'
+                        f'font-size:11px;color:{ink_l};text-decoration:underline;">{_e(ref["label"])}</a>'
+                    )
+                else:
+                    ref_parts.append(
+                        f'<span class="ev-tag" style="font-family:{mono};font-size:11px;'
+                        f'color:#141414;">{_e(ref["label"])}</span>'
+                    )
+            refs_html = (
+                '<div style="margin-top:6px;">' + " &middot; ".join(ref_parts) + "</div>"
+                if ref_parts
+                else ""
+            )
+            sh_rows.append(
+                f'<tr><td class="ev-soft" style="padding:0 0 10px 0;{border_css}">'
+                f'<div class="ev-fg" style="font-family:{mono};font-size:13px;line-height:19px;'
+                f'font-weight:600;color:#141414;">{_e(item["title"])}</div>'
+                f"{outcome_html}{refs_html}</td></tr>"
+            )
+        n_sh = len(cleaned["shipped"])
+        sections.append(
+            '<tr><td style="padding:10px 24px 8px 24px;">'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+            'class="ev-panel ev-border" bgcolor="#F5F5F2" '
+            'style="background-color:#F5F5F2;border:1px dashed #141414;">'
+            f'<tr><td class="ev-strip" bgcolor="#141414" style="background-color:#141414;color:#FFFFFE;'
+            f'border-bottom:1px solid #141414;padding:8px 14px;font-family:{mono};font-size:11px;line-height:15px;font-weight:600;'
+            'text-transform:uppercase;letter-spacing:0.08em;">'
+            f'<h2 style="margin:0;font:inherit;">What shipped // <span class="ev-sig" style="color:{sig_d};">{n_sh} outcomes</span></h2></td></tr>'
+            '<tr><td style="padding:14px 14px 4px 14px;">'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
+            f'{"".join(sh_rows)}</table></td></tr></table></td></tr>'
+        )
+
+    # Primary CTA button
+    if artifact_url:
+        sections.append(
+            '<tr><td style="padding:16px 24px 20px 24px;" align="left">'
+            f'<a href="{_e(artifact_url)}" class="ev-btn" '
+            f'style="display:inline-block;padding:11px 18px;background-color:#141414;color:#FFFFFE;'
+            f'border:1px solid #141414;border-radius:999px;font-family:{mono};font-size:12px;'
+            'line-height:16px;font-weight:600;text-transform:uppercase;letter-spacing:0.08em;'
+            'text-decoration:none;">'
+            f'<span class="ev-sig" style="color:{sig_d};">$ </span>Open full interactive portfolio</a>'
+            "</td></tr>"
+        )
+
+    # Footer
+    sections.append(
+        '<tr><td class="ev-panel ev-soft" bgcolor="#F5F5F2" '
+        f'style="background-color:#F5F5F2;border-top:1px dashed #C4C4BF;padding:14px 24px;'
+        f'font-family:{mono};font-size:11px;line-height:17px;color:#575757;'
+        'text-transform:uppercase;letter-spacing:0.06em;">'
+        f'<div class="ev-muted" style="color:#575757;">{_e(cleaned["title"])} // as of {_e(cleaned["as_of"])}</div>'
+        f'<div class="ev-muted" style="color:#575757;margin-top:2px;">Ops Console // brand: {_e(brand_badge)}</div>'
+        "</td></tr>"
+    )
+
+    preview = f'{cleaned["title"]}: {metrics["active_count"]} active, {delivering_cnt} delivering, {overdue_cnt} overdue, {delivered_cnt} delivered.'
+    card_table = (
+        '<table role="presentation" width="680" cellpadding="0" cellspacing="0" border="0" align="center" '
+        'class="ev-card ev-border" bgcolor="#FFFFFE" '
+        'style="width:680px;max-width:100%;background-color:#FFFFFE;border:1px solid #141414;">'
+        f'{"".join(sections)}'
+        "</table>"
+    )
+    raw_doc = (
+        f'<html><head><meta charset="utf-8">{style_block}</head>'
+        '<body class="ev-page" bgcolor="#EAEAE7" style="margin:0;padding:0;background-color:#EAEAE7;">'
+        f'<div style="display:none;max-height:0;overflow:hidden;font-size:1px;line-height:1px;color:#EAEAE7;">{_e(preview)}</div>'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+        'class="ev-page" bgcolor="#EAEAE7" style="background-color:#EAEAE7;">'
+        '<tr><td align="center" class="ev-page" bgcolor="#EAEAE7" style="padding:20px 12px;background-color:#EAEAE7;">'
+        f"{card_table}"
+        "</td></tr></table></body></html>"
+    )
+    full_doc = raw_doc.encode("ascii", "xmlcharrefreplace").decode("ascii")
+    card_fragment = card_table.encode("ascii", "xmlcharrefreplace").decode("ascii")
+    return full_doc, card_fragment
+
+
+def _render_email(
+    cleaned: dict[str, Any],
+    metrics: dict[str, Any],
+    brand_name: str,
+    palette: dict[str, dict[str, str]],
+    is_placeholder: bool,
+) -> str:
+    """Render an Outlook-safe Ops Console summary email (680px table layout, light + dark)."""
+    full_doc, _ = _render_email_parts(cleaned, metrics, brand_name, palette, is_placeholder)
+    return full_doc
+
+
+def render_email(view: dict[str, Any]) -> str:
+    """Validate portfolio view and render an Outlook-safe Ops Console summary email."""
+    cleaned, as_of_date, brand_name, palette, is_placeholder = _validate_view(view)
+    metrics = compute_metrics(cleaned["rows"], as_of_date)
+    return _render_email(cleaned, metrics, brand_name, palette, is_placeholder)
+
+
+def _render_with_meta(
+    view: dict[str, Any],
+) -> tuple[str, dict[str, Any], str, bool, str, str]:
     """Validate portfolio view, compute metrics, and render standalone Ops Console v2.3 HTML."""
     cleaned, as_of_date, brand_name, palette, is_placeholder = _validate_view(view)
     metrics = compute_metrics(cleaned["rows"], as_of_date)
+    email_subject = _email_subject(cleaned)
+    email_html, email_clip_html = _render_email_parts(
+        cleaned, metrics, brand_name, palette, is_placeholder
+    )
+    email_plain = _render_email_plain(cleaned, metrics)
 
     total = len(cleaned["rows"])
     delivering_cnt = metrics["stage_counts"]["3. Delivering"]
@@ -2421,17 +3063,7 @@ def _render_with_meta(view: dict[str, Any]) -> tuple[str, dict[str, Any], str, b
     overdue_cnt = len(metrics["overdue_ids"])
     overdue_set = set(metrics["overdue_ids"])
 
-    eyebrow_parts: list[str] = []
-    if cleaned["scope"]:
-        eyebrow_parts.append(f'{cleaned["scope"]} portfolio')
-    else:
-        eyebrow_parts.append("Portfolio view")
-    if cleaned["audience"]:
-        eyebrow_parts.append(f'Audience: {cleaned["audience"]}')
-    eyebrow_parts.append(f'As of {cleaned["as_of"]}')
-    if cleaned["week"]:
-        eyebrow_parts.append(cleaned["week"])
-    eyebrow_text = " // ".join(eyebrow_parts)
+    eyebrow_text = _eyebrow_text(cleaned)
 
     brand_badge = f"{brand_name} (placeholder)" if is_placeholder else brand_name
     alerts_html = _render_alerts(metrics["overdue_ids"], metrics["blank_sponsor_ids"])
@@ -2649,10 +3281,25 @@ def _render_with_meta(view: dict[str, Any]) -> tuple[str, dict[str, Any], str, b
             }
             for r in cleaned["rows"]
         ],
+        "outlook_email": {
+            "subject": email_subject,
+            "html": email_clip_html,
+            "plain": email_plain,
+        },
     }
     json_blob = _safe_json_for_script(embedded_payload)
 
     week_chip = f'<span class="meta-chip" translate="no">{_e(cleaned["week"])}</span>' if cleaned["week"] else ""
+    if cleaned["outlook_draft_url"]:
+        outlook_action_html = (
+            f'<a class="btn btn-outlook" href="{_e(cleaned["outlook_draft_url"])}" '
+            'target="_blank" rel="noopener noreferrer" data-outlook-mode="direct">Open in Outlook</a>'
+        )
+    else:
+        outlook_action_html = (
+            '<button class="btn btn-outlook" type="button" '
+            'data-open-outlook data-outlook-mode="clipboard">Open in Outlook</button>'
+        )
 
     html_doc = f"""<!doctype html>
 <html lang="en">
@@ -2677,6 +3324,7 @@ def _render_with_meta(view: dict[str, Any]) -> tuple[str, dict[str, Any], str, b
     </div>
     <div class="topbar-actions">
       <button class="btn" type="button" id="print-btn">Print</button>
+      {outlook_action_html}
       <button class="theme-btn" type="button" data-theme-toggle aria-pressed="false" aria-label="Switch to dark theme"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="core" cx="12" cy="12" r="4"/><g class="rays"><line style="--i:0" x1="12" y1="2" x2="12" y2="4"/><line style="--i:1" x1="17.66" y1="6.34" x2="19.07" y2="4.93"/><line style="--i:2" x1="20" y1="12" x2="22" y2="12"/><line style="--i:3" x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line style="--i:4" x1="12" y1="20" x2="12" y2="22"/><line style="--i:5" x1="4.93" y1="19.07" x2="6.34" y2="17.66"/><line style="--i:6" x1="2" y1="12" x2="4" y2="12"/><line style="--i:7" x1="4.93" y1="4.93" x2="6.34" y2="6.34"/></g><path class="moon" pathLength="1" d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></button>
     </div>
   </div>
@@ -2701,17 +3349,19 @@ def _render_with_meta(view: dict[str, Any]) -> tuple[str, dict[str, Any], str, b
   <span>Theme: light + dark + print // as of {_e(cleaned["as_of"])}</span>
 </footer>
 
+<div class="ops-toast" id="ops-toast" aria-hidden="true"></div>
+<div class="sr-only" id="outlook-live-status" role="status" aria-live="polite"></div>
 <script id="portfolio-data" type="application/json">{json_blob}</script>
 <script>{_JS_TEMPLATE}</script>
 </body>
 </html>
 """
-    return html_doc, metrics, brand_name, is_placeholder
+    return html_doc, metrics, brand_name, is_placeholder, email_html, email_subject
 
 
 def render(view: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """Validate portfolio view, compute metrics, and render standalone Ops Console v2.3 HTML."""
-    html_doc, metrics, _, _ = _render_with_meta(view)
+    html_doc, metrics, _, _, _, _ = _render_with_meta(view)
     return html_doc, metrics
 
 
@@ -2759,6 +3409,16 @@ def _load_board_csv(path: Path) -> list[dict[str, str]]:
     return rows
 
 
+def _split_emails(values: list[str] | None) -> list[str]:
+    out: list[str] = []
+    for raw in values or []:
+        for part in raw.split(","):
+            addr = part.strip()
+            if addr:
+                out.append(addr)
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Render a standalone Ops Console v2.3 executive portfolio HTML page."
@@ -2768,6 +3428,34 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ledger", type=Path, help="Optional curated.json ledger path for config defaults.")
     parser.add_argument("--brand", type=str, help="Optional brand preset name or #RRGGBB hex override.")
     parser.add_argument("--out", required=True, type=Path, help="Output HTML file path.")
+    parser.add_argument("--out-email", type=Path, help="Optional output path for Outlook-safe summary email HTML.")
+    parser.add_argument("--artifact-url", type=str, help="Optional published web artifact URL (http/https).")
+    parser.add_argument("--outlook-draft-url", type=str, help="Optional direct Outlook draft URL (http/https).")
+    parser.add_argument(
+        "--no-outlook-draft",
+        "--shared",
+        dest="no_outlook_draft",
+        action="store_true",
+        help="Clear any outlook_draft_url before rendering (use when publishing a shared artifact).",
+    )
+    parser.add_argument(
+        "--create-outlook-draft",
+        action="store_true",
+        help="Create an Outlook draft via outlook_draft.py (Mail.ReadWrite draft-only) and embed its direct link.",
+    )
+    parser.add_argument(
+        "--to",
+        action="append",
+        default=[],
+        help="Optional recipient email(s) for --create-outlook-draft (repeatable or comma-separated).",
+    )
+    parser.add_argument(
+        "--cc",
+        action="append",
+        default=[],
+        help="Optional CC email(s) for --create-outlook-draft (repeatable or comma-separated).",
+    )
+    parser.add_argument("--tenant", type=str, help="Optional Entra tenant ID override for --create-outlook-draft.")
 
     args = parser.parse_args(argv)
     try:
@@ -2796,14 +3484,58 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.brand is not None:
             view["brand"] = args.brand
+        if args.artifact_url is not None:
+            view["artifact_url"] = args.artifact_url
+        if args.no_outlook_draft:
+            if args.outlook_draft_url is not None or args.create_outlook_draft:
+                raise ViewError(
+                    "--no-outlook-draft / --shared cannot be combined with --outlook-draft-url or --create-outlook-draft."
+                )
+            view.pop("outlook_draft_url", None)
+        elif args.outlook_draft_url is not None:
+            view["outlook_draft_url"] = args.outlook_draft_url
 
-        html_out, _, brand_name, is_placeholder = _render_with_meta(view)
+        html_out, _, brand_name, is_placeholder, email_html, email_subject = _render_with_meta(view)
+
+        if args.create_outlook_draft:
+            script_dir = str(Path(__file__).resolve().parent)
+            if script_dir not in sys.path:
+                sys.path.insert(0, script_dir)
+            try:
+                import outlook_draft  # type: ignore[import-not-found]
+            except ImportError as exc:
+                print(f"error: outlook_draft helper is not installed: {exc}", file=sys.stderr)
+                return 1
+            try:
+                tenant = outlook_draft.resolve_tenant(tenant=args.tenant, ledger_path=args.ledger)
+                draft = outlook_draft.create_draft(
+                    email_subject,
+                    email_html,
+                    to=_split_emails(args.to),
+                    cc=_split_emails(args.cc),
+                    tenant=tenant,
+                )
+            except Exception as exc:  # noqa: BLE001
+                print(f"error: failed to create Outlook draft: {exc}", file=sys.stderr)
+                return 1
+            web_link = draft.get("web_link") if isinstance(draft, dict) else None
+            if not web_link:
+                print("error: Outlook draft response did not include web_link.", file=sys.stderr)
+                return 1
+            view["outlook_draft_url"] = web_link
+            html_out, _, brand_name, is_placeholder, email_html, email_subject = _render_with_meta(view)
+            print(f"Created Outlook draft: {web_link}")
 
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(html_out, encoding="utf-8")
 
+        if args.out_email is not None:
+            args.out_email.parent.mkdir(parents=True, exist_ok=True)
+            args.out_email.write_text(email_html, encoding="utf-8")
+
         brand_desc = f"{brand_name} (placeholder hex)" if is_placeholder else brand_name
-        print(f"Wrote {args.out} — brand: {brand_desc}, theme: light + dark + print")
+        email_note = f", email: {args.out_email}" if args.out_email is not None else ""
+        print(f"Wrote {args.out}{email_note} — brand: {brand_desc}, theme: light + dark + print")
         return 0
     except (ViewError, csv.Error, OSError, UnicodeDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)

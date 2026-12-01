@@ -1,10 +1,12 @@
 # Executive portfolio view: `--view` / `--rollup`
 
-Render a standalone Ops Console v2.3 HTML executive portfolio and weekly roll-up view with scripts/render_view.py after the review gate. Never render from unscreened or unapproved candidates.
+Render a standalone Ops Console v2.3 HTML executive portfolio view and its companion Outlook-safe summary email with scripts/render_view.py after the review gate. Never render from unscreened or unapproved candidates.
 
 Visual rules follow [ops-console-design](../../ops-console-design/SKILL.md). Prose follows [Alex's voice](../../alex-voice/SKILL.md).
 
 ## 1. Flow
+
+Web artifact publishing is mandatory on every real run. Configure the artifact store in gitignored `curated.json` under `config.artifacts` (`create_tool`, `update_tool`, `visibility_preview`, `visibility_publish`, `retention`, `content_type`) and optional Outlook draft settings separately under `config.outlook` (`{"tenant": "..."}`, defaulting to `"organizations"`) so org URLs, tenant IDs, and provider tool names never enter this repo.
 
 ```mermaid
 flowchart LR
@@ -13,8 +15,10 @@ flowchart LR
   R[Approved moves + summary] --> S
   S --> J[Screened view.json]
   J --> V["scripts/render_view.py"]
-  V --> H[Standalone HTML: light + dark + print]
-  H --> O[Saved to reports.view]
+  V --> P[Private artifact upload + optional Outlook draft]
+  P --> G{Alex confirms share?}
+  G -->|yes| SH[Re-render without draft URL + update artifact visibility to shared]
+  G -->|no| K[Keep private artifact + local copy]
 ```
 
 ## 2. CLI invocation
@@ -25,10 +29,24 @@ python3 projects-curator/scripts/render_view.py \
   [--board <board.csv>] \
   [--ledger projects-curator/curated.json] \
   [--brand <preset-or-hex>] \
-  --out <out.html>
+  [--artifact-url <https://...>] \
+  [--outlook-draft-url <https://...> | --no-outlook-draft] \
+  [--create-outlook-draft [--to <addr>] [--cc <addr>] [--tenant <id>]] \
+  --out <out.html> \
+  [--out-email <out.email.html>]
 ```
 
 When `--board` is passed, `rows` in `view.json` is optional and read from the CSV. When `--ledger` is passed, `curated.json` fills `brand`, `brand_placeholder`, `audience`, and `scope` defaults.
+
+| Flag | Purpose |
+|---|---|
+| `--out <path>` | Required. Standalone Ops Console HTML page (light + dark + print + SVG charts) |
+| `--out-email <path>` | Optional. Outlook-safe 680px Ops Console summary email HTML (no SVG, no script, dark-mode safe) |
+| `--artifact-url <url>` | Optional `http`/`https` URL of the published web artifact; adds the top bar and primary CTA button to the summary email |
+| `--outlook-draft-url <url>` | Optional `http`/`https` direct link to an Outlook draft for the private review view only (CLI-only; never store in `view.json`) |
+| `--no-outlook-draft` / `--shared` | Optional. Explicitly clears any `outlook_draft_url` before rendering; use on every shared artifact publish so a personal mailbox `ItemID` never leaks |
+| `--create-outlook-draft` | Optional. Calls scripts/outlook_draft.py (`Mail.ReadWrite`, draft-only) to create a draft, sets `outlook_draft_url` on `--out`, and prints the draft link |
+| `--to`, `--cc`, `--tenant` | Optional recipients (repeatable or comma-separated) and tenant override for `--create-outlook-draft` |
 
 ## 3. Input schema (`view.json`)
 
@@ -41,11 +59,14 @@ When `--board` is passed, `rows` in `view.json` is optional and read from the CS
 | `scope` | `personal` \| `team` | Optional. Falls back to `config.scope` |
 | `brand` | string | Optional. Preset name or `#RRGGBB`; falls back to `config.brand` |
 | `brand_placeholder` | boolean | Optional. Marks an unconfirmed hex; falls back to `config.brand_placeholder` |
+| `artifact_url` | `http`/`https` URL | Optional. Published web artifact URL linked from the summary email |
 | `summary` | string[] | 3 to 4 screened executive points |
 | `stage_moves` | object[] | `{row_id, title, from_stage, to_stage, why}` |
 | `shipped` | object[] | `{title, outcome, refs: [{label, url}]}` |
 | `weekly_movement` | object[] | `{week, shipped, stage_moves}` |
 | `rows` | object[] | Board rows; optional when `--board` CSV is passed |
+
+Keep personal Outlook draft links out of `view.json`: pass `--outlook-draft-url` or `--create-outlook-draft` on the CLI for the private review render only, and pass `--no-outlook-draft` (or omit it) on every shared re-render so a personal mailbox `ItemID` never leaks.
 
 ## 4. Brand and theme rules
 
@@ -62,11 +83,34 @@ When `--board` is passed, `rows` in `view.json` is optional and read from the CS
 - **Theme and Role breakdown:** ranked horizontal bars by Theme and a segmented bar by Role (`Builds` / `Influences` / `Runs`).
 - **Weekly movement:** grouped bars comparing shipped items vs stage moves across recent weeks, or a `[ ]` empty state when no history is supplied.
 - **Narrative and full table:** executive summary, stage moves, shipped outcomes, and a filterable full board table.
-- **Themes and print:** light and dark theme toggle, `prefers-reduced-motion` and high-contrast support, and paper-white `@media print` styling.
+- **Themes, print, and Outlook action:** light and dark theme toggle, `prefers-reduced-motion` and high-contrast support, paper-white `@media print` styling, and a topbar `Open in Outlook` pill button.
+- **Summary email (`--out-email` / `render_email`):** Outlook-safe 680px table layout with inline light styles, attribute-selector `[class~="ev-..."]` dark mode (`#050505` surfaces for Outlook for Mac), mobile cell stacking, 4-stat snapshot, alerts (`▲ WARN //`), executive summary, stage moves, shipped outcomes, and a primary CTA to `artifact_url`.
 
-## 6. Safety, validation, and delivery
+## 6. Mandatory artifact push and Outlook draft flow
+
+Every real run publishes the web view through the artifact provider configured in `config.artifacts` inside gitignored `curated.json`:
+
+1. **Render local copy and push `private` for review.** Render `--out` and `--out-email`, upload the HTML artifact with `private` visibility, and capture the returned `artifact_url`.
+2. **Optional Outlook draft for Alex's review.** Re-render with `--artifact-url <url>` and `--create-outlook-draft` (or pass `--outlook-draft-url <url>`), then update the `private` artifact so Alex gets:
+   - The `private` web artifact URL to inspect in a browser.
+   - A 0-paste `Open in Outlook` topbar link (`data-outlook-mode="direct"`) that opens his pre-filled Graph draft straight in Outlook.
+   - The companion `--out-email` file on disk.
+3. **Share only on Alex's explicit yes.** Ask Alex through the `question` tool before making the artifact shared. When he approves:
+   - Re-render `--out` with `--artifact-url <url>` and `--no-outlook-draft` (and **without** `--outlook-draft-url` or `--create-outlook-draft`) so a personal mailbox `ItemID` never leaks into a shared artifact.
+   - Update the artifact contents and switch visibility to `visibility_publish` in `config.artifacts`.
+   - On the shared artifact, `Open in Outlook` runs in self-contained clipboard mode (`data-outlook-mode="clipboard"`): clicking it copies the rich Outlook-safe HTML fragment and plain text to the clipboard, opens Outlook web compose with the subject pre-filled, and shows a confirmation toast (`✓ OK // Email HTML copied — press Cmd/Ctrl+V in Outlook`) with an inline `Open Outlook →` fallback link.
+
+### Outlook draft helper (`Mail.ReadWrite`, draft-only)
+
+scripts/outlook_draft.py creates drafts in Microsoft Graph using delegated `Mail.ReadWrite` only — never `Mail.Send`, so an agent can never send mail on Alex's behalf.
+
+- **One-time sign-in per host:** run `python3 projects-curator/scripts/outlook_draft.py login --device-code` (tenant ID comes from `--tenant` or `config.outlook.tenant` in gitignored `curated.json`, defaulting to `"organizations"`, never stored under `config.artifacts` and never hardcoded in this repo).
+- **Draft creation:** `--create-outlook-draft` lazy-imports scripts/outlook_draft.py, resolves the tenant from CLI or ledger, calls `create_draft`, and injects the returned draft link into the private `--out` view. Sending the email always stays Alex's click in Outlook.
+
+## 7. Safety, validation, and delivery
 
 - Run the full exclusion screen on `summary`, `stage_moves`, `shipped`, and `rows` before writing `view.json`.
-- Never write unapproved stage moves or unreviewed edits into the view.
-- `render_view.py` validates `http`/`https` URL schemes, allowed stages, and `YYYY-MM-DD` dates, and escapes all HTML and embedded JSON. Exit code `2` means fix the input JSON; never edit the script to bypass validation.
-- Save the output to `config.reports.view` (default `$OBSIDIAN_VAULT/Reports/Portfolio/<YYYY-Www>.html`, resolved from `$OBSIDIAN_VAULT`, never a literal path). Hand Alex the file path; never auto-publish or email it.
+- Never write unapproved stage moves or unreviewed edits into the view or email.
+- `render_view.py` validates `http`/`https` URL schemes (including `artifact_url` and `outlook_draft_url`), allowed stages, and `YYYY-MM-DD` dates, never embeds raw `facts`, and escapes all HTML and embedded JSON. Exit code `2` means fix the input JSON; never edit the script to bypass validation.
+- Save local copies to `config.reports.view` (default `$OBSIDIAN_VAULT/Reports/Portfolio/<YYYY-Www>.html`, resolved from `$OBSIDIAN_VAULT`, never a literal path) and its companion `.email.html` file.
+- Hand Alex the direct `private` artifact link (and the Outlook draft link if created) for review. Never switch visibility to shared or send email without his explicit yes.

@@ -140,6 +140,46 @@ class TestRenderViewSecurityAndContract(unittest.TestCase):
         self.assertNotIn("</script>", scripts[0].lower())
         parsed = json.loads(scripts[0])
         self.assertIn("rows", parsed)
+        self.assertIn("outlook_email", parsed)
+        self.assertNotIn("<script>alert(", parsed["outlook_email"]["html"])
+        # Clipboard fragment must be an inner <table> card, never a full <html>/<head>/<style> doc
+        # (Outlook on the web collapses nested <html>/<style> clipboard pastes to an empty grey band).
+        clip_html = parsed["outlook_email"]["html"].lstrip()
+        self.assertTrue(clip_html.startswith("<table"), "Clipboard HTML must be a clean <table> fragment")
+        for tag in ("<html", "<head", "<style", "<body"):
+            self.assertNotIn(tag, clip_html.lower(), f"Clipboard fragment must not contain {tag}")
+
+    def test_outlook_summary_email_and_button_modes(self) -> None:
+        view = sample_view()
+        view["artifact_url"] = "https://hub.acme.test/_a/art_view_1"
+        view["facts"] = {"private_notes": "CONFIDENTIAL-EMAIL-LEAK"}
+        html_fallback, _ = render_view.render(view)
+        self.assertNotIn("box.innerHTML", html_fallback)
+        self.assertNotIn("outlook.office365.com/owa/?ItemID=", html_fallback)
+
+        email_html = render_view.render_email(view)
+        self.assertTrue(email_html.lstrip().startswith("<html"), "Outlook email must start with <html>")
+        for banned in ("<!doctype", "<title", "<!--", "<script", "<svg", "#ffffff"):
+            self.assertNotIn(banned, email_html.lower(), f"Outlook email must not contain {banned}")
+        self.assertIn('[class~="', email_html)
+        self.assertIn("https://hub.acme.test/_a/art_view_1", email_html)
+        self.assertNotIn("CONFIDENTIAL-EMAIL-LEAK", email_html)
+        head = email_html.split("</head>", 1)[0].replace(" ", "")
+        for cls in ("ev-card", "ev-panel", "ev-strip", "ev-btn"):
+            self.assertRegex(
+                head,
+                rf'\[class~="{cls}"\][^}}]*background-color:#050505!important',
+                f"Dark mode {cls} must use #050505 !important for Outlook for Mac",
+            )
+
+        view_direct = sample_view()
+        view_direct["outlook_draft_url"] = "https://outlook.office365.com/owa/?ItemID=ViewDraft1"
+        html_direct, _ = render_view.render(view_direct)
+        self.assertIn('href="https://outlook.office365.com/owa/?ItemID=ViewDraft1"', html_direct)
+        self.assertIn('rel="noopener noreferrer"', html_direct)
+        # Summary email itself must never leak the private outlook_draft_url.
+        email_direct = render_view.render_email(view_direct)
+        self.assertNotIn("ItemID=ViewDraft1", email_direct)
 
     def test_rejects_unsafe_url_schemes(self) -> None:
         for bad_url in ("javascript:alert(1)", "data:text/html,<script>1</script>", "vbscript:x"):
@@ -163,6 +203,13 @@ class TestRenderViewSecurityAndContract(unittest.TestCase):
         view_decision["rows"][0]["decisions"] = ["data:text/html,<script>1</script>"]
         with self.assertRaises(render_view.ViewError):
             render_view.render(view_decision)
+
+        for field in ("artifact_url", "outlook_draft_url"):
+            with self.subTest(field=field):
+                view_bad = sample_view()
+                view_bad[field] = "javascript:alert(1)"
+                with self.assertRaises(render_view.ViewError):
+                    render_view.render(view_bad)
 
     def test_rejects_invalid_stage_date_and_duplicate_row_id(self) -> None:
         bad_stage = sample_view()
