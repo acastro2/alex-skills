@@ -699,21 +699,24 @@ def _render_artifact(
     }
     announce(msg);
   }
+  var isSandboxed=(window.origin==="null");
   function legacyCopyHtml(htmlStr,plainStr,returnFocus){
     var div=document.createElement("div");
     div.style.position="fixed"; div.style.top="-9999px"; div.style.left="-9999px";
     div.style.opacity="0"; div.style.pointerEvents="none";
     div.textContent=plainStr||" ";
     document.body.appendChild(div);
+    var handled=false;
     function onCopy(ev){
       if(ev.clipboardData){
         ev.clipboardData.setData("text/html",htmlStr);
         ev.clipboardData.setData("text/plain",plainStr||"");
         ev.preventDefault();
+        handled=true;
       }
     }
     var ok=false;
-    document.addEventListener("copy",onCopy);
+    document.addEventListener("copy",onCopy,true);
     try{
       var range=document.createRange();
       range.selectNodeContents(div);
@@ -723,27 +726,28 @@ def _render_artifact(
       if(sel) sel.removeAllRanges();
     }catch(e){ok=false;}
     finally{
-      document.removeEventListener("copy",onCopy);
+      document.removeEventListener("copy",onCopy,true);
       document.body.removeChild(div);
       if(returnFocus&&returnFocus.focus) returnFocus.focus();
     }
-    return ok;
+    return Boolean(ok&&handled);
   }
-  function copyRichHtml(htmlStr,plainStr,returnFocus){
-    if(navigator.clipboard&&navigator.clipboard.write&&typeof ClipboardItem!=="undefined"){
+  function copyRichHtml(htmlStr,plainStr,returnFocus,onDone){
+    if(legacyCopyHtml(htmlStr,plainStr,returnFocus)){
+      onDone(true);
+      return;
+    }
+    if(!isSandboxed&&navigator.clipboard&&navigator.clipboard.write&&typeof ClipboardItem!=="undefined"){
       try{
         var item=new ClipboardItem({
           "text/html":new Blob([htmlStr],{type:"text/html"}),
           "text/plain":new Blob([plainStr||""],{type:"text/plain"})
         });
-        return navigator.clipboard.write([item]).then(function(){return true;}).catch(function(){
-          return legacyCopyHtml(htmlStr,plainStr,returnFocus);
-        });
-      }catch(e){
-        return Promise.resolve(legacyCopyHtml(htmlStr,plainStr,returnFocus));
-      }
+        navigator.clipboard.write([item]).then(function(){onDone(true);}).catch(function(){onDone(false);});
+        return;
+      }catch(e){}
     }
-    return Promise.resolve(legacyCopyHtml(htmlStr,plainStr,returnFocus));
+    onDone(false);
   }
   var outlookPayload=null;
   var dataNode=document.getElementById("newsletter-data");
@@ -762,16 +766,25 @@ def _render_artifact(
       }
       var seq=++outlookSeq;
       var subject=outlookPayload.subject||document.title||"";
-      var composeUrl="https://outlook.office.com/mail/deeplink/compose?subject="+encodeURIComponent(subject);
-      copyRichHtml(outlookPayload.html,outlookPayload.plain||"",btn).then(function(ok){
+      var composeUrl="https://outlook.cloud.microsoft/mail/deeplink/compose?subject="+encodeURIComponent(subject);
+      function finish(ok){
         if(seq!==outlookSeq) return;
+        if(isSandboxed){
+          if(ok){
+            showToast(true,"\u2713 OK //","Email HTML copied \u2014 switch to Outlook and press Cmd/Ctrl+V");
+          }else{
+            showToast(false,"\u25B2 WARN //","Could not copy email HTML \u2014 open .email.html to paste");
+          }
+          return;
+        }
         window.open(composeUrl,"_blank","noopener,noreferrer");
         if(ok){
           showToast(true,"\u2713 OK //","Email HTML copied \u2014 press Cmd/Ctrl+V in Outlook",composeUrl,"Open Outlook \u2192");
         }else{
           showToast(false,"\u25B2 WARN //","Could not copy email HTML \u2014 open .email.html to paste",composeUrl,"Open Outlook \u2192");
         }
-      });
+      }
+      copyRichHtml(outlookPayload.html,outlookPayload.plain||"",btn,finish);
     });
   });"""
 
@@ -1373,16 +1386,16 @@ def _render_email_parts(
     rows: list[str] = []
 
     rows.append(
-        '<tr><td bgcolor="#141414" class="nl-head" '
-        f'style="background-color:#141414;border-top:3px solid {sig_l};border-bottom:1px solid #141414;padding:22px 24px;">'
+        '<tr><td bgcolor="#F5F5F2" class="nl-head" '
+        f'style="background-color:#F5F5F2;border-top:3px solid {sig_l};border-bottom:1px solid #141414;padding:22px 24px;">'
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
-        f'<td valign="bottom" style="font-family:{mono};font-size:11px;line-height:16px;letter-spacing:1px;text-transform:uppercase;color:#C4C4BF;">'
-        f'<span class="nl-sig" style="color:{sig_d};">&#9679;</span> Issue {issue} &middot; {date_human}'
+        f'<td class="nl-tm" valign="bottom" style="font-family:{mono};font-size:11px;line-height:16px;letter-spacing:1px;text-transform:uppercase;color:#575757;">'
+        f'<span class="nl-sig" style="color:{sig_l};">&#9679;</span> Issue {issue} &middot; {date_human}'
         "</td>"
-        f'<td valign="bottom" align="right" style="font-family:{mono};font-size:11px;line-height:16px;color:#8D939B;">{date_iso}</td>'
+        f'<td class="nl-tm" valign="bottom" align="right" style="font-family:{mono};font-size:11px;line-height:16px;color:#575757;">{date_iso}</td>'
         "</tr></table>"
-        f'<h1 style="margin:8px 0 0 0;font-family:{mono};font-size:24px;line-height:30px;font-weight:700;color:#FFFFFE;">'
-        f'<span class="nl-sig" style="color:{sig_d};">&gt; </span>{pub}'
+        f'<h1 class="nl-tp" style="margin:8px 0 0 0;font-family:{mono};font-size:24px;line-height:30px;font-weight:700;color:#141414;">'
+        f'<span class="nl-sig" style="color:{sig_l};">&gt; </span>{pub}'
         "</h1>"
         "</td></tr>"
     )
@@ -1452,9 +1465,9 @@ def _render_email_parts(
             lbl = _esc(hl.get("action_label") or "Try it")
             btn_html = (
                 '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:14px 0 0 0;"><tr>'
-                '<td bgcolor="#141414" class="nl-btn" style="background-color:#141414;padding:9px 16px;">'
-                f'<a href="{_esc(hl["action_url"])}" class="nl-btn-a" style="font-family:{mono};font-size:12px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#FFFFFE;text-decoration:none;">'
-                f'<span class="nl-btn-mark" style="color:{sig_d};">$ </span>{lbl}</a>'
+                f'<td bgcolor="#F5F5F2" class="nl-btn" style="background-color:#F5F5F2;border:1px solid {sig_l};padding:9px 16px;">'
+                f'<a href="{_esc(hl["action_url"])}" class="nl-btn-a" style="font-family:{mono};font-size:12px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:{ink_l};text-decoration:none;">'
+                f'<span class="nl-btn-mark" style="color:{sig_l};">$ </span>{lbl}</a>'
                 "</td></tr></table>"
             )
         rows.append(
@@ -1462,10 +1475,8 @@ def _render_email_parts(
             f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:13px;line-height:18px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
             f'<span class="nl-sig" style="color:{sig_l};">## </span>Spotlight</h2>'
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFE" class="nl-panel" style="background-color:#FFFFFE;border:1px dashed #141414;">'
-            '<tr><td bgcolor="#141414" class="nl-strip" style="background-color:#141414;padding:7px 14px;font-family:'
-            + mono
-            + ';font-size:11px;line-height:16px;letter-spacing:0.8px;text-transform:uppercase;color:#FFFFFE;">'
-            f'Spotlight // <span class="nl-strip-sig" style="color:{sig_d};">{tag}</span></td></tr>'
+            f'<tr><td bgcolor="#EBEBE6" class="nl-strip" style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:7px 14px;font-family:{mono};font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
+            f'Spotlight // <span class="nl-strip-sig" style="color:{ink_l};">{tag}</span></td></tr>'
             '<tr><td style="padding:16px;">'
             f'<h3 class="nl-tp" style="margin:0 0 8px 0;font-family:{mono};font-size:18px;line-height:24px;font-weight:700;color:#141414;">{_esc(hl["title"])}</h3>'
             f'<p class="nl-tp" style="margin:0;font-family:{sans};font-size:15px;line-height:23px;color:#141414;">{_prose_html(hl["summary"], inline_code_style, "nl-sunken")}</p>'
@@ -1521,9 +1532,9 @@ def _render_email_parts(
                 code_lbl = _esc(item.get("code_label") or "Command")
                 code_html = (
                     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:10px 0 0 0;">'
-                    '<tr><td bgcolor="#141414" class="nl-strip" '
-                    f'style="background-color:#141414;padding:5px 12px;font-family:{mono};font-size:10px;line-height:14px;letter-spacing:0.8px;text-transform:uppercase;color:#FFFFFE;">'
-                    f'Snippet // <span class="nl-strip-sig" style="color:{sig_d};">{code_lbl}</span></td></tr>'
+                    '<tr><td bgcolor="#EBEBE6" class="nl-strip" '
+                    f'style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:5px 12px;font-family:{mono};font-size:10px;line-height:14px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
+                    f'Snippet // <span class="nl-strip-sig" style="color:{ink_l};">{code_lbl}</span></td></tr>'
                     '<tr><td bgcolor="#F0F0ED" class="nl-sunken" '
                     f'style="background-color:#F0F0ED;border:1px dashed #C4C4BF;border-top:0;padding:10px 12px;font-family:{mono};font-size:12px;line-height:19px;color:#141414;white-space:pre-wrap;word-break:break-word;">'
                     f'{_esc(item["code"])}</td></tr></table>'

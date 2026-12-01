@@ -109,6 +109,11 @@ class TestRenderNewsletterSecurityAndContract(unittest.TestCase):
         self.assertIn("data-open-outlook", art_fallback)
         self.assertIn("Open in Outlook", art_fallback)
         self.assertNotIn("div.innerHTML", art_fallback)
+        # Must target outlook.cloud.microsoft (not outlook.office.com which hits Entra account picker)
+        # and guard sandboxed opaque-origin iframes (window.origin === "null") from broken popups.
+        self.assertIn("https://outlook.cloud.microsoft/mail/deeplink/compose?subject=", art_fallback)
+        self.assertNotIn("outlook.office.com/mail/deeplink", art_fallback)
+        self.assertRegex(art_fallback, r'window\.origin\s*===\s*"null"')
 
         # Private preview mode with valid outlook_draft_url renders a safe external <a> and no clipboard button.
         data_direct = sample_newsletter()
@@ -129,6 +134,11 @@ class TestRenderNewsletterSecurityAndContract(unittest.TestCase):
         self.assertIn("https://hub.acme.test/_a/art_12345", email_html)
         # Inline <code> in email must have dark-mode class and explicit light color to avoid 1.11:1 contrast.
         self.assertRegex(email_html, r'<code\s+class="nl-sunken"[^>]*color:\s*#141414')
+        # Light-mode email body must never use #141414 filled cells/buttons: Outlook Web dark mode
+        # Merge Formatting inverts #141414 fills to near-white while forcing text white (1.11 contrast).
+        body = email_html.split("</head>", 1)[1].lower()
+        self.assertNotIn("background-color:#141414", body.replace(" ", ""))
+        self.assertNotIn('bgcolor="#141414"', body)
         # Outlook for Mac dark mode only preserves #050505 or transparent; no mid-dark or light button fills.
         head = email_html.split("</head>", 1)[0].replace(" ", "")
         for cls in ("nl-sunken", "nl-strip", "nl-callout", "nl-bar", "nl-btn"):
