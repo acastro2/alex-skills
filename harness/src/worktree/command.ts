@@ -221,7 +221,9 @@ export async function approveCommand(
   const why = a.reason?.trim()
   // Hosts fold long messages (Claude Code shows the first lines, then "+N more"), so the short reading of what
   // will happen comes first and the verbatim command right under it.
-  const message = `${reading}\n${trimmed}` + (why ? `\nWhy: ${why}` : "")
+  // A command with no special reading falls back to "gh <subcommand>", which only repeats the command line: skip it.
+  const head = reading.startsWith("gh ") ? "" : `${reading}\n`
+  const message = `${head}${trimmed}` + (why ? `\nWhy: ${why}` : "")
 
   const res = await elicitConfirm(server, message, "Yes, run it")
   const manualFallback = `Could not ask Alex directly. He can run it himself: ! ${trimmed}`
