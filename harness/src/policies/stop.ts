@@ -48,7 +48,7 @@ function finishCheck(env: Env, reply: string): Check | null {
   return {
     id: "stop-finish",
     message:
-      "Before Alex reviews this: did you really finish everything you could do unattended? If anything is left that you can do yourself (run it, fix it, verify it, push it), do it now. If you are waiting on Alex, put the exact thing he must type or click on its own line, copy-ready, no placeholders left in it, for example: HARNESS-OK abcd1234 ef567890. If you need nothing from him, end with what is left and why only Alex can do it.",
+      "Before Alex reviews this: did you really finish everything you could do unattended? If anything is left that you can do yourself (run it, fix it, verify it, push it), do it now. If you are waiting on Alex for a merge, an admin merge, a PR approval, a workflow-run approval or a harness apply, call `ask_grant` and ask him with the question tool, passing its `questions` payload verbatim; never ask him to type a grant line. For anything else only he can do, put the exact step on its own line, copy-ready, no placeholders left in it. If you need nothing from him, end with what is left and why only Alex can do it.",
   }
 }
 

@@ -14,4 +14,4 @@ Rules in code, not prose: hooks for Claude Code and a plugin for OpenCode that c
 
 Run the tests with `bun test` from this folder.
 
-Merges land through the `merge_pr` tool after a fresh passkey tap on the page, or `MERGE-OK <pr>` as the first line of a prompt.
+Merges land through the `merge_pr` tool after Alex taps Yes on an `ask_grant` question (the harness writes the text, the agent passes it to the question tool). A passkey tap on the page or `MERGE-OK <pr>` as a prompt's first line still work as fallbacks.

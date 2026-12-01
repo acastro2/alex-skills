@@ -93,7 +93,7 @@ export const TOOLS: Tool[] = [
   {
     name: "ask_grant",
     description:
-      "Prepare a harness-authored Yes/No question for Alex to grant one action: PR merge ('merge'), PR merge with admin bypass ('merge-admin'), PR review approve ('review'), GitHub Actions workflow-run deployment approval ('run'), or harness apply ('harness-apply'). Records a `grant.offer` and returns a `questions` payload to pass verbatim to the host question tool (keep multiSelect: false on Claude Code).",
+      "Prepare a harness-authored Yes/No question for Alex to grant one action: PR merge ('merge'), PR merge with admin bypass ('merge-admin'), PR review approve ('review'), GitHub Actions workflow-run deployment approval ('run'), or harness apply ('harness-apply'). Records a `grant.offer` and returns a `questions` payload to pass verbatim to the host question tool (keep multiSelect: false on Claude Code). This is how you ask Alex for any of these: never ask him to type MERGE-OK or HARNESS-OK.",
     inputSchema: schema(
       {
         action: {
@@ -122,7 +122,7 @@ export const TOOLS: Tool[] = [
   {
     name: "merge_pr",
     description:
-      "Merge a pull request by rebase (never a merge commit). Needs Alex's one-time token: call `ask_grant` (action 'merge' or 'merge-admin') and pass its question to Alex via the question tool, or for a non-admin merge he can type `MERGE-OK <pr>` as the first line of a prompt. Without a valid token, the call fails and runs nothing.",
+      "Merge a pull request by rebase (never a merge commit). Needs Alex's one-time Yes: call `ask_grant` (action 'merge', or 'merge-admin' with admin: true), pass its `questions` payload verbatim to the question tool, then call this. Never ask Alex to type a grant line. Without a valid token, the call fails and runs nothing.",
     inputSchema: schema(
       {
         repo: { type: "string", description: "owner/name, e.g. acastro2/alex-skills" },
@@ -278,7 +278,7 @@ export const TOOLS: Tool[] = [
   {
     name: "harness_request",
     description:
-      "Ask Alex to approve a change to the harness itself. Returns the request id and the rendered review he must approve (via `ask_grant` action 'harness-apply' plus the question tool, typed `HARNESS-OK <sha8> <digest8>`, the page, or `harness approve`).",
+      "Ask Alex to approve a change to the harness itself. Returns the request id and the rendered review. Then call `ask_grant` (action 'harness-apply', request_id) and pass its `questions` payload verbatim to the question tool. Never ask Alex to type HARNESS-OK.",
     inputSchema: schema(
       {
         sha: { type: "string", description: "Full 40-character commit sha to apply" },
@@ -292,7 +292,7 @@ export const TOOLS: Tool[] = [
   {
     name: "harness_apply",
     description:
-      "Apply an approved harness change. Needs Alex's grant for that request (via `ask_grant` action 'harness-apply' plus the question tool, typed `HARNESS-OK`, the page, or `harness approve`).",
+      "Apply an approved harness change. Needs Alex's Yes for that request: `ask_grant` (action 'harness-apply') through the question tool.",
     inputSchema: schema(
       {
         request_id: { type: "string", description: "Id from harness_request" },

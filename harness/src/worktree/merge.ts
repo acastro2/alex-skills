@@ -48,7 +48,7 @@ export function runGhForRepo(
 }
 
 export const NEEDS_TOKEN =
-  "Merge needs Alex's token: call `ask_grant` and pass its question to Alex via the question tool, or he types `MERGE-OK <pr>` as the first line of a prompt (admin merges require `ask_grant`)."
+  "Merge needs Alex's Yes: call `ask_grant` (action \"merge\"), pass its `questions` payload verbatim to the question tool, then call merge_pr again. Do not ask him to type MERGE-OK."
 
 // Always a rebase merge, never a merge commit (D26). The token is single use and bound to this session, target and PR.
 export function mergePr(
@@ -86,6 +86,6 @@ export function mergePr(
   append(db, { session_id: a.session, event: "merge.failed", outcome: "deny", reason, data: { ...who, token_id: token, code: r.code } })
   return {
     ok: false,
-    message: `gh pr merge failed (exit ${r.code})${t.user ? ` as ${t.user}` : ""}: ${reason}. The token is spent; request a new grant via \`ask_grant\`${admin ? "" : ` or have Alex type MERGE-OK ${a.pr}`} again.`,
+    message: `gh pr merge failed (exit ${r.code})${t.user ? ` as ${t.user}` : ""}: ${reason}. The token is spent; call \`ask_grant\` again and re-ask Alex with the question tool.`,
   }
 }

@@ -168,7 +168,7 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
   if (!req) return { ok: false, reason: "unknown request" }
   if (req.state !== "open") return { ok: false, reason: `request is ${req.state}` }
   const tokenId = holds(db, { kind: "harness", session: req.session_id ?? "", requestId: req.id, now })
-  if (!tokenId) return { ok: false, reason: "no HARNESS-OK grant for this request" }
+  if (!tokenId) return { ok: false, reason: "no grant for this request: call ask_grant (action 'harness-apply') and ask Alex with the question tool" }
 
   // The stored main repo outlives the worktree the request came from; check the commit before the grant is spent.
   const repo = getMeta(db, `request_repo:${req.id}`) ?? o.cwd ?? process.cwd()
