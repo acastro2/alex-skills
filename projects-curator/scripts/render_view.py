@@ -3045,9 +3045,9 @@ def _render_email_parts(
 
     preview = f'{cleaned["title"]}: {metrics["active_count"]} active, {delivering_cnt} delivering, {overdue_cnt} overdue, {delivered_cnt} delivered.'
     card_table = (
-        '<table role="presentation" width="680" cellpadding="0" cellspacing="0" border="0" align="center" '
+        '<table role="presentation" width="880" cellpadding="0" cellspacing="0" border="0" align="center" '
         'class="ev-card ev-border" bgcolor="#FFFFFE" '
-        'style="width:680px;max-width:100%;background-color:#FFFFFE;border:1px solid #141414;">'
+        'style="width:880px;max-width:100%;background-color:#FFFFFE;border:1px solid #141414;">'
         f'{"".join(sections)}'
         "</table>"
     )
@@ -3073,7 +3073,7 @@ def _render_email(
     palette: dict[str, dict[str, str]],
     is_placeholder: bool,
 ) -> str:
-    """Render an Outlook-safe Ops Console summary email (680px table layout, light + dark)."""
+    """Render an Outlook-safe Ops Console summary email (880px table layout, light + dark)."""
     full_doc, _ = _render_email_parts(cleaned, metrics, brand_name, palette, is_placeholder)
     return full_doc
 

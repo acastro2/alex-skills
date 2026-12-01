@@ -41,7 +41,7 @@ When `--board` is passed, `rows` in `view.json` is optional and read from the CS
 | Flag | Purpose |
 |---|---|
 | `--out <path>` | Required. Standalone Ops Console HTML page (light + dark + print + SVG charts) |
-| `--out-email <path>` | Optional. Outlook-safe 680px Ops Console summary email HTML (no SVG, no script, dark-mode safe) |
+| `--out-email <path>` | Optional. Outlook-safe 880px Ops Console summary email HTML (no SVG, no script, dark-mode safe) |
 | `--artifact-url <url>` | Optional `http`/`https` URL of the published web artifact; adds the top bar and primary CTA button to the summary email |
 | `--outlook-draft-url <url>` | Optional `http`/`https` direct link to an Outlook draft for the private review view only (CLI-only; never store in `view.json`) |
 | `--no-outlook-draft` / `--shared` | Optional. Explicitly clears any `outlook_draft_url` before rendering; use on every shared artifact publish so a personal mailbox `ItemID` never leaks |
@@ -84,7 +84,7 @@ Keep personal Outlook draft links out of `view.json`: pass `--outlook-draft-url`
 - **Weekly movement:** grouped bars comparing shipped items vs stage moves across recent weeks, or a `[ ]` empty state when no history is supplied.
 - **Narrative and full table:** executive summary, stage moves, shipped outcomes, and a filterable full board table.
 - **Themes, print, and Outlook action:** light and dark theme toggle, `prefers-reduced-motion` and high-contrast support, paper-white `@media print` styling, and a topbar `Open in Outlook` / `Copy for Outlook` pill button.
-- **Summary email (`--out-email` / `render_email`):** Outlook-safe 680px table layout with inline light styles, attribute-selector `[class~="ev-..."]` dark mode (`#050505` surfaces for Outlook for Mac), mobile cell stacking, 4-stat snapshot, alerts (`▲ WARN //`), executive summary, stage moves, shipped outcomes, and a primary CTA to `artifact_url`.
+- **Summary email (`--out-email` / `render_email`):** Outlook-safe 880px table layout with inline light styles, attribute-selector `[class~="ev-..."]` dark mode (`#050505` surfaces for Outlook for Mac), mobile cell stacking, 4-stat snapshot, alerts (`▲ WARN //`), executive summary, stage moves, shipped outcomes, and a primary CTA to `artifact_url`.
 
 ## 6. Mandatory artifact push and Outlook draft flow
 
