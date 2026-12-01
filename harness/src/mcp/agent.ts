@@ -13,6 +13,7 @@ import { integrity } from "../ledger/integrity.ts"
 import { verifyChain } from "../ledger/journal.ts"
 import { RULES, mode, seed } from "../ledger/registry.ts"
 import { keepProcess, workstreamUpdate, worktreeNew } from "../worktree/lifecycle.ts"
+import { approvePr, approveRun, askGrant } from "../worktree/approve.ts"
 import { mergePr } from "../worktree/merge.ts"
 
 type Args = Record<string, unknown>
@@ -88,20 +89,85 @@ const db = openLedger(); try { console.log(JSON.stringify(await m[${JSON.stringi
   return JSON.parse(p.stdout.toString().trim().split("\n").pop() || "null")
 }
 
-const TOOLS: Tool[] = [
+export const TOOLS: Tool[] = [
+  {
+    name: "ask_grant",
+    description:
+      "Prepare a harness-authored Yes/No question for Alex to grant one action: PR merge ('merge'), PR merge with admin bypass ('merge-admin'), PR review approve ('review'), GitHub Actions workflow-run deployment approval ('run'), or harness apply ('harness-apply'). Records a `grant.offer` and returns a `questions` payload to pass verbatim to the host question tool (keep multiSelect: false on Claude Code).",
+    inputSchema: schema(
+      {
+        action: {
+          type: "string",
+          enum: ["merge", "merge-admin", "review", "run", "harness-apply"],
+          description: "Action to request Alex's approval for",
+        },
+        repo: { type: "string", description: "owner/name, e.g. acastro2/alex-skills (for merge, merge-admin, review, run)" },
+        pr: { type: "integer", minimum: 1, description: "Pull request number (for merge, merge-admin, review)" },
+        run_id: { type: "integer", minimum: 1, description: "GitHub Actions workflow run id (for run)" },
+        request_id: { type: "string", description: "Open harness request id from harness_request (for harness-apply)" },
+      },
+      ["action"],
+    ),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    run: (a, c) =>
+      askGrant(c.db, {
+        session: c.session,
+        action: str(a, "action", true),
+        repo: str(a, "repo"),
+        pr: int(a, "pr"),
+        run_id: int(a, "run_id"),
+        request_id: str(a, "request_id"),
+      }),
+  },
   {
     name: "merge_pr",
     description:
-      "Merge a pull request by rebase (never a merge commit). Needs Alex's one-time token: he types `MERGE-OK <pr>` as the first line of a prompt. Without it, the call fails and runs nothing.",
+      "Merge a pull request by rebase (never a merge commit). Needs Alex's one-time token: call `ask_grant` (action 'merge' or 'merge-admin') and pass its question to Alex via the question tool, or for a non-admin merge he can type `MERGE-OK <pr>` as the first line of a prompt. Without a valid token, the call fails and runs nothing.",
     inputSchema: schema(
       {
         repo: { type: "string", description: "owner/name, e.g. acastro2/alex-skills" },
         pr: { type: "integer", minimum: 1, description: "Pull request number" },
+        admin: {
+          type: "boolean",
+          description: "Bypass branch protection (--admin). Requires its own `ask_grant` (action 'merge-admin') grant.",
+        },
       },
       ["repo", "pr"],
     ),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-    run: (a, c) => mergePr(c.db, { session: c.session, repo: str(a, "repo", true), pr: int(a, "pr", true) }),
+    run: (a, c) => {
+      if (a.admin !== undefined && typeof a.admin !== "boolean") throw new Error("argument admin must be a boolean")
+      return mergePr(c.db, { session: c.session, repo: str(a, "repo", true), pr: int(a, "pr", true), admin: a.admin === true })
+    },
+  },
+  {
+    name: "approve_pr",
+    description:
+      "Submit an APPROVE review on a pull request. Needs Alex's one-time token for `review <repo>#<pr>`: call `ask_grant` (action 'review') and pass its question to Alex via the question tool. Without it, the call fails and runs nothing.",
+    inputSchema: schema(
+      {
+        repo: { type: "string", description: "owner/name, e.g. acastro2/alex-skills" },
+        pr: { type: "integer", minimum: 1, description: "Pull request number" },
+        body: { type: "string", description: "Optional review body comment" },
+      },
+      ["repo", "pr"],
+    ),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    run: (a, c) => approvePr(c.db, { session: c.session, repo: str(a, "repo", true), pr: int(a, "pr", true), body: str(a, "body") }),
+  },
+  {
+    name: "approve_run",
+    description:
+      "Approve all currently pending environment deployments of a GitHub Actions workflow run. Needs Alex's one-time token for `run <repo> <run_id>`: call `ask_grant` (action 'run') and pass its question to Alex via the question tool. Without it, the call fails and runs nothing.",
+    inputSchema: schema(
+      {
+        repo: { type: "string", description: "owner/name, e.g. acastro2/alex-skills" },
+        run_id: { type: "integer", minimum: 1, description: "GitHub Actions workflow run id" },
+      },
+      ["repo", "run_id"],
+    ),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    run: (a, c) => approveRun(c.db, { session: c.session, repo: str(a, "repo", true), run_id: int(a, "run_id", true) }),
   },
   {
     name: "worktree_new",
@@ -211,7 +277,8 @@ const TOOLS: Tool[] = [
   },
   {
     name: "harness_request",
-    description: "Ask Alex to approve a change to the harness itself. Returns the request id and the rendered review he must approve.",
+    description:
+      "Ask Alex to approve a change to the harness itself. Returns the request id and the rendered review he must approve (via `ask_grant` action 'harness-apply' plus the question tool, typed `HARNESS-OK <sha8> <digest8>`, the page, or `harness approve`).",
     inputSchema: schema(
       {
         sha: { type: "string", description: "Full 40-character commit sha to apply" },
@@ -224,7 +291,8 @@ const TOOLS: Tool[] = [
   },
   {
     name: "harness_apply",
-    description: "Apply an approved harness change. Needs Alex's HARNESS-OK grant for that request.",
+    description:
+      "Apply an approved harness change. Needs Alex's grant for that request (via `ask_grant` action 'harness-apply' plus the question tool, typed `HARNESS-OK`, the page, or `harness approve`).",
     inputSchema: schema(
       {
         request_id: { type: "string", description: "Id from harness_request" },

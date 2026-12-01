@@ -22,7 +22,7 @@ export interface ShellHit {
 
 const MSG = {
   "recursive-delete": "Recursive delete outside the allowlist, or of a path the harness cannot see (a $VAR or $(...)). Write the literal path, or ask Alex.",
-  "merge-in-shell": "Use the `merge_pr` tool to land a PR. To update a branch, rebase: `git rebase origin/main`.",
+  "merge-in-shell": "Use the `merge_pr`, `approve_pr`, or `approve_run` tool with `ask_grant` (and the question tool). To update a branch, rebase: `git rebase origin/main`.",
   "destructive-git": "Destructive git is blocked. Use a safe form, or ask Alex.",
   "harness-self": "Only Alex runs harness commands. Ask Alex.",
   "ledger-write": LEDGER_MSG,
@@ -285,11 +285,65 @@ function destructiveGit(P: Parsed, line: string): boolean {
 
 const isMainName = (a: string) => /(^|\/)(main|master)$/.test(a)
 
-// GitHub's merge endpoints: PUT /repos/o/r/pulls/N/merge, and POST /repos/o/r/merges (branch merge).
+// GitHub's merge and approval endpoints: PUT /repos/o/r/pulls/N/merge, POST /repos/o/r/merges,
+// POST /repos/o/r/actions/runs/ID/pending_deployments, POST /repos/o/r/pulls/N/reviews (with APPROVE).
 const MERGE_URL = /\/pulls?\/[^/\s]+\/merge(?![\w-])|\/repos\/[^/\s]+\/[^/\s]+\/merges(?![\w-])/
-const MERGE_GRAPHQL = /mergePullRequest|enablePullRequestAutoMerge/
+const PENDING_DEPLOY_URL = /(?:^|\/)pending_deployments(?![\w-])/
+const REVIEW_URL = /\/pulls?\/[^/\s"'\x60]+\/reviews(?![\w-])/
+const MERGE_GRAPHQL = /mergePullRequest|enablePullRequestAutoMerge|approveDeployments/
+const REVIEW_APPROVE_GRAPHQL = /\baddPullRequestReview\b[\s\S]*\bAPPROVE\b|\bAPPROVE\b[\s\S]*\baddPullRequestReview\b/
 const HTTP_CLIENTS = set("curl", "wget", "http", "https", "xh")
 const BARE_VAR = /^\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)$/
+const REVIEW_VAL_FLAGS = set("-b", "--body", "-F", "--body-file", "-R", "--repo")
+const WRITE_METHODS = set("POST", "PUT", "PATCH")
+const GH_API_WRITE_FLAGS = set("-f", "-F", "--field", "--raw-field", "--input")
+const GH_API_VAL_FLAGS = set(
+  "-R",
+  "--repo",
+  "-X",
+  "--method",
+  "-f",
+  "-F",
+  "-H",
+  "-q",
+  "-t",
+  "-p",
+  "--field",
+  "--raw-field",
+  "--header",
+  "--jq",
+  "--template",
+  "--preview",
+  "--hostname",
+  "--cache",
+  "--input",
+)
+
+function prReviewApproves(args: string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a === "--") break
+    if (REVIEW_VAL_FLAGS.has(a)) {
+      i++
+      continue
+    }
+    if (a === "--approve" || a === "--approve=true" || /^-[A-Za-z]*a[A-Za-z]*$/.test(a)) return true
+  }
+  return false
+}
+
+// `gh api` writes when given POST/PUT/PATCH or any field/input flag (gh switches to POST automatically).
+function ghApiWrites(args: string[]): boolean {
+  const method = httpMethod("gh", args)
+  if (method && WRITE_METHODS.has(method)) return true
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a === "--") break
+    if (GH_API_WRITE_FLAGS.has(a) || /^-[fF]./.test(a) || /^--(?:field|raw-field|input)=/.test(a)) return true
+    if (GH_API_VAL_FLAGS.has(a)) i++
+  }
+  return false
+}
 
 // The HTTP method of a curl, wget or httpie command line, upper case, or null when the line sets none.
 function httpMethod(prog: string, args: string[]): string | null {
@@ -306,16 +360,34 @@ function httpMethod(prog: string, args: string[]): string | null {
   return null
 }
 
+const isHttpWrite = (prog: string, args: string[]) => {
+  const m = httpMethod(prog, args)
+  return (
+    (m !== null && WRITE_METHODS.has(m)) ||
+    args.some((a) => a === "-d" || a === "--data" || a === "--data-raw" || a === "--data-binary" || a === "--json" || a.startsWith("--data="))
+  )
+}
+
 function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
   for (const c of P.commands) {
     const args = c.slice(1)
     if (HTTP_CLIENTS.has(c[0])) {
-      if (args.some((a) => MERGE_GRAPHQL.test(a))) return true
+      const joined = args.join(" ")
+      if (MERGE_GRAPHQL.test(joined) || REVIEW_APPROVE_GRAPHQL.test(joined)) return true
       if (httpMethod(c[0], args) === "PUT" && args.some((a) => MERGE_URL.test(a))) return true
+      if (isHttpWrite(c[0], args) && args.some((a) => PENDING_DEPLOY_URL.test(a))) return true
+      if (isHttpWrite(c[0], args) && args.some((a) => REVIEW_URL.test(a)) && /\bAPPROVE\b/.test(joined)) return true
     } else if (c[0] === "gh") {
       const pos = positionals(args, set("-R", "--repo"))
       if (pos[0] === "pr" && pos[1] === "merge") return true
-      if (pos[0] === "api" && args.some((a) => MERGE_URL.test(a) || MERGE_GRAPHQL.test(a))) return true
+      if (pos[0] === "pr" && pos[1] === "review" && prReviewApproves(args)) return true
+      if (pos[0] === "api") {
+        const joined = args.join(" ")
+        const apiPath = positionals(args, GH_API_VAL_FLAGS)[1] ?? ""
+        if (args.some((a) => MERGE_URL.test(a)) || MERGE_GRAPHQL.test(joined) || REVIEW_APPROVE_GRAPHQL.test(joined)) return true
+        if (PENDING_DEPLOY_URL.test(apiPath) && ghApiWrites(args)) return true
+        if (REVIEW_URL.test(apiPath) && ghApiWrites(args) && /\bAPPROVE\b/.test(joined)) return true
+      }
     } else if (c[0] === "git") {
       const { sub, rest, dirChanged } = gitCmd(c)
       if (sub !== "merge") continue
@@ -490,6 +562,7 @@ const PUT_CODE = /\bPUT\b|\.put\s*\(|method\s*[:=]\s*['"](?:PUT|put)['"]/
 const MERGE_PATH = String.raw`\/pulls?\/[^/\s"'\x60]+\/merge(?![\w-])`
 const MERGE_CALL = new RegExp(String.raw`\.put\s*\([^)]*${MERGE_PATH}|(?:fetch|\.request|Request|urlopen|axios|got|curl_setopt)\s*\([^)]*(?:${MERGE_PATH}[^)]*\bPUT\b|\bPUT\b[^)]*${MERGE_PATH})`, "i")
 const NET_CALL = /\b(?:urlopen|urlretrieve|fetch|requests\.\w+|httpx\.\w+|http\.request|https\.request|urllib|Net::HTTP|LWP|axios)\b/
+const WRITE_HTTP_CODE = /\.(?:post|put|patch)\s*\(|method\s*[:=]\s*['"](?:POST|PUT|PATCH)['"]|['"](?:POST|PUT|PATCH)['"]/i
 
 interface CodeHit {
   rule: keyof typeof MSG
@@ -499,8 +572,17 @@ interface CodeHit {
 function codeFindings(P: Parsed): CodeHit | null {
   const all = [...P.codes.map((k) => ({ interp: k.interp, code: k.code, oneLiner: k.oneLiner })), ...P.inline.map((b) => ({ interp: "", code: b.code, oneLiner: false }))]
   for (const { interp, code, oneLiner } of all) {
-    // A merge through an HTTP client written as code.
-    if (MERGE_CALL.test(code) || (MERGE_GRAPHQL.test(code) && NET_CALL.test(code))) return { rule: "merge-in-shell", why: "code calls the merge API" }
+    // A merge or approval through an HTTP client written as code.
+    if (
+      MERGE_CALL.test(code) ||
+      ((MERGE_GRAPHQL.test(code) ||
+        REVIEW_APPROVE_GRAPHQL.test(code) ||
+        (/\/pending_deployments(?![\w-])/.test(code) && WRITE_HTTP_CODE.test(code)) ||
+        (REVIEW_URL.test(code) && /\bAPPROVE\b/.test(code) && WRITE_HTTP_CODE.test(code))) &&
+        NET_CALL.test(code))
+    ) {
+      return { rule: "merge-in-shell", why: "code calls the merge or approval API" }
+    }
     const obf = OBFUSCATED.test(code)
     // A one-liner that builds its target at run time and writes: it may be the ledger. Same rule as a literal write.
     // (A script body on stdin that uses base64 for its own data is not this: only a one-liner has no other reason to hide a path.)

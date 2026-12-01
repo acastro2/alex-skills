@@ -119,3 +119,17 @@ The office floor (an isometric figure; `src/ui/office-model.ts` is its pure trut
 - **O13, inbox answers.** The question's own options as buttons, plus a free-text box. An answer from the page is never a grant, even with `MERGE-OK` in it.
 - **O14, motion and theme.** The ticker speed follows the journal rate on a log scale. The theme follows the system, with a switch.
 - **One lit accent** at a time: the most urgent thing on the floor.
+
+## Question-tool grants
+
+Alex can grant five actions by tapping Yes in the host question tool (`question` in OpenCode, `AskUserQuestion` in Claude Code): PR merge (`merge <repo>#<pr>`), PR merge with admin bypass (`merge-admin <repo>#<pr>`), PR review approve (`review <repo>#<pr>`), GitHub Actions workflow-run deployment approval (`run <repo> <run_id>`), and harness apply (`harness-apply <request_id>`). Typed `MERGE-OK` / `HARNESS-OK`, the dashboard page, and `harness approve` keep working unchanged; page answers still never grant (O13).
+
+**Why the harness writes the text:** if an agent wrote the question itself, it could hide a destructive action behind harmless wording ("Continue? Yes/No"). Instead, the agent calls `ask_grant`, which validates the target (and looks up pending environment names or the open harness request's `sha8`, `digest8`, and commit subject), journals a `grant.offer` row, and returns the exact `questions` payload to pass verbatim to the host question tool.
+
+**Binding rules (`tool.after` in `src/policies/after.ts`):** a token is minted (channel `"question"`, 30 min TTL, single-use) only when all of these hold:
+
+- The session is a root session (never a worker session or Claude subagent).
+- The question tool call is single-select and contains a question whose `header`, question text, option labels, and option descriptions match an open `grant.offer` of the same session byte for byte.
+- The offer is under 30 min old and has never been granted before (`offer_id` is recorded on the `grant` journal row, so replaying the same answer grants nothing).
+- The parsed answer for that exact question equals the offer's Yes label byte for byte (not `"No"`, not free text, not multi-select with extra labels). Claude Code reads the raw `answers` map from `tool_response`; OpenCode matches the exact `"<q>"="<label>"` output (and cross-checks `metadata.answers` when present). Any parse doubt grants nothing.
+- Tokens bind to their exact `target` (or `request_id` for `harness-apply`). Only plain `merge <repo>#<pr>` accepts a legacy null-target `MERGE-OK` token; `merge-admin`, `review`, and `run` never accept a null-target token. The shell guard (`merge-in-shell`) denies direct `gh pr review --approve`/`-a`, `gh pr merge --admin`, write `gh api` calls to `pending_deployments` (`-X`/`--method` POST/PUT/PATCH or `-f`/`-F`/`--field`/`--raw-field`/`--input`; read-only GETs stay allowed), and GraphQL `approveDeployments` / `addPullRequestReview` with `APPROVE` from shell or inline code.
