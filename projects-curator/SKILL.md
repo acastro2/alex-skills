@@ -5,7 +5,7 @@ description: >
   small, executive-legible board of initiatives, and keep it true week after week. Use for board
   population, row updates and comments, a daily truth-up (`--daily`) that feeds the weekly run,
   weekly maintenance, full audits, ticket and epic upkeep
-  against the board, decision-forum close-outs, a weekly roll-up, and keeping the team's wiki
+  against the board, decision-forum close-outs, a weekly roll-up and Ops Console executive portfolio view (`--view` / `--rollup`), and keeping the team's wiki
   pages (roadmap, status, catalog) true against the tracker. Works with any board, tracker
   or forum; org facts live in the local ledger. Org-visible writes need a numbered user review,
   decisions first. Not for writing one ticket, that is ticket-writer, or for personal notes, that
@@ -44,8 +44,9 @@ Three invariants that override everything below:
 | Flag | What it does |
 |---|---|
 | `--daily` | A small truth-up of what changed since the last daily run. It writes a daily report note with what weekly needs. Procedure: [references/daily-pass.md](references/daily-pass.md). |
-| `--maintain` | The weekly run, and the default when no flag is given. It reads every daily report note first, then runs the full weekly controls. |
+| `--maintain` | The weekly run, and the default when no flag is given. It reads every daily report note first, then runs the full weekly controls. Publishes the executive portfolio view as a mandatory final step after approved writes are verified. |
 | `--audit` | Discovery plus maintenance, in one review. |
+| `--view` / `--rollup` | Renders the standalone Ops Console executive portfolio HTML page and Outlook-safe summary email after the review gate, pushes a `private` web artifact for review, and shares only on Alex's explicit yes. Procedure: [references/exec-view.md](references/exec-view.md). |
 
 Why two cadences: a daily run keeps the tracker and wiki close to true. The weekly run still owns
 stage moves, new rows, row comments and the roll-up, and it must see everything the daily runs saw.
@@ -70,6 +71,7 @@ This skill holds no org facts. Before the first run, ask Alex for these and stor
 | `audience` | Who reads the board, and which executive it must make sense to |
 | `week` | The time zone and the week boundaries |
 | `scope` | `personal` (Alex's own record, the default) or `team` (the team's portfolio; see Team mode) |
+| `brand` | Ops Console brand preset (`ops-orange` default) or `#RRGGBB` hex for the executive view; see [ops-console-design](../ops-console-design/SKILL.md) |
 | `board.database_id`, `board.scratch_database_id`, `board.fields`, `board.read_only_pages` | The database that is the board; a private scratch database for the first write; the exact database field names, including `Row ID`; pages never written (a vision page, a hand-kept hub) |
 | `tracker.anchor_link_type`, `tracker.parked_label` | The issue link type that ties a child epic to its anchor epic; the label that marks an epic as parked (read only) |
 | `tracker.label_contract` | Where a tracker's label contract lives (repo, path, ref), when agents or automation act on labels |
@@ -77,6 +79,9 @@ This skill holds no org facts. Before the first run, ask Alex for these and stor
 | `review.max_lines` | Line cap per review, default 15 |
 | `review.daily_max_lines` | Line cap per daily review, default 8 |
 | `reports.daily` | Path pattern of the daily report note, default `$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.md`. Resolve the vault from `$OBSIDIAN_VAULT` as bard does, never a literal path |
+| `reports.view` | Path pattern for the generated executive HTML view, default `$OBSIDIAN_VAULT/Reports/Portfolio/<YYYY-Www>.html` (companion summary email uses `.email.html`) |
+| `artifacts` | Web artifact store settings (`create_tool`, `update_tool`, `visibility_preview`, `visibility_publish`, `retention`, `content_type`). Org IDs and URLs live only in the ledger |
+| `outlook` | Optional Outlook draft settings (`{"tenant": "..."}` for draft-only scripts/outlook_draft.py; defaults to `"organizations"`). Never stored under `artifacts` |
 | `evidence.team_facts` | The `weekly-report` facts file that already holds the team's PRs and tracker tickets |
 
 A `config` key that is missing is a question for Alex, never a guess. Read the live field names and allowed values before the first write: a board drifts, and a stale column name fails the request.
@@ -286,7 +291,7 @@ Run in this order, reporting one line per check as `PASS` / `ALERT` / `UNVERIFIE
 4. **State truth-ups.** Propose a state move only when evidence contradicts the state, and only to the next state. In Team mode this covers every item in the team's areas, whoever is assigned; name the assignee in the Why line. In personal mode, only Alex's items: an item assigned to someone else is theirs, so report the mismatch.
 5. **Missing items.** Hands-on work with no tracker item gets a proposed item. Never for attendance, and never only to fill a link column.
 
-**Weekly roll-up** (when Alex wants one): a short page with an executive summary of 3 to 4 points, what shipped, and every stage move. It is a roll-up with nothing new, each item passes the exclusion screen, and the summary is a reviewed line. Stage it as a draft: publishing is Alex's click.
+**Weekly roll-up** (mandatory on every real run): render the Ops Console HTML executive portfolio view (`--out`) and Outlook-safe summary email (`--out-email`) with scripts/render_view.py ([references/exec-view.md](references/exec-view.md)), or stage a short wiki draft when requested. It shows an executive summary of 3 to 4 points, what shipped, and every stage move with nothing new; every item passes the exclusion screen and the review gate before rendering or staging. Always upload the rendered HTML as a `private` web artifact via `config.artifacts` for Alex's review, optionally creating a draft-only Outlook message via `--create-outlook-draft` (scripts/outlook_draft.py uses delegated `Mail.ReadWrite` only, never `Mail.Send`, after a one-time `login --device-code`) so the private page's `Open in Outlook` button links directly to his draft. Switch the artifact visibility to shared only on Alex's explicit yes — and re-render the shared copy with `--no-outlook-draft` (and without `--outlook-draft-url`) so every reader gets the `Copy for Outlook` button (self-contained Copy-Rich-HTML + Outlook compose fallback). Sending mail always stays Alex's click.
 
 ## Weekly maintenance mode (`--maintain`, the default)
 
@@ -323,4 +328,4 @@ After the write, emit four tables so the run is auditable:
 
 ## Safety recap
 
-The review is the mandatory gate. Never invent initiatives or impact figures: empty beats soft. Never write an unconfirmed line; never move a stage without an explicit yes on that line. Screen every candidate, every edited title, and every comment. Comments are plain text, no @-mentions, append-only. Check `not_doing` first. Never touch permissions. Never move state on an item outside the team's areas, and in personal mode never on an item assigned to someone else. Ideas never leave the run report and the ledger. Meeting notes carry one more risk: a room speaks freely about live gaps, vendors and people, so quote nothing the exclusion screen would block, and never promote uncontested discussion into a decision.
+The review is the mandatory gate. Never invent initiatives or impact figures: empty beats soft. Never write an unconfirmed line; never move a stage without an explicit yes on that line. Screen every candidate, every edited title, and every comment. Comments are plain text, no @-mentions, append-only. Check `not_doing` first. Never touch permissions. Never move state on an item outside the team's areas, and in personal mode never on an item assigned to someone else. Ideas never leave the run report and the ledger. Upload web artifacts `private` for review first; never switch an artifact to shared without Alex's explicit yes, never leak a personal `--outlook-draft-url` into a shared artifact, and never send email automatically (Outlook draft creation is `Mail.ReadWrite` draft-only). Meeting notes carry one more risk: a room speaks freely about live gaps, vendors and people, so quote nothing the exclusion screen would block, and never promote uncontested discussion into a decision.
