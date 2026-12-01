@@ -98,6 +98,25 @@ class TestRenderNewsletterSecurityAndContract(unittest.TestCase):
         self.assertNotIn("</script>", scripts[0].lower())
         parsed = json.loads(scripts[0])
         self.assertIn("shipped", parsed)
+        self.assertIn("outlook_email", parsed)
+        self.assertNotIn("<script>alert(", parsed["outlook_email"]["html"])
+
+    def test_outlook_button_direct_and_clipboard_modes(self) -> None:
+        # Shared/offline mode omits private draft link and renders a clipboard <button> with no innerHTML sink.
+        data = sample_newsletter()
+        art_fallback, _, _ = render_newsletter.render(data)
+        self.assertIn("<button", art_fallback)
+        self.assertIn("data-open-outlook", art_fallback)
+        self.assertIn("Open in Outlook", art_fallback)
+        self.assertNotIn("div.innerHTML", art_fallback)
+
+        # Private preview mode with valid outlook_draft_url renders a safe external <a> and no clipboard button.
+        data_direct = sample_newsletter()
+        data_direct["outlook_draft_url"] = "https://outlook.office365.com/owa/?ItemID=Draft123"
+        art_direct, _, _ = render_newsletter.render(data_direct)
+        self.assertIn('href="https://outlook.office365.com/owa/?ItemID=Draft123"', art_direct)
+        self.assertIn('rel="noopener noreferrer"', art_direct)
+        self.assertNotIn("data-open-outlook", art_direct)
 
     def test_email_html_meets_outlook_safety_contract(self) -> None:
         data = sample_newsletter()
@@ -124,6 +143,7 @@ class TestRenderNewsletterSecurityAndContract(unittest.TestCase):
         for bad_url in bad_urls:
             for label, mutator in (
                 ("artifact_url", lambda d, u=bad_url: d.__setitem__("artifact_url", u)),
+                ("outlook_draft_url", lambda d, u=bad_url: d.__setitem__("outlook_draft_url", u)),
                 ("feedback_url", lambda d, u=bad_url: d.__setitem__("feedback_url", u)),
                 ("headline.action_url", lambda d, u=bad_url: d["headline"].__setitem__("action_url", u)),
                 ("shipped.action_url", lambda d, u=bad_url: d["shipped"][0].__setitem__("action_url", u)),

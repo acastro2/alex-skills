@@ -46,7 +46,7 @@ Three invariants that override everything below:
 | `--daily` | A small truth-up of what changed since the last daily run. It writes a daily report note with what weekly needs. Procedure: [references/daily-pass.md](references/daily-pass.md). |
 | `--maintain` | The weekly run, and the default when no flag is given. It reads every daily report note first, then runs the full weekly controls. |
 | `--audit` | Discovery plus maintenance, in one review. |
-| `--newsletter` | Co-write the weekly engineering newsletter from verified evidence, filter and frame candidates with Jev, and render both a web artifact and an Outlook email draft. Procedure: [references/newsletter.md](references/newsletter.md). |
+| `--newsletter` | Co-write the weekly engineering newsletter from verified evidence, filter and frame candidates with Jev, publish the web artifact (mandatory on every real run: private preview first, shared on explicit yes), and hand off an unsent Outlook draft (Graph draft-only via `outlook_draft.py` or the topbar `Open in Outlook` clipboard fallback). Procedure: [references/newsletter.md](references/newsletter.md). |
 
 Why two cadences: a daily run keeps the tracker and wiki close to true. The weekly run still owns
 stage moves, new rows, row comments and the roll-up, and it must see everything the daily runs saw.
@@ -79,7 +79,9 @@ This skill holds no org facts. Before the first run, ask Alex for these and stor
 | `review.daily_max_lines` | Line cap per daily review, default 8 |
 | `reports.daily` | Path pattern of the daily report note, default `$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.md`. Resolve the vault from `$OBSIDIAN_VAULT` as bard does, never a literal path |
 | `reports.newsletter` | Output directory pattern for weekly newsletter JSON and rendered HTML files, default `$OBSIDIAN_VAULT/Reports/Newsletter/<YYYY-WNN>` |
-| `newsletter` | Publication settings for `--newsletter`: `name`, `audience`, `brand`, `cadence`, `artifact_tool`, `artifact_visibility`, `artifact_tags`, `feedback_url` (see [references/newsletter.md](references/newsletter.md)) |
+| `artifacts` | Canonical artifact publisher config for `--newsletter` real runs (`create_tool`, `update_tool`, `visibility_preview`, `visibility_publish`, `retention`, `content_type`); never hardcoded in this repo |
+| `outlook` | Optional Graph draft config for `--newsletter` (`tenant` domain or UUID for draft-only `outlook_draft.py`; defaults to `"organizations"`) |
+| `newsletter` | Publication settings for `--newsletter`: `name`, `audience`, `brand`, `cadence`, `artifact_tags`, `feedback_url` (see [references/newsletter.md](references/newsletter.md)) |
 | `evidence.team_facts` | The `weekly-report` facts file that already holds the team's PRs and tracker tickets |
 
 A `config` key that is missing is a question for Alex, never a guess. Read the live field names and allowed values before the first write: a board drifts, and a stale column name fails the request.

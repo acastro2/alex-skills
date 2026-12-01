@@ -4,9 +4,10 @@ and an Outlook-safe inline-style email draft.
 
   render_newsletter.py --input issue.json --out-artifact issue.artifact.html \\
       --out-email issue.email.html [--ledger curated.json] [--brand ops-orange] \\
-      [--artifact-url https://...] [--draft]
+      [--artifact-url https://...] [--outlook-draft-url https://... | --shared] \\
+      [--create-outlook-draft [--to a@b.com] [--cc c@d.com] [--tenant ...]] [--draft]
 
-Exit 0 on success, 2 on invalid input or JSON, 1 when opening the Outlook draft fails.
+Exit 0 on success, 2 on invalid input or JSON, 1 when creating/opening the Outlook draft fails.
 """
 from __future__ import annotations
 
@@ -324,6 +325,7 @@ def _validate_data(data: object) -> tuple[dict, str, dict[str, dict[str, str]], 
     preview = _opt_str(data, "preview", "newsletter")
     intro = _opt_str(data, "intro", "newsletter")
     artifact_url = _opt_url(data, "artifact_url", "newsletter")
+    outlook_draft_url = _opt_url(data, "outlook_draft_url", "newsletter")
     feedback_url = _opt_url(data, "feedback_url", "newsletter")
     feedback_label = _opt_str(data, "feedback_label", "newsletter")
 
@@ -373,6 +375,7 @@ def _validate_data(data: object) -> tuple[dict, str, dict[str, dict[str, str]], 
         "intro": intro,
         "brand": brand_name,
         "artifact_url": artifact_url,
+        "outlook_draft_url": outlook_draft_url,
         "feedback_url": feedback_url,
         "feedback_label": feedback_label,
         "headline": headline,
@@ -383,7 +386,74 @@ def _validate_data(data: object) -> tuple[dict, str, dict[str, dict[str, str]], 
     return normalized, brand_name, palette, counts
 
 
-def _render_artifact(data: dict, palette: dict[str, dict[str, str]], counts: dict[str, int]) -> str:
+def _render_plain_text(data: dict) -> str:
+    """Render a plain-text fallback version of the newsletter for clipboard copy."""
+    lines: list[str] = [
+        f"{data['publication']} — {data['issue']} ({data['date']})",
+        "",
+    ]
+    if data.get("artifact_url"):
+        lines.append(f"Read full web edition: {data['artifact_url']}")
+        lines.append("")
+    if data.get("intro"):
+        lines.append(data["intro"])
+        lines.append("")
+
+    if data["headline"]:
+        hl = data["headline"]
+        lines.append("## SPOTLIGHT")
+        lines.append(hl["title"])
+        lines.append(hl["summary"])
+        if hl.get("why_it_matters"):
+            lines.append(f"Why it matters: {hl['why_it_matters']}")
+        if hl.get("proof"):
+            lines.append(f"Proof: {hl['proof']}")
+        if hl.get("action_url"):
+            lines.append(f"{hl.get('action_label') or 'Try it'}: {hl['action_url']}")
+        lines.append("")
+
+    if data["shipped"]:
+        lines.append("## SHIPPED")
+        for item in data["shipped"]:
+            prefix = f"[{item['tag']}] " if item.get("tag") else ""
+            lines.append(f"- {prefix}{item['title']}: {item['summary']}")
+            if item.get("proof"):
+                lines.append(f"  Proof: {item['proof']}")
+            if item.get("action_url"):
+                lines.append(f"  {item.get('action_label') or 'Learn more'}: {item['action_url']}")
+        lines.append("")
+
+    if data["tips"]:
+        lines.append("## TIPS & DEMOS")
+        for item in data["tips"]:
+            lines.append(f"- {item['title']}: {item['summary']}")
+            if item.get("code"):
+                lines.append(item["code"])
+            if item.get("action_url"):
+                lines.append(f"  {item.get('action_label') or 'Read docs'}: {item['action_url']}")
+        lines.append("")
+
+    if data["coming_soon"]:
+        lines.append("## COMING SOON")
+        for item in data["coming_soon"]:
+            eta = f" (ETA {item['eta']})" if item.get("eta") else ""
+            lines.append(f"- {item['title']}{eta}: {item['summary']}")
+            if item.get("action_url"):
+                lines.append(f"  {item.get('action_label') or 'Early access'}: {item['action_url']}")
+        lines.append("")
+
+    if data.get("feedback_url"):
+        lines.append(f"{data.get('feedback_label') or 'Feedback & pitches'}: {data['feedback_url']}")
+
+    return "\n".join(lines).strip() + "\n"
+
+
+def _render_artifact(
+    data: dict,
+    palette: dict[str, dict[str, str]],
+    counts: dict[str, int],
+    outlook_email: dict[str, str],
+) -> str:
     sig_l, ink_l, on_l = palette["light"]["signal"], palette["light"]["ink"], palette["light"]["on"]
     sig_d, ink_d, on_d = palette["dark"]["signal"], palette["dark"]["ink"], palette["dark"]["on"]
 
@@ -584,8 +654,130 @@ def _render_artifact(data: dict, palette: dict[str, dict[str, str]], counts: dic
             f'target="_blank" rel="noopener noreferrer">{fb_label} &rarr;</a>'
         )
 
+    if data.get("outlook_draft_url"):
+        outlook_btn_html = (
+            f'<a class="btn btn-outlook" href="{_esc(data["outlook_draft_url"])}" '
+            'target="_blank" rel="noopener noreferrer" data-outlook-mode="direct">Open in Outlook</a>'
+        )
+        outlook_toast_html = ""
+        outlook_js = ""
+    else:
+        outlook_btn_html = (
+            '<button class="btn btn-outlook" type="button" data-open-outlook '
+            'data-outlook-mode="clipboard">Open in Outlook</button>'
+        )
+        outlook_toast_html = '\n<div id="outlook-toast" class="toast" aria-hidden="true"></div>'
+        outlook_js = r"""
+  var toastEl=document.getElementById("outlook-toast");
+  var toastTimer=null;
+  function showToast(ok,tag,msg,actionUrl,actionLabel){
+    if(toastTimer) clearTimeout(toastTimer);
+    if(toastEl){
+      toastEl.textContent="";
+      var span=document.createElement("span");
+      span.className="toast-tag";
+      span.textContent=tag;
+      toastEl.appendChild(span);
+      toastEl.appendChild(document.createTextNode(" "+msg));
+      if(actionUrl&&actionLabel){
+        var link=document.createElement("a");
+        link.className="toast-link";
+        link.href=actionUrl;
+        link.target="_blank";
+        link.rel="noopener noreferrer";
+        link.textContent=actionLabel;
+        toastEl.appendChild(link);
+      }
+      toastEl.classList.toggle("toast-warn",!ok);
+      toastEl.classList.add("is-visible");
+      toastEl.setAttribute("aria-hidden","false");
+      toastTimer=setTimeout(function(){
+        toastEl.classList.remove("is-visible");
+        toastEl.setAttribute("aria-hidden","true");
+        toastTimer=null;
+      },actionUrl?8000:4500);
+    }
+    announce(msg);
+  }
+  function legacyCopyHtml(htmlStr,plainStr,returnFocus){
+    var div=document.createElement("div");
+    div.style.position="fixed"; div.style.top="-9999px"; div.style.left="-9999px";
+    div.style.opacity="0"; div.style.pointerEvents="none";
+    div.textContent=plainStr||" ";
+    document.body.appendChild(div);
+    function onCopy(ev){
+      if(ev.clipboardData){
+        ev.clipboardData.setData("text/html",htmlStr);
+        ev.clipboardData.setData("text/plain",plainStr||"");
+        ev.preventDefault();
+      }
+    }
+    var ok=false;
+    document.addEventListener("copy",onCopy);
+    try{
+      var range=document.createRange();
+      range.selectNodeContents(div);
+      var sel=window.getSelection();
+      if(sel){sel.removeAllRanges(); sel.addRange(range);}
+      ok=document.execCommand("copy");
+      if(sel) sel.removeAllRanges();
+    }catch(e){ok=false;}
+    finally{
+      document.removeEventListener("copy",onCopy);
+      document.body.removeChild(div);
+      if(returnFocus&&returnFocus.focus) returnFocus.focus();
+    }
+    return ok;
+  }
+  function copyRichHtml(htmlStr,plainStr,returnFocus){
+    if(navigator.clipboard&&navigator.clipboard.write&&typeof ClipboardItem!=="undefined"){
+      try{
+        var item=new ClipboardItem({
+          "text/html":new Blob([htmlStr],{type:"text/html"}),
+          "text/plain":new Blob([plainStr||""],{type:"text/plain"})
+        });
+        return navigator.clipboard.write([item]).then(function(){return true;}).catch(function(){
+          return legacyCopyHtml(htmlStr,plainStr,returnFocus);
+        });
+      }catch(e){
+        return Promise.resolve(legacyCopyHtml(htmlStr,plainStr,returnFocus));
+      }
+    }
+    return Promise.resolve(legacyCopyHtml(htmlStr,plainStr,returnFocus));
+  }
+  var outlookPayload=null;
+  var dataNode=document.getElementById("newsletter-data");
+  if(dataNode){
+    try{
+      var parsed=JSON.parse(dataNode.textContent||"{}");
+      if(parsed&&parsed.outlook_email) outlookPayload=parsed.outlook_email;
+    }catch(e){outlookPayload=null;}
+  }
+  var outlookSeq=0;
+  [].slice.call(document.querySelectorAll("[data-open-outlook]")).forEach(function(btn){
+    btn.addEventListener("click",function(){
+      if(!outlookPayload||!outlookPayload.html){
+        showToast(false,"\u25B2 WARN //","Email payload unavailable");
+        return;
+      }
+      var seq=++outlookSeq;
+      var subject=outlookPayload.subject||document.title||"";
+      var composeUrl="https://outlook.office.com/mail/deeplink/compose?subject="+encodeURIComponent(subject);
+      copyRichHtml(outlookPayload.html,outlookPayload.plain||"",btn).then(function(ok){
+        if(seq!==outlookSeq) return;
+        window.open(composeUrl,"_blank","noopener,noreferrer");
+        if(ok){
+          showToast(true,"\u2713 OK //","Email HTML copied \u2014 press Cmd/Ctrl+V in Outlook",composeUrl,"Open Outlook \u2192");
+        }else{
+          showToast(false,"\u25B2 WARN //","Could not copy email HTML \u2014 open .email.html to paste",composeUrl,"Open Outlook \u2192");
+        }
+      });
+    });
+  });"""
+
     embedded_payload = dict(data)
     embedded_payload["counts"] = counts
+    embedded_payload["outlook_email"] = outlook_email
     embedded_json = _safe_json_for_script(embedded_payload)
 
     return f"""<!DOCTYPE html>
@@ -671,6 +863,9 @@ a:focus-visible, button:focus-visible {{ outline: 2px solid var(--signal); outli
 .topbar-brand {{
   display: flex; align-items: center; gap: 10px; min-width: 0;
   font: 500 .75rem/1.2 var(--mono); letter-spacing: .08em; text-transform: uppercase;
+}}
+.topbar-title {{
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }}
 .led {{
   width: 8px; height: 8px; border-radius: 999px; background: var(--signal); flex: none;
@@ -808,6 +1003,40 @@ a:focus-visible, button:focus-visible {{ outline: 2px solid var(--signal); outli
 .btn-primary:hover {{ background: var(--signal); color: var(--on-signal); border-color: var(--signal); }}
 .btn-primary:hover .btn-mark {{ color: var(--on-signal); }}
 .btn-mark {{ color: var(--strip-signal); }}
+.btn-outlook {{
+  background: var(--surface); color: var(--fg); border: 1px solid var(--line);
+  cursor: pointer; white-space: nowrap; min-height: 36px; padding: 7px 14px;
+  font: 500 .7rem/1 var(--mono); letter-spacing: .08em; text-transform: uppercase;
+}}
+.btn-outlook:hover {{ border-color: var(--signal); color: var(--signal-ink); background: var(--bg); }}
+
+.toast {{
+  position: fixed;
+  right: max(20px, env(safe-area-inset-right, 0px));
+  bottom: max(20px, env(safe-area-inset-bottom, 0px));
+  z-index: 60;
+  max-width: min(460px, calc(100vw - 32px));
+  padding: 10px 14px; border-radius: 3px;
+  background: var(--surface); color: var(--fg);
+  border: 1px solid var(--ok);
+  box-shadow: 0 0 0 3px var(--bg);
+  font: 500 .74rem/1.45 var(--mono);
+  opacity: 0; pointer-events: none; transform: translateY(12px);
+  transition: opacity var(--t-fast) var(--e-in), transform var(--t-fast) var(--e-in);
+}}
+.toast.is-visible {{
+  opacity: 1; pointer-events: auto; transform: translateY(0);
+  transition: opacity var(--t-base) var(--e-out), transform var(--t-base) var(--e-out);
+}}
+.toast.toast-warn {{ border-color: var(--warn); }}
+.toast-tag {{ color: var(--ok); letter-spacing: .06em; text-transform: uppercase; margin-right: 4px; }}
+.toast.toast-warn .toast-tag {{ color: var(--warn); }}
+.toast-link {{
+  display: inline-block; margin-left: 8px;
+  color: var(--signal-ink); text-decoration: underline; text-underline-offset: 3px;
+  white-space: nowrap;
+}}
+.toast-link:hover {{ color: var(--fg); }}
 
 .inline-cta {{
   font: 500 .78rem/1.4 var(--mono); color: var(--signal-ink); text-decoration: underline;
@@ -897,10 +1126,18 @@ a:focus-visible, button:focus-visible {{ outline: 2px solid var(--signal); outli
   .topbar-nav {{ display: none; }}
 }}
 
+@media (max-width: 480px) {{
+  .topbar-inner {{ padding: 10px 12px; gap: 8px; }}
+  .topbar-meta {{ display: none; }}
+  .topbar-right {{ gap: 8px; }}
+  .btn-outlook {{ padding: 6px 10px; font-size: .66rem; letter-spacing: .04em; }}
+}}
+
 @media (prefers-reduced-motion: reduce) {{
   html {{ scroll-behavior: auto; }}
   .panel, .strip, .cursor {{ animation: none !important; }}
   .theme-btn, .theme-btn *, .btn, .copy-btn, .inline-cta, .nav-pill {{ transition: none !important; }}
+  .toast {{ transform: none; transition: opacity 100ms linear !important; }}
   ::view-transition-new(root) {{ animation: none; }}
 }}
 
@@ -917,7 +1154,7 @@ a:focus-visible, button:focus-visible {{ outline: 2px solid var(--signal); outli
     --fg: #141414; --muted: #575757; --line: #141414; --soft: #C4C4BF;
   }}
   body {{ background: #FFFFFF; background-image: none; color: #141414; }}
-  .topbar, .theme-btn, .copy-btn, .skip-link {{ display: none !important; }}
+  .topbar, .theme-btn, .copy-btn, .skip-link, .btn-outlook, .toast {{ display: none !important; }}
   .page {{ max-width: 100%; padding: 0; }}
   .panel {{ break-inside: avoid; animation: none; }}
   .cursor {{ animation: none; }}
@@ -931,13 +1168,14 @@ a:focus-visible, button:focus-visible {{ outline: 2px solid var(--signal); outli
   <div class="topbar-inner">
     <div class="topbar-brand">
       <span class="led" aria-hidden="true"></span>
-      <span>{pub}</span>
+      <span class="topbar-title">{pub}</span>
       <span class="topbar-meta">// {issue}</span>
     </div>
     <nav class="topbar-nav" aria-label="Sections">
       {"".join(nav_links)}
     </nav>
     <div class="topbar-right">
+      {outlook_btn_html}
       <button class="theme-btn" type="button" data-theme-toggle aria-pressed="false" aria-label="Switch to dark theme"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="core" cx="12" cy="12" r="4"/><g class="rays"><line style="--i:0" x1="12" y1="2" x2="12" y2="4"/><line style="--i:1" x1="17.66" y1="6.34" x2="19.07" y2="4.93"/><line style="--i:2" x1="20" y1="12" x2="22" y2="12"/><line style="--i:3" x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line style="--i:4" x1="12" y1="20" x2="12" y2="22"/><line style="--i:5" x1="4.93" y1="19.07" x2="6.34" y2="17.66"/><line style="--i:6" x1="2" y1="12" x2="4" y2="12"/><line style="--i:7" x1="4.93" y1="4.93" x2="6.34" y2="6.34"/></g><path class="moon" pathLength="1" d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></button>
     </div>
   </div>
@@ -962,7 +1200,7 @@ a:focus-visible, button:focus-visible {{ outline: 2px solid var(--signal); outli
     <span>{feedback_html}</span>
   </footer>
 </main>
-<div id="copy-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+<div id="copy-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>{outlook_toast_html}
 
 <script id="newsletter-data" type="application/json">
 {embedded_json}
@@ -1028,7 +1266,7 @@ a:focus-visible, button:focus-visible {{ outline: 2px solid var(--signal); outli
         finish(legacyCopy(text,btn));
       }}
     }});
-  }});
+  }});{outlook_js}
 }})();
 </script>
 </body>
@@ -1036,7 +1274,9 @@ a:focus-visible, button:focus-visible {{ outline: 2px solid var(--signal); outli
 """
 
 
-def _render_email(data: dict, palette: dict[str, dict[str, str]], counts: dict[str, int]) -> str:
+def _render_email_parts(
+    data: dict, palette: dict[str, dict[str, str]], counts: dict[str, int]
+) -> tuple[str, str]:
     sig_l, ink_l = palette["light"]["signal"], palette["light"]["ink"]
     sig_d, ink_d = palette["dark"]["signal"], palette["dark"]["ink"]
 
@@ -1362,26 +1602,39 @@ def _render_email(data: dict, palette: dict[str, dict[str, str]], counts: dict[s
         "</td></tr>"
     )
 
+    card_html = (
+        '<table role="presentation" width="680" cellpadding="0" cellspacing="0" border="0" align="center" bgcolor="#FFFFFE" class="nl-card" '
+        'style="width:680px;max-width:100%;background-color:#FFFFFE;border:1px solid #141414;">'
+        + "".join(rows)
+        + "</table>"
+    )
     doc = (
         f"<html><head><meta charset=\"utf-8\">{style_block}</head>"
         '<body class="nl-page" style="margin:0;padding:0;background-color:#EAEAE7;">'
         f'<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;font-size:1px;line-height:1px;">{preview}</div>'
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#EAEAE7" class="nl-page" style="background-color:#EAEAE7;">'
         '<tr><td align="center" class="nl-page" bgcolor="#EAEAE7" style="padding:20px 10px;background-color:#EAEAE7;">'
-        '<table role="presentation" width="680" cellpadding="0" cellspacing="0" border="0" align="center" bgcolor="#FFFFFE" class="nl-card" '
-        'style="width:680px;max-width:100%;background-color:#FFFFFE;border:1px solid #141414;">'
-        + "".join(rows)
-        + "</table></td></tr></table></body></html>"
+        + card_html
+        + "</td></tr></table></body></html>"
     )
-    return doc.encode("ascii", "xmlcharrefreplace").decode("ascii")
+    return (
+        doc.encode("ascii", "xmlcharrefreplace").decode("ascii"),
+        card_html.encode("ascii", "xmlcharrefreplace").decode("ascii"),
+    )
+
+
+def _render_email(data: dict, palette: dict[str, dict[str, str]], counts: dict[str, int]) -> str:
+    return _render_email_parts(data, palette, counts)[0]
 
 
 def render(data: dict) -> tuple[str, str, dict]:
     """Validate newsletter JSON and render (artifact_html, email_html, meta)."""
     normalized, brand_name, palette, counts = _validate_data(data)
-    artifact_html = _render_artifact(normalized, palette, counts)
-    email_html = _render_email(normalized, palette, counts)
+    email_html, email_fragment = _render_email_parts(normalized, palette, counts)
+    plain_text = _render_plain_text(normalized)
     subject = f"{normalized['publication']} — {normalized['issue']}"
+    outlook_email = {"subject": subject, "html": email_fragment, "plain": plain_text}
+    artifact_html = _render_artifact(normalized, palette, counts, outlook_email)
     meta = {
         "publication": normalized["publication"],
         "issue": normalized["issue"],
@@ -1448,12 +1701,30 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ledger", type=Path, help="Optional curated.json ledger for defaults")
     ap.add_argument("--brand", help="Ops Console brand preset or #RRGGBB hex (overrides JSON/ledger)")
     ap.add_argument("--artifact-url", help="Published web artifact URL for email link bar")
+    ap.add_argument("--outlook-draft-url", help="Direct Outlook draft webLink for topbar button")
+    ap.add_argument(
+        "--no-outlook-draft",
+        "--shared",
+        dest="no_outlook_draft",
+        action="store_true",
+        help="Strip any outlook_draft_url from the rendered artifact (use for shared/org-wide publishing)",
+    )
+    ap.add_argument(
+        "--create-outlook-draft",
+        action="store_true",
+        help="Create an unsent Outlook draft via Graph (outlook_draft.py) and link it in the artifact",
+    )
+    ap.add_argument("--to", action="append", help="Recipient email for --create-outlook-draft (repeatable or comma-separated)")
+    ap.add_argument("--cc", action="append", help="CC email for --create-outlook-draft (repeatable or comma-separated)")
+    ap.add_argument("--tenant", help="Entra tenant override for --create-outlook-draft")
     ap.add_argument("--out-artifact", type=Path, required=True, help="Output path for standalone web HTML")
     ap.add_argument("--out-email", type=Path, required=True, help="Output path for Outlook-safe email HTML")
     ap.add_argument("--draft", action="store_true", help="Open an unsent Outlook draft on macOS")
     args = ap.parse_args(argv)
 
     try:
+        if args.no_outlook_draft and args.outlook_draft_url is not None:
+            raise NewsletterError("cannot combine --no-outlook-draft/--shared with --outlook-draft-url")
         data = json.loads(args.input.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise NewsletterError("input must be a JSON object")
@@ -1463,10 +1734,38 @@ def main(argv: list[str] | None = None) -> int:
             data["brand"] = args.brand
         if args.artifact_url is not None:
             data["artifact_url"] = args.artifact_url
+        if args.no_outlook_draft:
+            data.pop("outlook_draft_url", None)
+        elif args.outlook_draft_url is not None:
+            data["outlook_draft_url"] = args.outlook_draft_url
         artifact_html, email_html, meta = render(data)
     except (NewsletterError, OSError, ValueError, TypeError) as exc:
         print(f"render_newsletter: {exc}", file=sys.stderr)
         return 2
+
+    draft_url: str | None = None
+    if args.create_outlook_draft:
+        script_dir = str(Path(__file__).resolve().parent)
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        import outlook_draft
+
+        try:
+            tenant = outlook_draft.resolve_tenant(tenant=args.tenant, ledger_path=args.ledger)
+            draft = outlook_draft.create_draft(
+                meta["subject"],
+                email_html,
+                to=outlook_draft.split_addrs(args.to),
+                cc=outlook_draft.split_addrs(args.cc),
+                tenant=tenant,
+            )
+            draft_url = draft["web_link"]
+            if not args.no_outlook_draft:
+                data["outlook_draft_url"] = draft_url
+                artifact_html, email_html, meta = render(data)
+        except (outlook_draft.OutlookDraftError, NewsletterError) as exc:
+            print(f"render_newsletter: Outlook Graph draft failed: {exc}", file=sys.stderr)
+            return 1
 
     try:
         args.out_artifact.parent.mkdir(parents=True, exist_ok=True)
@@ -1484,9 +1783,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"render_newsletter: Outlook draft failed: {exc}", file=sys.stderr)
             return 1
 
+    extra = f", draft_url={draft_url}" if draft_url else ""
     print(
         f"Rendered newsletter {meta['issue']}: artifact={args.out_artifact}, "
-        f"email={args.out_email}, brand={meta['brand']}, theme={meta['theme']}"
+        f"email={args.out_email}, brand={meta['brand']}, theme={meta['theme']}{extra}"
     )
     return 0
 
