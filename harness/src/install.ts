@@ -88,8 +88,16 @@ export function applyHooks(current: Json, entries: ManifestEntry[], bun: string,
   return next
 }
 
+/** The stable pointer that follows every apply, when it exists. Keeps the host config from changing per apply. */
+export function pinRoot(root: string): string {
+  const cur = join(dirname(dirname(root)), "current")
+  return existsSync(cur) ? cur : root
+}
+
 export function pluginSource(root: string): string {
-  return `// Installed by harness/src/install.ts. Do not edit.\nexport { default } from ${JSON.stringify(join(root, "src/adapters/opencode-plugin.ts"))}\n`
+  // `current` follows every apply, so the host config stops changing at each apply. It is created before
+  // install runs; the applied path is the fallback for a hand run.
+  return `// Installed by harness/src/install.ts. Do not edit.\nexport { default } from ${JSON.stringify(join(pinRoot(root), "src/adapters/opencode-plugin.ts"))}\n`
 }
 
 /** Unified-style line diff with 3 lines of context. Empty string when equal. */
@@ -232,7 +240,7 @@ const sh: Runner = (argv, cwd) => {
 
 /** The commands that register (or remove) the agent MCP server. Each CLI owns its config file. */
 export function mcpCommands(opts: Options): { tool: string; check: string[]; add: string[]; remove: string[]; cwd?: string }[] {
-  const server = [opts.bun, join(opts.root, "src/mcp/agent.ts")]
+  const server = [opts.bun, join(pinRoot(opts.root), "src/mcp/agent.ts")]
   const cwd = opts.mcpProject ?? undefined
   const ccScope = opts.mcpProject ? "local" : "user"
   return [
@@ -302,7 +310,7 @@ function opencodeConfigStep(opts: Options, server: string[]): "absent" | string 
 
 export function mcpSteps(opts: Options, run: Runner = sh): string[] {
   const out: string[] = []
-  const server = [opts.bun, join(opts.root, "src/mcp/agent.ts")]
+  const server = [opts.bun, join(pinRoot(opts.root), "src/mcp/agent.ts")]
   for (const c of mcpCommands(opts)) {
     const have = run(c.check, c.cwd)
     let present = c.tool === "claude" ? have.code === 0 : /\bharness\b/.test(have.out)

@@ -198,9 +198,6 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
     })
     if (i.exitCode !== 0) return fail(`bun install failed: ${i.stderr.toString().trim()}`)
   }
-  const ins = runInstall(dir)
-  if (ins.code !== 0) return fail(`install.ts failed: ${ins.out}`)
-
   // A stable pointer to the applied copy, so `harness-serve` runs THIS code and a fix needs no pull by hand.
   try {
     const cur = join(stateDir(), "current")
@@ -212,6 +209,9 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
     // The hooks are installed already; a missing pointer only affects the dashboard service.
     console.error(`could not update ${join(stateDir(), "current")}: ${(e as Error).message}`)
   }
+
+  const ins = runInstall(dir)
+  if (ins.code !== 0) return fail(`install.ts failed: ${ins.out}`)
 
   // The service serves the applied copy, so restart it to make this apply live for the dashboard and jobs.
   // Detached with a delay: this apply may itself be running inside that service (MCP), and must finish first.
@@ -269,6 +269,18 @@ export function rollback(db: Database, o: { session?: string; now?: number } = {
   const dir = appliedDir(prev.sha)
   if (!existsSync(join(dir, "harness"))) return { ok: false, reason: `missing ${dir}` }
   if (treeHash(join(dir, "harness")) !== prev.tree_hash) return { ok: false, reason: "tree hash mismatch" }
+  // A stable pointer to the applied copy, so `harness-serve` runs THIS code and a fix needs no pull by hand.
+  try {
+    const cur = join(stateDir(), "current")
+    const tmp = `${cur}.new`
+    rmSync(tmp, { force: true })
+    symlinkSync(dir, tmp)
+    renameSync(tmp, cur)
+  } catch (e) {
+    // The hooks are installed already; a missing pointer only affects the dashboard service.
+    console.error(`could not update ${join(stateDir(), "current")}: ${(e as Error).message}`)
+  }
+
   const ins = runInstall(dir)
   if (ins.code !== 0) return { ok: false, reason: `install.ts failed: ${ins.out}` }
   db.transaction(() => {
