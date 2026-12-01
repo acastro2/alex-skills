@@ -5,7 +5,6 @@ import { h, timeEl } from "../dom.ts";
 import type { Ctx, Dash2, Dash2Bar, Dash2Cat, Dash2Edge, Dash2Item, Dash2Kpi, Dash2Node, Dash2Scope, Dash2Stage, Dash2Tone } from "../ctx.ts";
 import { hashFor } from "../ctx.ts";
 import { chip, grantUntil, type Tone } from "../parts.ts";
-import { grantMergeButton } from "./changes.ts";
 import { signals } from "./office.ts";
 
 // ---------------------------------------------------------------- patching
@@ -320,7 +319,7 @@ function paintNeeds(ctx: Ctx): void {
   put(needsMeta, String(total), () => [total ? chip("amber", String(total)) : h("span", { class: "dim" }, "none")]);
   put(needsBody, JSON.stringify([list, ready.map((w) => [w.id, w.pr, w.session_id, ctx.ui.pending.has(`merge:${w.pr}:${w.session_id}`), grantedUntil(w) === null ? null : Math.ceil(((grantedUntil(w) as number) - ctx.now) / 60_000)])]), () => {
     const merges = ready.map((w) =>
-      h("div", { class: "need-merge" }, h("span", { class: "need-head" }, chip("green", "ready to merge")), h("span", { class: "need-text" }, `${w.target} is approved and its checks pass.`), grantMergeButton(ctx, w.pr as number, w.session_id as string, w.granted, "Grant merge")),
+      h("div", { class: "need-merge" }, h("span", { class: "need-head" }, chip("green", "ready to merge")), h("span", { class: "need-text" }, `${w.target} is approved and its checks pass. An agent lands it with approve_command.`)),
     );
     if (!list.length && !merges.length) return [h("p", { class: "pb-empty dim" }, "Nothing needs you.")];
     return [

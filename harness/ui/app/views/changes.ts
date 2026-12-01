@@ -9,11 +9,6 @@ const STATUS: Record<ChangeRow["status"], [Tone, string]> = {
   other: ["neutral", "closed"],
 };
 
-/** Compat export for dashboard.ts (outside allowlist): page merge grants were removed. */
-export function grantMergeButton(_ctx: Ctx, _pr: number, _sessionId: string, _granted: { until: number } | null, _label?: string): HTMLElement {
-  return h("span", { class: "dim" }, "Land with approve_command");
-}
-
 /** Run a passkey action; on success show the grant chip at once. The next snapshot confirms it. */
 async function tap(ctx: Ctx, key: string, action: string, args: Record<string, unknown>, done: string, chipKey = key): Promise<void> {
   if (await ctx.act(key, action, args, done)) {

@@ -1,4 +1,4 @@
-// Touch ID check for `harness approve` and `harness merge-ok`. Exit 0 only when the person passed.
+// Touch ID check for `harness approve`. Exit 0 only when the person passed.
 // Biometrics first; if they are not available, the device password.
 import Foundation
 import LocalAuthentication
