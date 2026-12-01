@@ -71,6 +71,18 @@ function parseAnswers(output: string | undefined, qTexts: string[]): Map<string,
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null
     const obj = parsed as Record<string, unknown>
 
+    // OpenCode V2 question tool raw output (opencode.tool.question): { answers: string[][] }, one array per question,
+    // in the input's order. flatten() picks result.output first, so this is what tool.after sees (seen live 2026-11-30).
+    if (Array.isArray(obj.answers)) {
+      const arr = obj.answers as unknown[]
+      if (arr.length !== qTexts.length) return null
+      const out = new Map<string, string>()
+      arr.forEach((a, i) => {
+        if (Array.isArray(a) && a.length === 1 && typeof a[0] === "string") out.set(qTexts[i]!, a[0])
+      })
+      return out
+    }
+
     // Claude Code AskUserQuestion tool_response: normalize.ts JSON-stringifies { answers: { "<q>": "<label>" }, ... }.
     if (obj.answers && typeof obj.answers === "object" && !Array.isArray(obj.answers)) {
       const out = new Map<string, string>()

@@ -4,7 +4,7 @@ import type { Database } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { fromClaude } from "../src/adapters/normalize.ts"
+import { fromClaude, fromOpenCode } from "../src/adapters/normalize.ts"
 import { closeCore, decide } from "../src/core.ts"
 import { command, GRANT_TTL_MS } from "../src/ledger/authority.ts"
 import { openLedger } from "../src/ledger/db.ts"
@@ -33,6 +33,16 @@ afterEach(() => {
 
 const ocOutput = (question: string, label: string) =>
   `User has answered your questions: "${question}"="${label}". You can now continue with the user's answers in mind.`
+
+// What the OpenCode plugin really hands tool.after: the question tool's raw result, through the real normalizer
+// (opencode.tool.question returns { output: { answers }, content, metadata }; seen live 2026-11-30).
+const ocLive = (question: string, label: string) =>
+  fromOpenCode("tool.after", {
+    sessionID: "x",
+    tool: "question",
+    input: {},
+    result: { output: { answers: [[label]] }, content: ocOutput(question, label), metadata: { answers: [[label]] } },
+  }).output!
 
 async function askAndAnswer(o: {
   session: string
@@ -79,7 +89,7 @@ test("(a) offer -> question.asked -> OpenCode Yes grants one scoped token; repla
   const yes = q.options[0].label
   expect(offer.target).toBe("merge-admin acastro2/alex-skills#42")
 
-  await askAndAnswer({ session: "s1", questions: offer.questions, output: ocOutput(q.question, yes), time: now + 10 })
+  await askAndAnswer({ session: "s1", questions: offer.questions, output: ocLive(q.question, yes), time: now + 10 })
 
   const tokens = db.query("select id, kind, target, pr, expires_at from tokens").all() as {
     id: string
@@ -120,6 +130,7 @@ test("(b) rejects No, altered text, extra option, non-root session, expired offe
 
   // 1. Answer "No"
   await askAndAnswer({ session: "s1", questions: o1.questions, output: ocOutput(q1.question, "No"), time: now + 5 })
+  await askAndAnswer({ session: "s1", questions: o1.questions, output: ocLive(q1.question, "No"), time: now + 5 })
   expect(countTokens()).toBe(0)
 
   // 2. Question text altered by one char
