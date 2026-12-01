@@ -1912,21 +1912,20 @@ _JS_TEMPLATE = r"""
       var plainBody = String(email.plain || "");
       var composeUrl = "https://outlook.cloud.microsoft/mail/deeplink/compose?subject=" + encodeURIComponent(subject);
       var isSandboxed = (window.origin === "null");
-      if (copyRichFallback(htmlBody, plainBody)) {
-        finishCopy(true, isSandboxed, composeUrl);
-        return;
-      }
       if (isSandboxed) {
-        finishCopy(false, true, composeUrl);
+        var copied = copyRichFallback(htmlBody, plainBody);
+        finishCopy(copied, true, composeUrl);
         return;
       }
       busy = true;
       copyRichAsync(htmlBody, plainBody).then(function (copied) {
+        if (!copied) copied = copyRichFallback(htmlBody, plainBody);
         busy = false;
         finishCopy(copied, false, composeUrl);
       }, function () {
+        var copied = copyRichFallback(htmlBody, plainBody);
         busy = false;
-        finishCopy(false, false, composeUrl);
+        finishCopy(copied, false, composeUrl);
       });
     });
   })();
@@ -3322,7 +3321,7 @@ def _render_with_meta(
     else:
         outlook_action_html = (
             '<button class="btn btn-outlook" type="button" '
-            'data-open-outlook data-outlook-mode="clipboard">Open in Outlook</button>'
+            'data-open-outlook data-outlook-mode="clipboard">Copy for Outlook</button>'
         )
 
     html_doc = f"""<!doctype html>

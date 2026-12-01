@@ -154,6 +154,7 @@ class TestRenderViewSecurityAndContract(unittest.TestCase):
         view["artifact_url"] = "https://hub.acme.test/_a/art_view_1"
         view["facts"] = {"private_notes": "CONFIDENTIAL-EMAIL-LEAK"}
         html_fallback, _ = render_view.render(view)
+        self.assertIn('data-outlook-mode="clipboard">Copy for Outlook</button>', html_fallback)
         self.assertNotIn("box.innerHTML", html_fallback)
         self.assertNotIn("outlook.office365.com/owa/?ItemID=", html_fallback)
         # Must target outlook.cloud.microsoft (not outlook.office.com which hits Entra account picker)
@@ -186,6 +187,7 @@ class TestRenderViewSecurityAndContract(unittest.TestCase):
         view_direct["outlook_draft_url"] = "https://outlook.office365.com/owa/?ItemID=ViewDraft1"
         html_direct, _ = render_view.render(view_direct)
         self.assertIn('href="https://outlook.office365.com/owa/?ItemID=ViewDraft1"', html_direct)
+        self.assertIn('data-outlook-mode="direct">Open in Outlook</a>', html_direct)
         self.assertIn('rel="noopener noreferrer"', html_direct)
         # Summary email itself must never leak the private outlook_draft_url.
         email_direct = render_view.render_email(view_direct)
