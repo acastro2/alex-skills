@@ -2761,7 +2761,7 @@ def _render_email_parts(
     delivered_cnt = metrics["stage_counts"]["4. Delivered"]
     stopped_cnt = metrics["stage_counts"]["5. Stopped"]
     overdue_cnt = len(metrics["overdue_ids"])
-    eyebrow = _eyebrow_text(cleaned)
+    eyebrow = _eyebrow_text(cleaned).upper()
     brand_badge = f"{brand_name} (placeholder)" if is_placeholder else brand_name
     note = cleaned["week"] or cleaned["as_of"]
     artifact_url = cleaned["artifact_url"]
@@ -2804,11 +2804,11 @@ def _render_email_parts(
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
             f'<td class="ev-stack ev-muted" style="font-family:{mono};font-size:11px;line-height:16px;'
             'color:#575757;text-transform:uppercase;letter-spacing:0.06em;">'
-            "Interactive portfolio with roadmap &amp; charts</td>"
+            "INTERACTIVE PORTFOLIO WITH ROADMAP &amp; CHARTS</td>"
             f'<td align="right" class="ev-stack" style="font-family:{mono};font-size:11px;line-height:16px;'
             'text-transform:uppercase;letter-spacing:0.06em;">'
             f'<a href="{_e(artifact_url)}" class="ev-ink" style="color:{ink_l};font-weight:600;'
-            'text-decoration:underline;">Open web view &rarr;</a></td>'
+            'text-decoration:underline;">OPEN WEB VIEW &rarr;</a></td>'
             "</tr></table></td></tr>"
         )
 
@@ -2832,10 +2832,10 @@ def _render_email_parts(
     delivered_sub = f"+ {stopped_cnt} stopped" if stopped_cnt else "outcomes live"
 
     stat_cells = [
-        ("Active", f'{metrics["active_count"]}', f"/ {total}", "ev-fg", "#141414", "ev-muted", "#575757"),
-        ("Delivering", f"{delivering_cnt}", "in flight", "ev-fg", "#141414", "ev-muted", "#575757"),
-        ("Overdue (&gt;7d)", f"{overdue_cnt}", overdue_sub, overdue_cls, overdue_color, overdue_cls, overdue_color),
-        ("Delivered", f"{delivered_cnt}", delivered_sub, "ev-fg", "#141414", "ev-muted", "#575757"),
+        ("ACTIVE", f'{metrics["active_count"]}', f"/ {total}", "ev-fg", "#141414", "ev-muted", "#575757"),
+        ("DELIVERING", f"{delivering_cnt}", "in flight", "ev-fg", "#141414", "ev-muted", "#575757"),
+        ("OVERDUE (&gt;7D)", f"{overdue_cnt}", overdue_sub, overdue_cls, overdue_color, overdue_cls, overdue_color),
+        ("DELIVERED", f"{delivered_cnt}", delivered_sub, "ev-fg", "#141414", "ev-muted", "#575757"),
     ]
     stat_tds: list[str] = []
     for idx, (label, val, sub, val_cls, val_color, sub_cls, sub_color) in enumerate(stat_cells):
@@ -2899,7 +2899,7 @@ def _render_email_parts(
             f'<tr><td class="ev-strip" bgcolor="#EBEBE6" style="background-color:#EBEBE6;color:#141414;'
             f'border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:8px 14px;font-family:{mono};font-size:11px;line-height:15px;font-weight:600;'
             'text-transform:uppercase;letter-spacing:0.08em;">'
-            f'<h2 style="margin:0;font:inherit;">Executive summary // <span class="ev-ink" style="color:{ink_l};">{_e(note)}</span></h2></td></tr>'
+            f'<h2 style="margin:0;font:inherit;">EXECUTIVE SUMMARY // <span class="ev-ink" style="color:{ink_l};">{_e(note.upper())}</span></h2></td></tr>'
             '<tr><td style="padding:14px 14px 6px 14px;">'
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
             f"{sum_rows}</table></td></tr></table></td></tr>"
@@ -2919,6 +2919,27 @@ def _render_email_parts(
             )
             from_s = _e(mv["from_stage"]) if mv["from_stage"] else "New"
             to_s = _e(mv["to_stage"]) if mv["to_stage"] else "&mdash;"
+            from_chip = (
+                '<table role="presentation" cellpadding="0" cellspacing="0" border="0">'
+                f'<tr><td class="ev-tag" style="border:1px solid #C4C4BF;padding:1px 6px;'
+                f'font-family:{mono};font-size:11px;line-height:16px;color:#141414;">'
+                f"{from_s}</td></tr></table>"
+            )
+            to_chip = (
+                '<table role="presentation" cellpadding="0" cellspacing="0" border="0">'
+                f'<tr><td class="ev-ink" style="border:1px solid {sig_l};padding:1px 6px;'
+                f'font-family:{mono};font-size:11px;line-height:16px;color:{ink_l};">'
+                f"{to_s}</td></tr></table>"
+            )
+            transition_html = (
+                '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:4px;">'
+                "<tr>"
+                f'<td valign="middle">{from_chip}</td>'
+                f'<td valign="middle" class="ev-ink" style="padding:0 6px;font-family:{mono};'
+                f'font-size:12px;line-height:18px;color:{ink_l};">&rarr;</td>'
+                f'<td valign="middle">{to_chip}</td>'
+                "</tr></table>"
+            )
             why_html = (
                 f'<div class="ev-fg" style="font-family:{sans};font-size:13px;line-height:20px;'
                 f'color:#141414;margin:4px 0 0 0;">{_e(mv["why"])}</div>'
@@ -2929,10 +2950,7 @@ def _render_email_parts(
                 f'<tr><td class="ev-soft" style="padding:0 0 10px 0;{border_css}">'
                 f'<div class="ev-fg" style="font-family:{mono};font-size:13px;line-height:19px;'
                 f'font-weight:600;color:#141414;">{badge}{_e(mv["title"])}</div>'
-                f'<div style="font-family:{mono};font-size:12px;line-height:18px;margin-top:3px;">'
-                f'<span class="ev-muted" style="color:#575757;">{from_s}</span> '
-                f'<span class="ev-ink" style="color:{ink_l};">&rarr;</span> '
-                f'<span class="ev-fg" style="color:#141414;">{to_s}</span></div>'
+                f"{transition_html}"
                 f"{why_html}</td></tr>"
             )
         n_mv = len(cleaned["stage_moves"])
@@ -2944,7 +2962,7 @@ def _render_email_parts(
             f'<tr><td class="ev-strip" bgcolor="#EBEBE6" style="background-color:#EBEBE6;color:#141414;'
             f'border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:8px 14px;font-family:{mono};font-size:11px;line-height:15px;font-weight:600;'
             'text-transform:uppercase;letter-spacing:0.08em;">'
-            f'<h2 style="margin:0;font:inherit;">Stage moves // <span class="ev-ink" style="color:{ink_l};">{n_mv} recorded</span></h2></td></tr>'
+            f'<h2 style="margin:0;font:inherit;">STAGE MOVES // <span class="ev-ink" style="color:{ink_l};">{n_mv} RECORDED</span></h2></td></tr>'
             '<tr><td style="padding:14px 14px 4px 14px;">'
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
             f'{"".join(mv_rows)}</table></td></tr></table></td></tr>'
@@ -2993,7 +3011,7 @@ def _render_email_parts(
             f'<tr><td class="ev-strip" bgcolor="#EBEBE6" style="background-color:#EBEBE6;color:#141414;'
             f'border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:8px 14px;font-family:{mono};font-size:11px;line-height:15px;font-weight:600;'
             'text-transform:uppercase;letter-spacing:0.08em;">'
-            f'<h2 style="margin:0;font:inherit;">What shipped // <span class="ev-ink" style="color:{ink_l};">{n_sh} outcomes</span></h2></td></tr>'
+            f'<h2 style="margin:0;font:inherit;">WHAT SHIPPED // <span class="ev-ink" style="color:{ink_l};">{n_sh} OUTCOMES</span></h2></td></tr>'
             '<tr><td style="padding:14px 14px 4px 14px;">'
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
             f'{"".join(sh_rows)}</table></td></tr></table></td></tr>'
@@ -3005,12 +3023,12 @@ def _render_email_parts(
             '<tr><td style="padding:16px 24px 20px 24px;" align="left">'
             '<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>'
             f'<td class="ev-btn" bgcolor="#F5F5F2" '
-            f'style="background-color:#F5F5F2;border:1px solid {sig_l};padding:10px 18px;">'
+            f'style="background-color:#F5F5F2;border:2px solid {sig_l};padding:10px 18px;">'
             f'<a href="{_e(artifact_url)}" class="ev-ink" '
             f'style="display:inline-block;color:{ink_l};font-family:{mono};font-size:12px;'
-            'line-height:16px;font-weight:600;text-transform:uppercase;letter-spacing:0.08em;'
+            'line-height:16px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;'
             'text-decoration:none;">'
-            f'<span class="ev-sig" style="color:{sig_l};">$ </span>Open full interactive portfolio</a>'
+            f'<span class="ev-sig" style="color:{sig_l};">$ </span>OPEN FULL INTERACTIVE PORTFOLIO</a>'
             "</td></tr></table></td></tr>"
         )
 
@@ -3020,8 +3038,8 @@ def _render_email_parts(
         f'style="background-color:#F5F5F2;border-top:1px dashed #C4C4BF;padding:14px 24px;'
         f'font-family:{mono};font-size:11px;line-height:17px;color:#575757;'
         'text-transform:uppercase;letter-spacing:0.06em;">'
-        f'<div class="ev-muted" style="color:#575757;">{_e(cleaned["title"])} // as of {_e(cleaned["as_of"])}</div>'
-        f'<div class="ev-muted" style="color:#575757;margin-top:2px;">Ops Console // brand: {_e(brand_badge)}</div>'
+        f'<div class="ev-muted" style="color:#575757;">{_e(cleaned["title"].upper())} // AS OF {_e(cleaned["as_of"].upper())}</div>'
+        f'<div class="ev-muted" style="color:#575757;margin-top:2px;">OPS CONSOLE // BRAND: {_e(brand_badge.upper())}</div>'
         "</td></tr>"
     )
 
