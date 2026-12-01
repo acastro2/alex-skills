@@ -1669,8 +1669,8 @@ def _render_email_parts(
     )
 
     card_html = (
-        '<table role="presentation" width="680" cellpadding="0" cellspacing="0" border="0" align="center" bgcolor="#FFFFFE" class="nl-card" '
-        'style="width:680px;max-width:100%;background-color:#FFFFFE;border:1px solid #141414;">'
+        '<table role="presentation" width="880" cellpadding="0" cellspacing="0" border="0" align="center" bgcolor="#FFFFFE" class="nl-card" '
+        'style="width:880px;max-width:100%;background-color:#FFFFFE;border:1px solid #141414;">'
         + "".join(rows)
         + "</table>"
     )
