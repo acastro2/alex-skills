@@ -22,7 +22,9 @@ export async function elicitConfirm(
 ): Promise<ElicitConfirmResult> {
   if (!server || !server.getClientCapabilities()?.elicitation?.form) return { status: "unsupported" }
 
-  const fullMessage = `${message}\n\nAccept = ${yesLabel}. Decline = do nothing.`
+  // The form has only Accept and Decline, so the message needs no legend for them.
+  void yesLabel
+  const fullMessage = message
   let r: Awaited<ReturnType<Server["elicitInput"]>>
   try {
     r = await server.elicitInput(

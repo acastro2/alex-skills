@@ -219,7 +219,9 @@ export async function approveCommand(
   const repo = extractRepo(args)
   const reading = readGhCommand(args, repo)
   const why = a.reason?.trim()
-  const message = `Run this command?\n\n${trimmed}\n\n${reading}` + (why ? `\n\nWhy: ${why}` : "")
+  // Hosts fold long messages (Claude Code shows the first lines, then "+N more"), so the short reading of what
+  // will happen comes first and the verbatim command right under it.
+  const message = `${reading}\n${trimmed}` + (why ? `\nWhy: ${why}` : "")
 
   const res = await elicitConfirm(server, message, "Yes, run it")
   const manualFallback = `Could not ask Alex directly. He can run it himself: ! ${trimmed}`

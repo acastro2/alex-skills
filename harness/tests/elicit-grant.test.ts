@@ -130,7 +130,6 @@ test("(a) harness_apply: accept with empty content mints channel elicit grant; d
     expect(shown.requestedSchema?.required).toBeUndefined()
     expect(shown.message).toContain("deadbeef")
     expect(shown.message).toContain("12345678")
-    expect(shown.message).toContain("Accept = Yes, apply. Decline = do nothing.")
 
     const tokens = db.query("select id, kind, request_id, target from tokens").all() as {
       id: string
@@ -187,7 +186,7 @@ test("(b) approve_command accept with empty content shows verbatim command and A
     expect(received!.message).toContain(cmd)
     expect(received!.message).toContain("ADMIN BYPASS")
     expect(received!.message).toContain("Why: hotfix")
-    expect(received!.message).toContain("Accept = Yes, run it. Decline = do nothing.")
+    expect(received!.message.split("\n")[0]).toContain("ADMIN BYPASS")
     expect(calls).toEqual([
       ["pr", "merge", "5", "-R", "o/r", "--merge", "--admin"],
       ["pr", "view", "5", "-R", "o/r", "--json", "state,autoMergeRequest"],
