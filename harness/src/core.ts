@@ -124,8 +124,8 @@ function landOnPush(env: Env): void {
 }
 
 function ensureSession(db: Database, ev: HarnessEvent): void {
-  const row = q1<{ tool: string }>(db, "select tool from sessions where id = ?", ev.session)
-  if (row && row.tool !== "unknown") return
+  const row = q1<{ tool: string; ended_at: number | null }>(db, "select tool, ended_at from sessions where id = ?", ev.session)
+  if (row && row.tool !== "unknown" && (row.ended_at == null || ev.event === "session.end")) return
   if (ev.parentSession && !q1(db, "select 1 as x from sessions where id = ?", ev.parentSession)) {
     upsertSession(db, { id: ev.parentSession, tool: ev.tool })
   }
