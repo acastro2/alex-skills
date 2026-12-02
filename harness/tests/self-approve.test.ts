@@ -12,13 +12,27 @@ const ctx: ShellCtx = {
   branch: "feat",
 }
 
+const denied = [
+  `bun -e "import { main } from '/home/u/.agents/skills/harness/src/cli.ts'; main(['approve','deadbeef'])"`,
+  `bun -e "import { openLedger } from '/home/u/.agents/skills/harness/src/ledger/db.ts'; import { command } from '/home/u/.agents/skills/harness/src/ledger/authority.ts'; command(openLedger(), { channel: 'cli', session: 's', isRootSession: true, text: 'x' })"`,
+  `bun -e "console.log('HARNESS-OK deadbeef cafebabe')"`,
+]
+
+const allowed = [
+  'bun -e "console.log(1)"',
+  `bun -e "console.log('harness/src/cli.ts')"`,
+]
+
 describe("self-approve guard", () => {
-  test("denies inline bun -e import of cli.ts calling approve", () => {
-    const cmd = `bun -e "import { main } from '/home/u/.agents/skills/harness/src/cli.ts'; main(['approve','deadbeef'])"`
-    expect(checkShell(cmd, ctx)?.ruleId).toBe("harness-self")
+  test("denies inline self-approve and authority bypasses", () => {
+    for (const cmd of denied) {
+      expect(checkShell(cmd, ctx)?.ruleId).toBe("harness-self")
+    }
   })
 
   test("allows benign bun -e inline code", () => {
-    expect(checkShell('bun -e "console.log(1)"', ctx)).toBeNull()
+    for (const cmd of allowed) {
+      expect(checkShell(cmd, ctx)).toBeNull()
+    }
   })
 })
