@@ -50,6 +50,12 @@ fi
 run python3 -m unittest discover -s alex-voice/tests -p 'test_*.py'
 run_in m365/scripts python3 -m unittest tests
 run bash autoresearch/tests/test_screen_cmd.sh
+# The scene kit is JavaScript, so its one test runs under node. Skip, not fail, where node is absent.
+if command -v node >/dev/null 2>&1; then
+  run node --test ops-console-scenes/tests/examples.test.mjs
+else
+  echo "== ops-console-scenes: skipping (node is not installed)"
+fi
 
 # --- verdict -------------------------------------------------------------------
 printf '\n'

@@ -1,0 +1,222 @@
+---
+name: "ops-console-scenes"
+description: "Fast animated isometric scenes of systems in Alex's Ops Console style: architecture heroes, layered platforms, agent and workflow scenes, places like a house or a shop, and scenes over photographs. Built from a script, checked by an audit. Not for one crafted mechanical object with a turning camera; that is anatomy."
+---
+
+# Ops Console scenes
+
+Version 1.1 (2026-12-02). Changelog at the end.
+
+## Asking
+
+When you need a decision from Alex, ask through the `question` tool, not prose. One call
+carries the whole round. The recommended option goes first, and its description carries the
+why. Do not add a "type your own answer" option: the tool adds it. A decision with one
+plausible answer is not a question, so decide it and say why. Where this skill defines its
+own review or answer format, that format wins. If the host has no question tool, use
+`❓ **Q1 - <title>**: ...` and `➡️ <answer and why>` in the same place.
+
+Isometric drawings of systems: flat blocks, dark outlines, one loud color, labels on dotted leaders, and motion that shows what the system is doing. Colors, type, brand switching and motion tokens come from the `ops-console-design` skill. Load it first; this skill adds the scene layer.
+
+Two debts. The idea of describing a scene as blocks on a grid comes from cintelis/isoscene; no code from it is used, because that project has no open license. Measured draw order, the audit and "everything stands on something" come from the `anatomy` skill (wheresryan22/anatomy, MIT); the code here is new.
+
+## When to use a scene
+
+| Need | Use |
+|---|---|
+| A system shown in space: layers, zones, a path through it, agents at work, a hero image | A scene (this skill) |
+| One crafted mechanical object that explains an idea, with a camera you can turn | `anatomy` |
+| Exact relationships a reader must trace edge by edge | A diagram (`ops-console-design`, Diagrams) |
+| Numbers | A chart (`ops-console-design`, Charts) |
+| Fewer than four things, or nothing spatial about them | Prose or a table |
+
+## The kit is files. Never retype it.
+
+The kit is about 40 KB of JavaScript and CSS. Typing it into a page is slow and risks errors, so a build script inlines it from disk.
+
+| File | What it is |
+|---|---|
+| `assets/scene-kit.js` | The kit: parts, draw order, label layout, audit, mounting. No dependencies |
+| `assets/scene.css` | Tones for day and night, paths, labels, motion, the figure card, photo treatments |
+| `assets/recipes.js` | `KITS.house`, `KITS.car`, `KITS.table`, `KITS.tree` |
+| `assets/glyphs.json` | 81 Lucide icons as inner SVG markup (ISC, see `assets/LUCIDE-LICENSE.txt`) |
+| `assets/page/` | Page chrome for built pages: tokens, bar, theme toggle, brand presets. A snapshot of `ops-console-design`; that skill wins when they disagree |
+| `scripts/build.mjs` | Audits the scenes, then writes a fragment and a complete page |
+| `references/examples.js` | Eight worked scenes: agent platform, garage, rack field, exploded stack, blog workshop, house plan, coffee shop, a 900-tile stress test |
+
+In Claude Code or OpenCode the files sit beside this `SKILL.md`. In a Claude cloud session, get them with `git clone --depth 1 https://github.com/acastro2/alex-skills` and use `alex-skills/ops-console-scenes/`. If the clone fails, say so and stop; do not rebuild the kit from memory.
+
+## Workflow
+
+1. **Write `scenes.js`.** A plain script that defines `SCENES` and, for a full page, `PAGE`. Only this file is typed.
+2. **Build.** `node scripts/build.mjs scenes.js --out out/`. It audits every scene at 1100, 620 and 361 px and stops on any problem.
+3. **Fix to zero.** Each problem names the part and the fix. Move the geometry; never silence the audit with a stand-in.
+4. **Look.** Screenshot `out/page.html` in light and dark at 1280 and 393 px. The audit measures geometry, not taste.
+5. **Deliver.** `out/page.html` is a complete Ops Console page in artifact form (title, fonts, bar, theme toggle, brand select, one figure card per scene). To place scenes in a page you wrote, add `<div data-scene="id"></div>` where each goes and append `out/scenes.fragment.html` to the page.
+
+```js
+var PAGE = { title: "Agent Gateway", bar: "gateway", eyebrow: "Platform", heading: "One door for every agent.", lead: "How a tool call is checked before it runs." };
+var SCENES = {
+  gateway: {
+    title: "A call through the gateway", note: "Policy runs before the tool does",
+    label: "A client calls the gateway, which checks policy and forwards to a tool server",
+    opt: { cycle: 1400 },
+    build: function (s, GL) {
+      s.ground(4, 2, 7);
+      s.tile(0, 1, 0, 1.2, 1.2, .4, { glyph: GL["terminal"], r: .15 });
+      s.tile(3, .8, 0, 1.6, 1.6, .6, { tone: "signal", glyph: GL["shield-check"], halo: true, r: .2 });
+      s.tile(6.4, 1, 0, 1.2, 1.2, .9, { rack: 2, glyph: GL["wrench"] });
+      s.path([[1.2, 1.6, 0], [3, 1.6, 0]], "wire", { packet: 1 });
+      s.path([[4.6, 1.6, 0], [6.4, 1.6, 0]], "hot");
+      s.callout(3.8, 1.6, .6, "Gateway", null, { sub: "identity and quotas" });
+    }
+  }
+};
+```
+
+## The seven rules
+
+1. **Everything stands on something.** A plate in the air gets `legs`. Only parts marked `float` or `hoist` may hang.
+2. **Flat, three tones per block.** One top, two sides, one outline. No gradients, glow or shadows; the one exception is the flat disc under a character.
+3. **One signal.** At most one signal block and one live path per scene. Tint marks its neighbours. Status tones (ok, warn, crit) mean state and nothing else.
+4. **Every loop depicts something.** A packet is data moving. A bobbing agent is working. A hoisted block is a build. If the real thing is idle, it is still.
+5. **Words stay words.** Labels are true-size mono text on dotted leaders, placed by the kit. Never draw text in perspective, except a two-letter monogram on a tile top.
+6. **Lines land.** A path starts and ends on a block or a terminal dot. Nothing stops in mid-air and nothing passes through a block.
+7. **Day and night, any brand.** Every color in a scene is a CSS variable. Never bake a hex into scene code.
+
+## Day and night
+
+Dark is night, not the day drawing inverted. Alex rejected the inverted version twice.
+
+| | Day (light) | Night (dark) |
+|---|---|---|
+| Outline | Dark | Stays dark; floors and ink blocks get a faint lighter rim |
+| Floor (a wide, thin block) | Paper | Near-black, darker than what stands on it |
+| Paper block | Paper top, greyer sides | Slate sides, the top the lightest grey |
+| Ink block, roofs | Black | Stays near-black |
+| Tint and lit tiles | Pale signal | Warm cream top: a light that is on |
+| Windows (`m-glass`), openings (`m-lit`) | Pale glass; dark opening | Both glow warm |
+| Pins | Paper | Cream with dark numbers |
+| Light direction | From the left | Same |
+
+A tile with no tone that is at least 3 by 3 and at most .45 high takes the `floor` tone by itself.
+
+## Parts
+
+**Coordinates.** `x` runs down-right, `y` runs down-left, `z` is up. One unit is one small tile. To lay things in a horizontal row on screen, step `x` up and `y` down by the same amount.
+
+**Draw order is measured.** For every pair that overlaps on screen, the kit finds the separating plane and draws the nearer part later. Do not tune order by hand. If the audit reports a part it cannot order, split the long part.
+
+| Call | Draws | Options |
+|---|---|---|
+| `tile(x,y,z,a,b,h,o)` | A block: slab, tile or tower | `tone` `r` `glyph` `mono` `logo` `led` `halo` `legs` `screws` `inset` `rack` `rackHot` `vents` `marks` `float` `hoist` `move` `seq` `lift` `lv` `group` `title` |
+| `grid(x,y,z,cols,rows,o)` | A field of tiles | `size` `gap` `h` `tone` `r` `rack` and maps keyed `"col,row"`: `hot` `glyphs` `monos` `seqs` `heights` |
+| `cyl(x,y,z,r,h,o)` | An upright cylinder, centre `(x,y)` | `tone` `bands` `glyph` `led` `seq` |
+| `roof(x,y,z,a,b,h,o)` | A gable roof over a footprint | `ridge:"x"` or `"y"`, `tone` |
+| `bot(x,y,z,o)` | An agent | `face` `carry` `walk:[x,y]` `dur` `s` |
+| `screen(x,y,z,w,h,o)` | An upright panel with bars | `bars` `hot` |
+| `path(points,kind,o)` | A line through 3D points | kind `wire` `sync` `async` `hot` `blocked`; `packet` `dur` `arrow` `free` `dot` |
+| `zone(x0,y0,x1,y1,label,o)` | A dashed boundary on a plane | `z` `tone:"signal"` or `"plain"`, `at:"back"` `"left"` `"right"` `"front"` |
+| `callout(x,y,z,text,side,o)` | A label on a dotted leader | `sub` `cap`; `side` may be omitted |
+| `card(x,y,z,text,side,o)` | A boxed result or prompt | `sub` `note` `kind:"prompt"` |
+| `photo(x,y,z,a,b,href)` | A photograph lying on a slab top | |
+| `ground(cx,cy,R)` | The dotted ground | |
+
+Every call takes `group`; `Scene.focus(el, "name")` dims everything outside that group.
+
+**Tones:** `paper` (default), `floor`, `tint` (related to the signal), `signal` (what this scene is about), `ink` (external, third party, roofs), `sunk` (a pad or recess), `ghost` (planned, dashed), `ok` `warn` `crit` (state).
+
+**Paths:** `wire` quiet dotted link with terminal dots, the default for most links; `sync` solid with arrow; `async` dashed with arrow; `hot` signal, thick, marching, the one live path; `blocked` dotted, ending in a red cross. A path that branches off another path starts on that line: mark it `free:true`.
+
+**Detail.** Small true parts make a block read as a thing:
+
+| Option | Adds |
+|---|---|
+| `r:.2` | Round corners |
+| `screws:true`, `inset:.25` | Corner screws and a groove on the top |
+| `rack:4`, `rackHot:1` | Rack units with an indicator each, one lit |
+| `vents:"right"` | Five vent slots on a side |
+| `legs:true` or `legs:z` | Four pillars down to the ground or to height `z` |
+| `marks:[...]` | Anything on a face: `{f:"left", r:[u0,v0,u1,v1], t:"m-glass"}` a rectangle, `{f, l:[u0,v0,u1,v1]}` a line, `{f, d:[u,v]}` a dot. `u` runs left to right on screen, `v` runs up. Fills: `m-glass` `m-lit` `m-ink` `m-paper` `m-sunk` `m-sig`. `open:.15` on a rectangle makes it slide open and shut, for a door |
+
+**Glyphs.** `GL["name"]` in the build script. A real product logo goes in `logo` as an image URL, only when Alex supplies the official file. Never redraw a logo.
+
+**Labels.** Give the anchor and the text; the kit places labels in the free space left and right of the drawing and keeps them apart. `cap:true` is a small uppercase tag for naming a layer. Otherwise a label is a name plus one `sub` line in the signal ink for one live number. Aim for five labels, seven at most. Pass `dx` and `dy` only for a label that must sit in one exact spot, such as a prompt above an agent.
+
+**Phones.** When labels would squeeze the drawing, and always below 540 px, the kit switches to numbered pins on the drawing and a legend under it. Zones get lettered tags. Cards move to a band above or below.
+
+## Motion
+
+Scenes are the one place in Ops Console where ambient loops are allowed, because here the motion is the content.
+
+| Motion | Means | How |
+|---|---|---|
+| Blocks drop in, back to front | The scene is assembling | Automatic on first draw, once |
+| Packet on a path | Data moving along that link | `packet:1..3` |
+| Marching dashes | The one live path | kind `hot` |
+| Tiles lighting in turn | Work moving across a field | `seq` on tiles, `cycle:ms` in `opt` |
+| Halo ping | This is the active block | `halo:true` |
+| Bob, antenna blink | An agent is working | Automatic on `bot` |
+| Walk, drive | Something carried between two spots | `walk:[x,y]` on a bot, `move:[dx,dy,dz]` on blocks |
+| Door | Something opening | `open` on a mark |
+| Hoist | Something being built or deployed | `hoist:true` |
+| Float | Detached parts: models, clouds, outside services | `float:.5..1.5` |
+| Lift apart | Layers shown one by one | `lv:0..n` on parts, `explode:46` in `opt`, then `mount.explode()` |
+
+- At most four kinds of loop in one scene, and one walking agent.
+- Never float a slab that has tiles, paths or zones on it. Use `lv` and lift the whole level.
+- A moving part keeps its resting draw order, so walk and drive over open floor only.
+- The kit pauses loops off screen and draws a static scene under reduced motion. Do not work around either.
+- A scene driven by a list: give each step a `group`, call `Scene.focus` when the step changes, advance on a timer until the reader picks a step, then stop the timer for good.
+
+## Photographs
+
+Words inside a scene follow `../alex-voice/SKILL.md`. Alex supplies the photos. Never download or generate a realistic photo for him. When none is supplied, leave a dashed slot labelled `PHOTO // what it should show` and say so.
+
+| Pattern | Use | Treatment |
+|---|---|---|
+| Photo row (`.ptiles`, `.ptile`) | A run of stories under a scene | Graded down, bottom scrim, number and mono title in white, signal rule on hover. Add `.loud` for a bright or busy photo |
+| Photo on a slab (`s.photo`) | The system standing on the real place it runs in | Desaturated and washed 46% toward the surface so outlines and paths hold. Use a square-cornered slab. Keep half the photo uncovered |
+| Photo behind (`.pback`) | A hero where the place matters less than the system | Greyscale, low opacity, faded out before the scene's center. Add class `dk` while the page is dark |
+
+Tested against a bright busy image, a pale one and hard stripes. The busy one erased paths until the wash went to 46%; do not lower it. Real photographs are still untested.
+
+## Stills for slides, Word and PDF
+
+Build the page, set theme and brand, and screenshot the scene element with Playwright at `deviceScaleFactor: 2` under `reducedMotion: "reduce"`. Use the light theme for paper. Give the picture real alt text.
+
+## The audit
+
+`scene.audit(width)` returns `{problems, warnings, stats}`. The build runs it for you. A scene ships with problems at zero.
+
+| Problem | Meaning | Fix |
+|---|---|---|
+| `overlap` | Two blocks share space | Move one; parts meet flush, never sunk in |
+| `unsupported` | A block hangs in the air | Stand it on something, give it `legs`, or mark it `float` |
+| `path through solid` | A line runs inside a block | Route around, or end on the block's face |
+| `loose end` | A path end touches nothing | Land it on a face, or mark a branch `free` |
+| `label clash`, `label on geometry` | Labels collide | Drop a label or let the kit place it (remove `dx`, `dy`) |
+| `zone label covered` | A block hides a zone's name | Move it with `at` |
+| `depth order` | Parts that cannot be ordered | Split the long part |
+
+Warnings: more than one signal block or live path, more than seven labels, a scale under 9 px per unit, more than 600 parts.
+
+## Speed
+
+Measured on the examples: 53 parts in about 8 ms, 127 parts in about 15 ms, 940 parts in about 55 ms in a browser, audit included. Motion animates only `transform` and `opacity`. Stay under 600 parts; a field of 8 by 8 small tiles is 64.
+
+## Check before delivering
+
+1. The build printed `PASS`.
+2. Looked at in light and dark, at 1280 and 393 px. Dark reads as night, not as a negative.
+3. One signal block, one live path, seven labels or fewer.
+4. Every loop maps to something the system does.
+5. No hex colors in scene code; the brand select changes the scene.
+6. Each `label` describes its scene in one sentence.
+7. Photos are Alex's own, graded, with alt text; empty slots are marked.
+8. A page you wrote yourself still passes the `ops-console-design` checklist, theme toggle included.
+
+## Changelog
+
+- **1.1 (2026-12-02):** the kit moves to files with a build script. Measured draw order, automatic label placement, pins and legend on phones, `scene.audit()`. New parts: round corners, cylinders, gable roofs, face marks, rack units, vents, screws, pillars, moving blocks, doors, lift-apart levels. Dark theme redrawn as night. Heavier outlines and bolder labels. The figure card.
+- **1.0 (2026-12-01):** blocks, grids, paths, zones, callouts, cards, agents, screens, photo on a slab, list-driven focus, three photo patterns.

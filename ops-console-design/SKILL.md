@@ -5,7 +5,7 @@ description: "Alex's Ops Console visual system. Use for ANY visual output: web p
 
 # Ops Console design system
 
-Version 2.3 (2026-11-30). Changelog at the end.
+Version 2.4 (2026-12-02). Changelog at the end.
 
 ## Asking
 
@@ -406,6 +406,8 @@ Three jobs, three palettes. The Charts section has the forms and marks; these ar
 
 ## Diagrams
 
+For an isometric illustration of a system (stacked layers, agents at work, a hero scene, a scene over a photograph), load the `ops-console-scenes` skill. Use the diagram language below when a reader must trace exact relationships.
+
 - **Nodes** (surface fill, 1.2px solid stroke, mono 12px label, optional 9.5px uppercase kind underneath):
   - Service: rectangle, 3px radius.
   - Data store: rectangle with a 3px bottom edge.
@@ -732,6 +734,7 @@ Write like a careful operator's log: short, literal, low drama. Labels are nouns
 
 ## Changelog
 
+- **2.4 (2026-12-02):** pointer to the `ops-console-scenes` skill for isometric scenes and photo blending.
 - **2.3 (2026-11-30):** chart system: form picker, nine-part anatomy, mark specs, 22 chart types (core, small figures, ops, flow), four states, access rules. Gridlines change from dashed to solid so that dashes can mean threshold or plan.
 - **2.2 (2026-11-29):** theme toggle on every web page: sun and moon icon button with draw motion, circular page reveal, system-following behavior, placement rules and the full snippet.
 - **2.1 (2026-11-29):** motion system: four jobs, duration and easing tokens, limits, signature patterns (type-on, boot sequence, count-up, chart draw, LED pulse, marching dashes, row flash, overlay and control motion, log-stream loading), rules per medium and reduced motion. Replaces the old "motion is minimal" rule.
