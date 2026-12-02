@@ -81,6 +81,9 @@ POLICY: dict[str, Policy] = {
         external_paths=frozenset({"src/bracket.py", "src/enclosure.py", "chassis/frame.py"}),
     ),
     "fea": Policy(upstream=frozenset({"SKILL.md", "references/"})),
+    # untangle-codebase is copied from caldoai/skills and refreshed from it: a local restyle is
+    # undone by the next pull, so the style rules skip it.
+    "untangle-codebase": Policy(upstream=frozenset({"SKILL.md"})),
     # archeologist points at the m365 CLI reference, which lives in the m365 skill, and
     # ships its Jev gates as a reference loaded alone.
     "archeologist": Policy(

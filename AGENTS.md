@@ -19,7 +19,13 @@ The exceptions are the ones that carry facts, not only method:
   block, `grilling`'s routing exclusion and question-tool rounds, and
   `improve-codebase-architecture`'s shorter intro. Re-apply them on every refresh (see Upstreams).
 
-Do not widen this list without the same argument: name the fact the skill carries.
+- `untangle-codebase`, copied from caldoai/skills on 2026-12-01 at Alex's ask. It is
+  generic method, but it is manual-only (`disable-model-invocation: true`): it never shows
+  in the skill list, so it does not compete for attention. Keep that flag on every refresh;
+  if upstream drops it, drop the skill.
+
+Do not widen this list without the same argument: name the fact the skill carries, or show
+that the skill is manual-only.
 
 **A skill carries its own code.** Anything a skill runs or reads to do its job lives in its
 own folder: `scripts/`, `references/`, `assets/`. A path outside the repo is allowed only

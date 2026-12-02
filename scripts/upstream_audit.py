@@ -47,6 +47,7 @@ UPSTREAMS: list[tuple[str, str, str]] = [
     ("anatomy", "wheresryan22/anatomy", ""),
     ("cad", "earthtojake/text-to-cad", "skills/cad"),
     ("fea", "earthtojake/text-to-cad", "skills/fea"),
+    ("untangle-codebase", "caldoai/skills", "skills/untangle-codebase"),
 ] + [
     (f"threejs-{t}", "CloudAI-X/threejs-skills", f"skills/threejs-{t}")
     for t in ("animation", "asset-pipeline", "fundamentals", "geometry", "interaction", "lighting",
