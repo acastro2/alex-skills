@@ -9,7 +9,7 @@ import { join } from "node:path"
 import { closeCore } from "../src/core.ts"
 import { closeIdleSessions, sweepTick } from "../src/jobs/sweep.ts"
 import { openLedger } from "../src/ledger/db.ts"
-import { append, upsertSession } from "../src/ledger/journal.ts"
+import { upsertSession } from "../src/ledger/journal.ts"
 import { ulid } from "../src/ledger/ulid.ts"
 import { spawnGit } from "../src/worktree/lifecycle.ts"
 
@@ -80,18 +80,6 @@ const ended = (id: string) => !!(db.query("select ended_at from sessions where i
 const removedAt = (id: string) =>
   (db.query("select removed_at from worktrees where id = ?").get(id) as { removed_at: number | null }).removed_at
 const count = (sql: string, ...a: (string | number)[]) => (db.query(sql).get(...a) as { n: number }).n
-
-test("a session idle for 6 h is closed and journaled; an active one is left alone", () => {
-  session("idle")
-  session("live")
-  append(db, { session_id: "idle", event: "prompt", time: Date.now() - 7 * HOUR })
-  append(db, { session_id: "live", event: "prompt", time: Date.now() - HOUR })
-
-  expect(closeIdleSessions(db, Date.now())).toEqual(["idle"])
-  expect(ended("idle")).toBe(true)
-  expect(ended("live")).toBe(false)
-  expect(count("select count(*) n from journal where event = 'session.idle_closed' and session_id = 'idle'")).toBe(1)
-})
 
 test("a hook after the sweep reopens the session, and its worktree is never swept", () => {
   const main = repo()

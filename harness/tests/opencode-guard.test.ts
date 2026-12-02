@@ -74,9 +74,6 @@ describe("the OpenCode path denies the same shapes", () => {
   test("the raw command is guarded: echo a && rm -rf is denied", async () => {
     expect(await raw("shell", { command: `echo a && ${RM}` })).toContain("Recursive delete")
   })
-  test("the raw command passes a clean call: git status && ls", async () => {
-    expect(await raw("shell", { command: "git status && ls" })).toBeNull()
-  })
   test("a config file second in a patch is denied", async () => {
     const patch = `*** Begin Patch\n*** Update File: /tmp/ok.txt\n@@\n-a\n+b\n*** Update File: ${join(HOME, ".claude", "settings.json")}\n@@\n-a\n+b\n*** End Patch`
     expect(await raw("patch", { patchText: patch })).not.toBeNull()

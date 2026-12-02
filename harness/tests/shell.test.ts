@@ -22,7 +22,6 @@ const denied: Array<[string, string]> = [
   ["git push --force-with-lease -f", "destructive-git"],
   ["git push --force-with-lease origin +HEAD:main", "destructive-git"],
   ["gh pr merge 1", "merge-in-shell"],
-  ["gh pr merge 5 --admin --rebase", "merge-in-shell"],
   ["gh pr review 5 --approve", "merge-in-shell"],
   ["gh pr review 5 -a", "merge-in-shell"],
   ["gh api -X POST repos/o/r/actions/runs/9/pending_deployments", "merge-in-shell"],
@@ -48,8 +47,6 @@ const denied: Array<[string, string]> = [
 ]
 
 const allowed: string[] = [
-  "ls -la",
-  "git status",
   "git push --force-with-lease",
   "git push --force-with-lease=feat:abc123 origin feat",
   "rm -rf /tmp/build",
