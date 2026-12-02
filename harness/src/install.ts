@@ -3,7 +3,7 @@
 //        [--root <dir>] [--no-mcp] [--mcp-project <dir>] [--opencode-config <path>]
 import { existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync, copyFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, dirname, join, resolve } from "node:path"
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { HARNESS_ID_FLAG, MANIFEST, type ManifestEntry } from "./manifest.ts"
 
 type Json = Record<string, any>
@@ -88,21 +88,26 @@ export function applyHooks(current: Json, entries: ManifestEntry[], bun: string,
   return next
 }
 
-/** The stable pointer that follows every apply, when it exists. Keeps the host config from changing per apply. */
-// root is <state>/applied/<sha>/harness and current points at <state>/applied/<sha>. Use the pointer only when
-// it resolves to this very root, so a hand run of another copy keeps its own path.
+/** The stable pointer that follows every apply. Keeps the host config from changing per apply. */
+// apply() and rollback() run install.ts before pointing <state>/current at the new tree, so any root under
+// <state>/applied/ pins <state>/current/<name> ahead of the swap; a hand run outside applied/ keeps its own path.
 export function pinRoot(root: string): string {
-  const cur = join(dirname(dirname(dirname(root))), "current", basename(root))
-  try {
-    return realpathSync(cur) === realpathSync(root) ? cur : root
-  } catch {
-    return root
+  const state = stateDir()
+  const applied = join(state, "applied")
+  const under = (a: string, b: string) => {
+    const r = relative(a, b)
+    return r !== "" && !r.startsWith("..") && !isAbsolute(r)
   }
+  if (under(resolve(applied), resolve(root))) return join(state, "current", basename(root))
+  try {
+    if (under(realpathSync(applied), realpathSync(root))) return join(state, "current", basename(root))
+  } catch {}
+  return root
 }
 
 export function pluginSource(root: string): string {
-  // `current` follows every apply, so the host config stops changing at each apply. It is created before
-  // install runs; the applied path is the fallback for a hand run.
+  // `current` follows every apply, so the host config stops changing at each apply; the applied path stays the
+  // fallback for a hand run outside <state>/applied/.
   return `// Installed by harness/src/install.ts. Do not edit.\nexport { default } from ${JSON.stringify(join(pinRoot(root), "src/adapters/opencode-plugin.ts"))}\n`
 }
 
