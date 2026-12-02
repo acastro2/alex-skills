@@ -27,7 +27,10 @@ function shellQuote(s: string): string {
 }
 
 export function commandFor(entry: ManifestEntry, bun: string, root: string): string {
-  const parts = (entry.command ?? []).map((p) => p.replace("{hook}", join(root, "bin", "hook")).replace("{bun}", bun).replace("{root}", root))
+  // Pinned to `current`: Claude Code starts a fresh process per hook, so the stable path always runs the applied code
+  // and settings.json stops changing at every apply.
+  const pinned = pinRoot(root)
+  const parts = (entry.command ?? []).map((p) => p.replace("{hook}", join(pinned, "bin", "hook")).replace("{bun}", bun).replace("{root}", pinned))
   return [...parts.map(shellQuote), `${HARNESS_ID_FLAG}${entry.id}`].join(" ")
 }
 
@@ -106,9 +109,24 @@ export function pinRoot(root: string): string {
 }
 
 export function pluginSource(root: string): string {
-  // The applied path itself, not `current`: the file then changes at every apply, so OpenCode's watcher reloads it,
-  // and the new path is a new module graph. Through `current`, /reload kept the old module (seen live 2026-12-02).
-  return `// Installed by harness/src/install.ts. Do not edit.\nexport { default } from ${JSON.stringify(join(resolve(root), "src/adapters/opencode-plugin.ts"))}\n`
+  // The file never changes. setup() resolves `current` to the real applied path each time OpenCode loads the plugin,
+  // so /reload imports a new path (a new module graph). A static import of current/... kept the old module (2026-12-02).
+  const pinned = pinRoot(root)
+  if (pinned === root) return `// Installed by harness/src/install.ts. Do not edit.\nexport { default } from ${JSON.stringify(join(resolve(root), "src/adapters/opencode-plugin.ts"))}\n`
+  const cur = dirname(pinned)
+  return [
+    "// Installed by harness/src/install.ts. Do not edit.",
+    'import { realpathSync } from "node:fs"',
+    `const CURRENT = ${JSON.stringify(cur)}`,
+    "export default {",
+    '  id: "harness",',
+    "  async setup(ctx: any) {",
+    '    const m = await import(`${realpathSync(CURRENT)}/harness/src/adapters/opencode-plugin.ts`)',
+    "    return m.default.setup(ctx)",
+    "  },",
+    "}",
+    "",
+  ].join("\n")
 }
 
 /** Unified-style line diff with 3 lines of context. Empty string when equal. */
