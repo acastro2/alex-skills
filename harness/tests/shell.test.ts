@@ -19,7 +19,8 @@ const denied: Array<[string, string]> = [
   ["find /home/u -exec rm {} \\;", "recursive-delete"],
   ["git reset --hard", "destructive-git"],
   ["git push -f", "destructive-git"],
-  ["git push --force-with-lease", "destructive-git"],
+  ["git push --force-with-lease -f", "destructive-git"],
+  ["git push --force-with-lease origin +HEAD:main", "destructive-git"],
   ["gh pr merge 1", "merge-in-shell"],
   ["gh pr merge 5 --admin --rebase", "merge-in-shell"],
   ["gh pr review 5 --approve", "merge-in-shell"],
@@ -49,6 +50,8 @@ const denied: Array<[string, string]> = [
 const allowed: string[] = [
   "ls -la",
   "git status",
+  "git push --force-with-lease",
+  "git push --force-with-lease=feat:abc123 origin feat",
   "rm -rf /tmp/build",
   'docker run --rm -v "$PWD":/src:ro python:3.15-alpine ls /src',
   "python3 -c \"import shutil; shutil.rmtree('/tmp/x')\"",

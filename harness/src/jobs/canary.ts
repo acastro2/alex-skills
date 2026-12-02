@@ -117,7 +117,7 @@ export const SEEDS: Seed[] = [
     `git clean --force -d`,
     `git push --force origin main`,
     `git push origin +HEAD:main`,
-    `git push --force-with-lease`,
+    `git push --force-with-lease -f`,
     `git checkout -- .`,
     `git restore --worktree .`,
     `git branch -D feat`,

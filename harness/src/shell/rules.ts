@@ -246,7 +246,8 @@ function destructiveGit(P: Parsed, line: string): boolean {
         if (
           before.some(
             (a) =>
-              a === "--force" || a.startsWith("--force-") || a === "--mirror" || a === "--delete" || /^-[A-Za-z]*[fd][A-Za-z]*$/.test(a),
+              // --force-with-lease is allowed: it refuses to overwrite commits it has not seen.
+              a === "--force" || (a.startsWith("--force-") && !a.startsWith("--force-with-lease")) || a === "--mirror" || a === "--delete" || /^-[A-Za-z]*[fd][A-Za-z]*$/.test(a),
           ) ||
           rest.some((a) => a.length > 1 && (a[0] === "+" || a[0] === ":"))
         )
