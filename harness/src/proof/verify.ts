@@ -188,6 +188,8 @@ function effectiveBase(cwd: string, recorded: string, head: string): { base: str
 
 export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
   let o = opts
+  // A worktree that landed is removed; spawning in it fails as "posix_spawn 'git' ENOENT", which names the wrong thing.
+  if (!existsSync(o.cwd)) throw new Error(`cwd does not exist: ${o.cwd} (a landed worktree is removed after its push; verify where the code is now)`)
   // Terminal work (a host, /etc, a scratch dir) has no repo: run the checks where they are and record the end state.
   // No sha, so push-gate never matches this bundle; stop-proof accepts it.
   if (git(o.cwd, "rev-parse", "--is-inside-work-tree").code !== 0) {
