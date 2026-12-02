@@ -69,8 +69,12 @@ const gl = {};
 const mount =
   'var SCENE_MOUNTS={};document.querySelectorAll("[data-scene]").forEach(function(el){var sc=SCENES[el.getAttribute("data-scene")];if(!sc)return;var o={label:sc.label};for(var k in sc.opt||{})o[k]=sc.opt[k];' +
   'var out=el.closest(".fig")&&el.closest(".fig").querySelector("output");if(sc.readout&&out)o.onStep=function(step){out.textContent=typeof sc.readout==="function"?sc.readout(step):sc.readout};' +
-  'SCENE_MOUNTS[el.getAttribute("data-scene")]=Scene.mount(el,function(s){sc.build(s,GL)},o)});';
-const fragment = `<style>\n${A("scene.css")}</style>\n<script>\n${kit}\n${recipes}\nvar GL=${JSON.stringify(gl)};\n${source}\n${mount}\n</script>\n`;
+  'var m=SCENE_MOUNTS[el.getAttribute("data-scene")]=Scene.mount(el,function(s){sc.build(s,GL)},o);' +
+  // A scene with lift-apart levels gets its control in the figure card.
+  'var fb=o.explode&&el.closest(".fig")&&el.closest(".fig").querySelector(".fig-b");if(fb){var b=document.createElement("button");b.type="button";b.className="btn";b.textContent="Take apart";b.setAttribute("aria-pressed","false");fb.insertBefore(b,fb.lastElementChild);b.addEventListener("click",function(){var on=m.explode();b.setAttribute("aria-pressed",on);b.textContent=on?"Put together":"Take apart"})}});';
+// A literal "</script" inside the inlined source would close the tag early.
+const safe = (js) => js.replace(/<\/script/gi, "<\\/script");
+const fragment = `<style>\n${A("scene.css")}</style>\n<script>\n${safe(kit)}\n${safe(recipes)}\nvar GL=${safe(JSON.stringify(gl))};\n${safe(source)}\n${mount}\n</script>\n`;
 fs.writeFileSync(path.join(out, "scenes.fragment.html"), fragment);
 
 const P = PAGE || {};
@@ -86,7 +90,7 @@ const page = `<title>${esc(P.title || "Scenes")}</title>
 /* Layout: sticky console bar with primary color, replay and theme toggle; a short intro; one figure card per scene. */
 ${A("page/base.css")}
 ${A("page/toggle.css")}
-.figs{display:grid;gap:1.4rem;grid-template-columns:minmax(0,1fr)} .fig-s>div{min-width:0}
+.figs{display:grid;gap:1rem;grid-template-columns:minmax(0,1fr)} .fig-s>div{min-width:0} .fig-b .btn{margin:-.3rem auto -.3rem 0}
 h1.t{font:500 clamp(1.5rem,4vw,2.4rem)/1.15 var(--mono);letter-spacing:-.03em;margin:.5rem 0 0;text-wrap:balance} h1.t::before{content:"> ";color:var(--signal)}
 .lead2{font:400 1rem/1.6 var(--sans);color:var(--muted);max-width:62ch;margin:.4rem 0 0}
 .eyebrow{font-size:.72rem;letter-spacing:.12em;text-transform:uppercase;margin:0} .eyebrow::before{content:"";display:inline-block;width:.7em;height:.7em;background:var(--signal);border-radius:50%;margin-right:.7em}
@@ -94,7 +98,7 @@ h1.t{font:500 clamp(1.5rem,4vw,2.4rem)/1.15 var(--mono);letter-spacing:-.03em;ma
 <header class="bar"><div class="wrap">
   <b>Ops Console <i>// ${esc(P.bar || "scenes")}</i></b>
   <label class="ctl" for="brand">Primary<select id="brand"></select></label>
-  <div class="seg"><button type="button" id="all">Replay</button></div>
+  <div class="seg"><button type="button" id="all">Replay</button><button type="button" id="hold" aria-pressed="false">Pause</button></div>
   ${A("page/toggle.html").trim()}
 </div></header>
 <main class="wrap">
@@ -110,6 +114,7 @@ var sel=document.getElementById("brand");ORDER.forEach(function(k){var o=documen
 function applyBrand(){var t=PRE[brand],m={"--sig-l":t.light.signal,"--ink-l":t.light.ink,"--on-l":t.light.on,"--sig-d":t.dark.signal,"--ink-d":t.dark.ink,"--on-d":t.dark.on};Object.keys(m).forEach(function(k){root.style.setProperty(k,m[k])});sel.value=brand;try{localStorage.setItem(KEY,brand)}catch(e){}}
 sel.addEventListener("change",function(){brand=sel.value;applyBrand()});applyBrand();
 document.getElementById("all").addEventListener("click",function(){Object.keys(SCENE_MOUNTS).forEach(function(k){SCENE_MOUNTS[k].replay()})});
+var hold=document.getElementById("hold");hold.addEventListener("click",function(){var on=hold.getAttribute("aria-pressed")!=="true";hold.setAttribute("aria-pressed",on);hold.textContent=on?"Play":"Pause";Object.keys(SCENE_MOUNTS).forEach(function(k){SCENE_MOUNTS[k].pause(on)})});
 ${A("page/toggle.js")}
 </script>
 `;
