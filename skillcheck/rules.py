@@ -33,6 +33,7 @@ ALLOWED_KEYS = frozenset(
         "metadata",
         "allowed-tools",
         "disable-model-invocation",
+        "argument-hint",
         "version",
     }
 )
@@ -207,7 +208,9 @@ def check_links(ctx: SkillText) -> list[Finding]:
                 else:
                     resolved = ctx.files[name].resolve()
                 if fragment and resolved.suffix == ".md" and resolved.exists():
-                    anchors = {_anchor(h) for h in _headings(resolved.read_text(encoding="utf-8"))}
+                    target_text = resolved.read_text(encoding="utf-8")
+                    anchors = {_anchor(h) for h in _headings(target_text)}
+                    anchors |= set(re.findall(r"<a\s+(?:id|name)=\"([^\"]+)\"", target_text))
                     if fragment not in anchors:
                         out.append(
                             _found(
