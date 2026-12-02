@@ -395,7 +395,7 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
     for (const pid of descendants(all, root)) {
       if (pid <= 1 || skip.has(pid) || seen.has(pid)) continue
       const c = cmd(pid)
-      if (!lineIsRunner(c)) continue
+      if (!lineIsRunner(c) || HARNESS_OWNED.test(c)) continue // a replay or verify is long on purpose
       const cpu = cpuS(pid)
       const age = ageS(pid)
       const trigger = cpu !== null && cpu >= MAX_CPU_S ? "cpu" : age !== null && age >= MAX_WALL_S ? "wall" : null
