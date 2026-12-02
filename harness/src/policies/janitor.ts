@@ -8,7 +8,7 @@
 //
 // Three kinds of target, all decided from the command word of a real shell segment (never a word in a quote):
 //  1. in a live session tree: a test or build run using 60 s of CPU, or hung past 10 min wall. The agent is told.
-//  2. orphaned, no live session in its ancestry: a test or build run older than 10 min wall.
+//  2. orphaned (reparented to pid 1 / systemd / init, or still under harness-agents/) with no live session above: a test or build run older than 10 min wall.
 //  3. orphaned: a long dev server (nodemon, vite, next dev, playwright-mcp) older than 30 min wall.
 // Orphan kills are journaled with reason "orphan" and are never announced, because no session owns them.
 // Never signalled: pid 1, systemd/init, the harness and its own scripts, a keep_process tree, another user's process.
@@ -16,6 +16,7 @@ import type { Database } from "bun:sqlite"
 import { readFileSync } from "node:fs"
 import { getMeta } from "../ledger/db.ts"
 import { append } from "../ledger/journal.ts"
+import { PARENT_GROUP } from "./cgroup.ts"
 import { descendants, keptPids, sampleProcesses, selfAndAncestors, type Sample } from "./resources.ts"
 import { startTimeMs } from "./processes.ts"
 
@@ -37,6 +38,15 @@ const WRAPPERS = new Set(["exec", "time", "timeout", "nice", "ionice", "nohup", 
 const TAKES_VALUE = new Set(["-u", "-g", "-n", "-c", "-p", "-s", "-U", "-G", "--user", "--group", "--nice", "--chdir", "--gid", "--uid"])
 // The harness's own long-running scripts: a replay or a verify takes minutes on purpose and is never a stray run.
 const HARNESS_OWNED = /harness\/(?:src\/eval\/(?:replay|corpus)\.ts|src\/proof\/run-verify\.ts|bin\/harness(?:-service)?|src\/cli\.ts)|harness[^\s]*\/canon-generate\.mjs/
+const REAPER = /^(systemd|init)$/
+
+const cgroupOf = (pid: number): string => {
+  try {
+    return readFileSync(`/proc/${pid}/cgroup`, "utf8")
+  } catch {
+    return ""
+  }
+}
 
 const cmdline = (pid: number): string => {
   try {
@@ -307,6 +317,7 @@ export interface JanitorOpts {
   ageS?: (pid: number) => number | null
   cpuS?: (pid: number) => number | null
   cmd?: (pid: number) => string
+  cgroup?: (pid: number) => string
   signal?: (pid: number, sig: NodeJS.Signals) => void
   escalateMs?: number
 }
@@ -327,6 +338,7 @@ export interface Victim {
 export async function janitorTick(db: Database, now: number, opts: JanitorOpts = {}): Promise<{ killed: Victim[] }> {
   const all = opts.all ?? sampleProcesses()
   const cmd = opts.cmd ?? cmdline
+  const cgroup = opts.cgroup ?? cgroupOf
   const signal =
     opts.signal ??
     ((pid: number, sig: NodeJS.Signals) => {
@@ -369,7 +381,10 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
   }
 
   const me = typeof process.getuid === "function" ? process.getuid() : -1
-  const owned = (s: Sample): boolean => s.uid === undefined || me < 0 || s.uid === me
+  const owned = (s: Sample): boolean => me >= 0 && s.uid === me
+  const byPid = new Map(all.map((s) => [s.pid, s]))
+  const isOrphan = (s: Sample): boolean =>
+    s.ppid === 1 || REAPER.test(base(byPid.get(s.ppid)?.comm ?? "")) || cgroup(s.pid).includes(`${PARENT_GROUP}/`)
 
   const victims: Victim[] = []
   const seen = new Set<number>()
@@ -390,12 +405,14 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
     }
   }
 
-  // 2 and 3. Orphans: no live session anywhere above. Never pid 1, systemd, the harness, a kept tree, another user.
+  // 2 and 3. Orphans: reparented to pid 1 / systemd / init, or left inside harness-agents/ with no live session above.
+  // Never kill a process with another parent (e.g. a user terminal shell), pid 1, systemd, the harness, a kept tree, or another/unknown user.
   for (const s of all) {
     const pid = s.pid
     if (pid <= 1 || skip.has(pid) || seen.has(pid) || liveTree.has(pid)) continue
-    if (!owned(s) || /^(systemd|init)$/.test(s.comm)) continue
+    if (!owned(s) || REAPER.test(base(s.comm))) continue
     if (s.ageS < ORPHAN_AGE_S) continue
+    if (!isOrphan(s)) continue
     const c = cmd(pid)
     if (!c || HARNESS_OWNED.test(c)) continue
     const orphanRunner = s.ageS >= ORPHAN_AGE_S && lineIsRunner(c)
