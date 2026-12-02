@@ -19,6 +19,7 @@ export function integrity(db: Database): Integrity {
            select 1 from journal j
            where j.seq = t.grant_seq and j.event = 'grant' and json_extract(j.data_json, '$.token_id') = t.id
          )
+           and not (t.grant_seq is null and exists (select 1 from applies a where a.token_id = t.id))
          order by t.id`,
       )
       .all() as { id: string }[]

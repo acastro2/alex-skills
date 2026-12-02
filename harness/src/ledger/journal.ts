@@ -153,6 +153,13 @@ export function prune(db: Database, olderThanMs: number, now: number = Date.now(
         row_hash: string
       } | null
       if (!newest) return 0
+      // Drop tokens and bundles tied to pruned journal rows before deleting the journal rows,
+      // which would otherwise null grant_seq/journal_seq (ON DELETE SET NULL) and fail integrity().
+      // Tokens referenced by applies stay as audit rows (applies.token_id is a NOT NULL FK).
+      db.query("delete from tokens where grant_seq < ? and not exists (select 1 from applies a where a.token_id = tokens.id)").run(upTo)
+      db.query("update worktrees set landed_bundle_id = null where landed_bundle_id in (select id from bundles where journal_seq < ?)").run(upTo)
+      db.query("update workstream_steps set bundle_id = null where bundle_id in (select id from bundles where journal_seq < ?)").run(upTo)
+      db.query("delete from bundles where journal_seq < ?").run(upTo)
       setMeta(db, "chain_anchor", newest.row_hash)
       return db.query("delete from journal where seq < ?").run(upTo).changes
     })

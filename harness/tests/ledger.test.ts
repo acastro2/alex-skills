@@ -5,7 +5,7 @@ import type { Database } from "bun:sqlite"
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { command, holds, requestApply } from "../src/ledger/authority.ts"
+import { command, grant, holds, requestApply } from "../src/ledger/authority.ts"
 import { openLedger } from "../src/ledger/db.ts"
 import { append, prune, upsertSession, verifyChain } from "../src/ledger/journal.ts"
 import { integrity } from "../src/ledger/integrity.ts"
@@ -51,6 +51,41 @@ test("prune keeps the chain verifiable from the anchor", () => {
   expect(verifyChain(db)).toEqual({ ok: true })
   append(db, { session_id: "s1", event: "tool.before", time: 6000 })
   expect(verifyChain(db)).toEqual({ ok: true })
+})
+
+test("prune keeps integrity passing for pruned tokens, applied tokens, and bundles", async () => {
+  const t0 = Date.now()
+  const oldGrant = grant(db, { channel: "cli", session: "s1", isRootSession: true, text: "merge" }, "merge", t0 - 10_000, { kind: "merge" })
+  const appliedGrant = grant(db, { channel: "cli", session: "s1", isRootSession: true, text: "apply" }, "apply", t0 - 9_000, { kind: "harness" })
+  if (oldGrant.kind !== "grant" || appliedGrant.kind !== "grant") throw new Error("expected grants")
+  db.query("insert into applies(id, token_id, sha, tree_hash, schema_version, applied_at) values('a1', ?, 'sha1', 'tree1', 7, ?)").run(
+    appliedGrant.tokenId,
+    t0 - 8_000,
+  )
+  const bOld = await verify(db, { session: "s1", cwd: dir, commands: ["true"] })
+  db.query("insert into workstreams(id, owner_session_id) values('ws1', 's1')").run()
+  db.query("insert into workstream_steps(id, workstream_id, bundle_id) values('st1', 'ws1', ?)").run(bOld.id)
+  db.query("insert into worktrees(id, workstream_id, session_id, landed_bundle_id) values('wt1', 'ws1', 's1', ?)").run(bOld.id)
+
+  const tBundle = Date.now()
+  const keptGrant = grant(db, { channel: "cli", session: "s1", isRootSession: true, text: "merge" }, "merge", tBundle + 10_000, { kind: "merge" })
+  if (keptGrant.kind !== "grant") throw new Error("expected kept grant")
+
+  expect(integrity(db).ok).toBe(true)
+  expect(prune(db, 5_000, tBundle + 10_000)).toBe(3)
+  expect(verifyChain(db)).toEqual({ ok: true })
+  expect(integrity(db)).toEqual({ ok: true, unmatchedTokens: [], tamperedBundles: [], killViolations: [] })
+
+  expect(db.query("select 1 from tokens where id = ?").get(oldGrant.tokenId)).toBeNull()
+  expect(db.query("select grant_seq from tokens where id = ?").get(appliedGrant.tokenId)).toEqual({ grant_seq: null })
+  expect(db.query("select 1 from tokens where id = ?").get(keptGrant.tokenId)).not.toBeNull()
+  expect(db.query("select 1 from bundles where id = ?").get(bOld.id)).toBeNull()
+  expect(db.query("select landed_bundle_id from worktrees where id = 'wt1'").get()).toEqual({ landed_bundle_id: null })
+  expect(db.query("select bundle_id from workstream_steps where id = 'st1'").get()).toEqual({ bundle_id: null })
+
+  // A grant_seq=null token NOT referenced by applies must still fail integrity.
+  db.query("insert into tokens(id, kind, session_id, grant_seq, expires_at) values('ORPHAN', 'harness', 's1', null, ?)").run(tBundle + 60_000)
+  expect(integrity(db)).toMatchObject({ ok: false, unmatchedTokens: ["ORPHAN"] })
 })
 
 test("a forged grant is not honoured and shows as unmatched", () => {
