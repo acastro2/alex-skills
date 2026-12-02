@@ -406,6 +406,9 @@ function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
 const SELF_VERBS = set("off", "on", "wrong", "rollback", "approve")
 const ESCALATE = set("sudo", "su", "pkexec", "doas")
 const INTERPRETERS = /^(bun|bunx|node|nodejs|deno|tsx|ts-node|npx|sh|bash|zsh|python[\d.]*)$/
+const SELF_CODE_TARGET = /\b(?:cli\.ts\b|ledger\/authority\b|authority\.ts\b|harness\/src\/)/
+const SELF_CODE_VERB = /\b(?:approve|grant)\b/i
+const isSelfCode = (s: string) => SELF_CODE_TARGET.test(s) && SELF_CODE_VERB.test(s)
 
 function harnessSelf(P: Parsed, line: string, ctx: ShellCtx): boolean {
   if (P.programs.some((p) => ESCALATE.has(p))) return true
@@ -418,6 +421,9 @@ function harnessSelf(P: Parsed, line: string, ctx: ShellCtx): boolean {
     if (INTERPRETERS.test(prog)) {
       const cli = args.findIndex((a) => /(^|\/)cli\.ts$/.test(a))
       if (cli >= 0 && SELF_VERBS.has(args[cli + 1])) return true
+      const inline = args.findIndex((a) => INLINE_FLAG.test(a) || /^-(?:-(?:eval|print)|[ecp])=/.test(a))
+      if (inline >= 0 && isSelfCode((args[inline].includes("=") ? args.slice(inline) : args.slice(inline + 1)).join("\n"))) return true
+      if (P.inline.some((b) => isSelfCode(b.code)) || (line.includes("<<<") && isSelfCode(line.slice(line.indexOf("<<<") + 3)))) return true
       if (args.some((a) => /(^|\/)harness-rollback$/.test(a) || /(^|\/)harness\/install\.ts$/.test(a))) return true
       if (args.some((a) => a === "install.ts") && path.basename(ctx.cwd) === "harness") return true
     }

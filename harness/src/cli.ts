@@ -5,6 +5,7 @@ import type { Database } from "bun:sqlite"
 import { closeSync, existsSync, openSync, readSync, statSync, writeSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { isatty } from "node:tty"
 import { openLedger } from "./ledger/db.ts"
 import { command } from "./ledger/authority.ts"
 import { upsertSession } from "./ledger/journal.ts"
@@ -59,8 +60,12 @@ interface Tty {
 function openTty(): Tty {
   let fd: number
   try {
-    fd = openSync(process.env.HARNESS_TTY || "/dev/tty", "r+")
+    fd = openSync("/dev/tty", "r+")
   } catch {
+    throw new Exit(2, NO_TTY)
+  }
+  if (!isatty(fd)) {
+    closeSync(fd)
     throw new Exit(2, NO_TTY)
   }
   const say = (text: string) => void writeSync(fd, text)
@@ -88,7 +93,6 @@ function openTty(): Tty {
 }
 
 function touchId(tty: Tty, reason: string): void {
-  if (process.env.HARNESS_TOUCHID === "skip") return
   if (process.platform !== "darwin") {
     tty.say("No Touch ID on this OS: skipped.\n")
     return
@@ -108,21 +112,16 @@ function touchId(tty: Tty, reason: string): void {
 }
 
 // Order matters: terminal, typed confirmation, Touch ID. Nothing is granted before all three pass.
-function gate(summary: string, expected: string, label: string, reason: string): void {
-  const tty = openTty()
-  try {
-    tty.say(summary)
-    const typed = tty.ask(`Type ${label} to approve: `)
-    if (typed !== expected) throw new Exit(1, `That is not ${label}. Nothing granted.`)
-    touchId(tty, reason)
-  } finally {
-    tty.close()
-  }
+function gate(tty: Tty, summary: string, expected: string, label: string, reason: string): void {
+  tty.say(summary)
+  const typed = tty.ask(`Type ${label} to approve: `)
+  if (typed !== expected) throw new Exit(1, `That is not ${label}. Nothing granted.`)
+  touchId(tty, reason)
 }
 
 // ---- commands ----
 
-function approve(db: Database, prefix: string | undefined): string {
+function approve(db: Database, prefix: string | undefined, tty: Tty): string {
   if (!prefix || !/^[0-9a-f]{8,40}$/i.test(prefix)) throw new Exit(1, "usage: harness approve <sha8>")
   const matches = openRequests(db).filter((r) => r.sha.startsWith(prefix.toLowerCase()))
   if (matches.length === 0) throw new Exit(1, `No open request with sha ${prefix}. Run: harness requests`)
@@ -133,7 +132,7 @@ function approve(db: Database, prefix: string | undefined): string {
   const review = r.review_seq === null ? null : (db.query("select prompt_text t from journal where seq = ?").get(r.review_seq) as { t: string | null } | null)?.t
   const lines = (review ?? "(no review text journaled)").split("\n")
   const shown = lines.slice(0, 15).join("\n") + (lines.length > 15 ? `\n... ${lines.length - 15} more lines (full text on the harness page)` : "")
-  gate(`\nHarness change ${sha8} (digest ${digest8}), asked by ${r.session_id ?? "unknown"}, ${age(r.created_at)} ago\n\n${shown}\n\n`, digest8, `the digest (${digest8})`, `Approve harness change ${sha8}`)
+  gate(tty, `\nHarness change ${sha8} (digest ${digest8}), asked by ${r.session_id ?? "unknown"}, ${age(r.created_at)} ago\n\n${shown}\n\n`, digest8, `the digest (${digest8})`, `Approve harness change ${sha8}`)
   upsertSession(db, { id: CLI_SESSION, tool: "cli", interactive: true })
   const out = command(db, { channel: "cli", session: CLI_SESSION, isRootSession: true, text: `HARNESS-OK ${sha8} ${digest8}` })
   if (out.kind !== "grant") throw new Exit(1, "The authority module did not accept this approval. Nothing granted.")
@@ -149,11 +148,16 @@ export function main(argv: string[]): number {
     return 1
   }
   try {
-    const db = openLedger()
+    const tty = verb === "approve" ? openTty() : null
     try {
-      process.stdout.write(verb === "requests" ? requests(db) : approve(db, rest[0]))
+      const db = openLedger()
+      try {
+        process.stdout.write(verb === "requests" ? requests(db) : approve(db, rest[0], tty!))
+      } finally {
+        db.close()
+      }
     } finally {
-      db.close()
+      tty?.close()
     }
     return 0
   } catch (e) {
