@@ -1,6 +1,6 @@
 // Writes the harness hook entries (manifest.ts) into Claude Code settings and the OpenCode plugin dir.
 // Usage: bun src/install.ts [--dry-run] [--dev] [--uninstall] [--claude-settings <path>] [--opencode-plugins <dir>] [--bun <path>]
-//        [--no-mcp] [--mcp-project <dir>] [--opencode-config <path>]
+//        [--root <dir>] [--no-mcp] [--mcp-project <dir>] [--opencode-config <path>]
 import { existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync, copyFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
@@ -391,6 +391,7 @@ export function parseArgs(argv: string[]): Options {
     } else if (a === "--claude-settings") o.claudeSettings = val()
     else if (a === "--opencode-plugins") o.opencodePlugins = val()
     else if (a === "--bun") o.bun = val()
+    else if (a === "--root") o.root = val()
     else if (a === "--no-mcp") o.mcp = false
     else if (a === "--mcp-project") o.mcpProject = val()
     else if (a === "--opencode-config") o.opencodeConfig = val()

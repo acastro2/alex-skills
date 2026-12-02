@@ -11,6 +11,7 @@ import { ulid } from "../ledger/ulid.ts"
 import { git } from "./verify.ts"
 
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+const SHA_RE = /^[0-9a-f]{40}$/
 const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("hex")
 
 const stateDir = () => process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness")
@@ -34,10 +35,23 @@ export function treeHash(root: string): string {
 }
 
 function extract(repo: string, sha: string, dir: string): void {
-  const a = Bun.spawnSync(["git", "archive", "--format=tar", sha, "harness"], { cwd: repo, stdout: "pipe", stderr: "pipe" })
+  const a = Bun.spawnSync(["git", "archive", "--format=tar", sha, "harness"], {
+    cwd: repo,
+    env: process.env,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 120_000,
+  })
   if (a.exitCode !== 0) throw new Error(`git archive failed: ${a.stderr.toString().trim()}`)
   mkdirSync(dir, { recursive: true })
-  const t = Bun.spawnSync(["tar", "-x", "-C", dir], { stdin: a.stdout, stdout: "pipe", stderr: "pipe" })
+  const t = Bun.spawnSync(["tar", "-x", "-C", dir], {
+    env: process.env,
+    stdin: a.stdout,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 120_000,
+  })
   if (t.exitCode !== 0) throw new Error(`tar failed: ${t.stderr.toString().trim()}`)
 }
 
@@ -60,12 +74,34 @@ function installArgs(): string[] {
   return a
 }
 
-function runInstall(dir: string, extra: string[] = []): { code: number; out: string } {
-  const p = Bun.spawnSync([process.execPath, join(dir, "harness", "src", "install.ts"), ...extra, ...installArgs()], {
+function installedInstaller(): string {
+  const cur = join(stateDir(), "current", "harness", "src", "install.ts")
+  return existsSync(cur) ? cur : join(import.meta.dir, "..", "install.ts")
+}
+
+function runInstall(script: string, extra: string[] = []): { code: number; out: string } {
+  const p = Bun.spawnSync([process.execPath, script, ...extra, ...installArgs()], {
+    env: process.env,
+    stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    timeout: 120_000,
   })
   return { code: p.exitCode ?? 1, out: (p.stdout.toString() + p.stderr.toString()).trim() }
+}
+
+// A stable pointer to the applied copy, so `harness-serve` runs THIS code and a fix needs no pull by hand.
+function pointCurrent(dir: string): void {
+  const cur = join(stateDir(), "current")
+  try {
+    const tmp = `${cur}.new`
+    rmSync(tmp, { force: true })
+    symlinkSync(dir, tmp)
+    renameSync(tmp, cur)
+  } catch (e) {
+    // The hooks are installed already; a missing pointer only affects the dashboard service.
+    console.error(`could not update ${cur}: ${(e as Error).message}`)
+  }
 }
 
 export interface RequestResult {
@@ -83,7 +119,7 @@ function mainRepo(path: string): string {
 }
 
 export function request(db: Database, o: { session: string; sha: string; cwd?: string }): RequestResult {
-  if (!/^[0-9a-f]{40}$/.test(o.sha)) throw new Error("sha must be 40 lowercase hex characters")
+  if (!SHA_RE.test(o.sha)) throw new Error("sha must be 40 lowercase hex characters")
   const cwd = o.cwd ?? process.cwd()
   const top = git(cwd, "rev-parse", "--show-toplevel").out.trim()
   if (!top) throw new Error(`not a git repository: ${cwd}`)
@@ -111,7 +147,10 @@ export function request(db: Database, o: { session: string; sha: string; cwd?: s
   const tmp = mkdtempSync(join(tmpdir(), "harness-review-"))
   try {
     extract(repo, o.sha, tmp)
-    dry = existsSync(join(tmp, "harness", "src", "install.ts")) ? runInstall(tmp, ["--dry-run"]).out : "no harness/src/install.ts in this commit"
+    // Never execute code from the unapproved commit: dry-run the installed installer against the candidate tree.
+    dry = existsSync(join(tmp, "harness", "src", "install.ts"))
+      ? runInstall(installedInstaller(), ["--dry-run", "--root", join(tmp, "harness")]).out
+      : "no harness/src/install.ts in this commit"
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }
@@ -167,6 +206,7 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
   } | null
   if (!req) return { ok: false, reason: "unknown request" }
   if (req.state !== "open") return { ok: false, reason: `request is ${req.state}` }
+  if (!SHA_RE.test(req.sha)) return { ok: false, reason: "invalid sha" }
   const tokenId = holds(db, { kind: "harness", session: req.session_id ?? "", requestId: req.id, now })
   if (!tokenId) return { ok: false, reason: `no grant for this request: call \`harness_apply\`, or ask Alex to approve on the harness page or run \`harness approve ${req.sha.slice(0, 8)}\` in a terminal` }
 
@@ -193,30 +233,32 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
   if (existsSync(join(dir, "harness", "bun.lock"))) {
     const i = Bun.spawnSync([process.execPath, "install", "--frozen-lockfile", "--ignore-scripts"], {
       cwd: join(dir, "harness"),
+      env: process.env,
+      stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
+      timeout: 120_000,
     })
     if (i.exitCode !== 0) return fail(`bun install failed: ${i.stderr.toString().trim()}`)
   }
-  // A stable pointer to the applied copy, so `harness-serve` runs THIS code and a fix needs no pull by hand.
-  try {
-    const cur = join(stateDir(), "current")
-    const tmp = `${cur}.new`
-    rmSync(tmp, { force: true })
-    symlinkSync(dir, tmp)
-    renameSync(tmp, cur)
-  } catch (e) {
-    // The hooks are installed already; a missing pointer only affects the dashboard service.
-    console.error(`could not update ${join(stateDir(), "current")}: ${(e as Error).message}`)
-  }
 
-  const ins = runInstall(dir)
+  const ins = runInstall(join(dir, "harness", "src", "install.ts"))
   if (ins.code !== 0) return fail(`install.ts failed: ${ins.out}`)
+  pointCurrent(dir)
 
   // The service serves the applied copy, so restart it to make this apply live for the dashboard and jobs.
   // Detached with a delay: this apply may itself be running inside that service (MCP), and must finish first.
   try {
-    if (process.platform === "linux" && Bun.spawnSync(["systemctl", "--user", "is-active", "harness-serve"]).exitCode === 0) {
+    if (
+      process.platform === "linux" &&
+      Bun.spawnSync(["systemctl", "--user", "is-active", "harness-serve"], {
+        env: process.env,
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        timeout: 120_000,
+      }).exitCode === 0
+    ) {
       Bun.spawn(["sh", "-c", "sleep 3; systemctl --user restart harness-serve"], { stdout: "ignore", stderr: "ignore" }).unref()
     }
   } catch {
@@ -266,23 +308,14 @@ export function rollback(db: Database, o: { session?: string; now?: number } = {
     )
     .get(curId) as { id: string; sha: string; tree_hash: string } | null
   if (!prev) return { ok: false, reason: "no previous apply" }
+  if (!SHA_RE.test(prev.sha)) return { ok: false, reason: "invalid sha" }
   const dir = appliedDir(prev.sha)
   if (!existsSync(join(dir, "harness"))) return { ok: false, reason: `missing ${dir}` }
   if (treeHash(join(dir, "harness")) !== prev.tree_hash) return { ok: false, reason: "tree hash mismatch" }
-  // A stable pointer to the applied copy, so `harness-serve` runs THIS code and a fix needs no pull by hand.
-  try {
-    const cur = join(stateDir(), "current")
-    const tmp = `${cur}.new`
-    rmSync(tmp, { force: true })
-    symlinkSync(dir, tmp)
-    renameSync(tmp, cur)
-  } catch (e) {
-    // The hooks are installed already; a missing pointer only affects the dashboard service.
-    console.error(`could not update ${join(stateDir(), "current")}: ${(e as Error).message}`)
-  }
 
-  const ins = runInstall(dir)
+  const ins = runInstall(join(dir, "harness", "src", "install.ts"))
   if (ins.code !== 0) return { ok: false, reason: `install.ts failed: ${ins.out}` }
+  pointCurrent(dir)
   db.transaction(() => {
     if (o.session) upsertSession(db, { id: o.session, tool: "unknown" })
     db.query("update applies set rolled_back_at = ? where id = ?").run(now, curId)
