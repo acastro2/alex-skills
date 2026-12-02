@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fail-closed wrapper for the Claude Code tool.before hooks: `bin/hook <script.ts> [args...]`.
 # Claude Code reads exit 127 (bun missing) as a non-blocking error, so a plain `bun script.ts` hook turns every guard
-# off when bun goes away. This wrapper turns "cannot run bun or the script" into a deny (exit 2).
+# off when bun goes away. This wrapper turns any crash into a deny (exit 2).
 # Only tool.before entries use it. Stop, prompt and session hooks keep failing open, so a session can still end.
 # POSIX sh on purpose: it must run when bun, node and everything else are gone.
 REASON='harness broken: run bun harness/src/install.ts'
@@ -21,6 +21,6 @@ bun="$state/bin/bun"
 "$bun" "$@"
 rc=$?
 case "$rc" in
-  126 | 127) deny ;; # bun was found but could not run
+  0 | 2) exit "$rc" ;;
+  *) deny ;;
 esac
-exit "$rc"
