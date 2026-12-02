@@ -18,7 +18,8 @@
 :root[data-contrast="more"]{ --muted:var(--fg); --soft:var(--line); --bstyle:solid; --dot:transparent }
 @media (prefers-contrast: more){ :root{ --muted:var(--fg); --soft:var(--line); --bstyle:solid; --dot:transparent } }
 *,*::before,*::after{box-sizing:border-box}
-body{background-color:var(--bg);background-image:radial-gradient(var(--dot) 1px,transparent 1.6px);background-size:22px 22px;color:var(--fg);font:400 .86rem/1.6 var(--mono)}
+body{background-color:var(--bg);color:var(--fg);font:400 .86rem/1.6 var(--mono)}
+.dots{background-image:radial-gradient(var(--dot) 1px,transparent 1.6px);background-size:22px 22px}
 body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:60;background:var(--surface)}
 @keyframes blink{50%{opacity:0}}
 @media (prefers-reduced-motion: reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
