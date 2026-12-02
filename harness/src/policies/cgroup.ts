@@ -114,12 +114,32 @@ export function ensureParent(root: string): string | null {
   }
 }
 
+// Writing one pid to cgroup.procs moves only that process. A session capped in the old flat layout keeps its
+// long-lived children there (opencode-pty spawns every agent shell, seen live 2026-12-02), so move them all.
+// Best effort per pid: a process that exited in between is skipped.
+function moveRest(oldDir: string, newDir: string): void {
+  let pids: string[]
+  try {
+    pids = readFileSync(join(oldDir, "cgroup.procs"), "utf8").split("\n").filter((p) => /^\d+$/.test(p))
+  } catch {
+    return
+  }
+  for (const p of pids) {
+    try {
+      writeFileSync(join(newDir, "cgroup.procs"), p)
+    } catch {}
+  }
+}
+
 // Move one tree root into harness-agents/harness-<pid>/ under the machine budget, falling back to flat caps
 // if the parent cannot be created. Idempotent: the same folder is reused.
 export function capSession(pid: number, root = cgroupRoot()): { ok: boolean; dir?: string; reason?: string } {
   if (!Number.isInteger(pid) || pid <= 1) return { ok: false, reason: "bad pid" }
   if (!root) return { ok: false, reason: "no cgroup v2 user manager" }
-  if (isCapped(pid)) return { ok: true }
+  if (isCapped(pid)) {
+    moveRest(join(root, `harness-${pid}`), join(root, PARENT_GROUP, `harness-${pid}`))
+    return { ok: true }
+  }
   const parent = ensureParent(root)
   if (parent) {
     const dir = join(parent, `harness-${pid}`)
@@ -128,6 +148,7 @@ export function capSession(pid: number, root = cgroupRoot()): { ok: boolean; dir
       writeFileSync(join(dir, "memory.max"), MEMORY_MAX)
       writeFileSync(join(dir, "pids.max"), PIDS_MAX)
       writeFileSync(join(dir, "cgroup.procs"), String(pid))
+      moveRest(join(root, `harness-${pid}`), dir)
       return { ok: true, dir }
     } catch (e: any) {
       return { ok: false, dir, reason: String(e?.message ?? e).slice(0, 200) }
@@ -172,7 +193,11 @@ export function capSessions(db: Database): number {
     }
     let capped = 0
     for (const pid of pids) {
-      if (pid === process.pid || isCapped(pid) || !isAlive(pid)) continue
+      if (pid === process.pid || !isAlive(pid)) continue
+      if (isCapped(pid)) {
+        moveRest(join(root, `harness-${pid}`), join(root, PARENT_GROUP, `harness-${pid}`))
+        continue
+      }
       const r = capSession(pid, root)
       if (r.ok && r.dir) capped++
       else if (!r.ok) append(db, { session_id: null, event: "cgroup.failed", reason: r.reason, data: { pid, dir: r.dir } })

@@ -3,7 +3,7 @@
 // and per-session 8 GiB / 4096 pids (no per-session cpu.max). The process table is injected so no test waits.
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { closeCore } from "../src/core.ts"
@@ -215,6 +215,21 @@ test("the cgroup cap writes the expected limits where a session tree is placed",
     expect(readFileSync(join(at, "memory.max"), "utf8")).toBe(MEMORY_MAX)
     expect(readFileSync(join(at, "pids.max"), "utf8")).toBe(PIDS_MAX)
     expect(readFileSync(join(at, "cgroup.procs"), "utf8")).toBe(String(pid))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("moving a session out of the old flat group also moves the children left there (opencode-pty, seen live 2026-12-02)", () => {
+  const root = mkdtempSync(join(tmpdir(), "harness-cgroup-"))
+  try {
+    const pid = 424242
+    const flat = join(root, `harness-${pid}`)
+    mkdirSync(flat, { recursive: true })
+    writeFileSync(join(flat, "cgroup.procs"), "777\n")
+    expect(capSession(pid, root).ok).toBe(true)
+    // A real cgroup.procs takes one pid per write; this plain file keeps the last one, the child.
+    expect(readFileSync(join(root, PARENT_GROUP, `harness-${pid}`, "cgroup.procs"), "utf8")).toBe("777")
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
