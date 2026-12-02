@@ -106,9 +106,9 @@ export function pinRoot(root: string): string {
 }
 
 export function pluginSource(root: string): string {
-  // `current` follows every apply, so the host config stops changing at each apply; the applied path stays the
-  // fallback for a hand run outside <state>/applied/.
-  return `// Installed by harness/src/install.ts. Do not edit.\nexport { default } from ${JSON.stringify(join(pinRoot(root), "src/adapters/opencode-plugin.ts"))}\n`
+  // The applied path itself, not `current`: the file then changes at every apply, so OpenCode's watcher reloads it,
+  // and the new path is a new module graph. Through `current`, /reload kept the old module (seen live 2026-12-02).
+  return `// Installed by harness/src/install.ts. Do not edit.\nexport { default } from ${JSON.stringify(join(resolve(root), "src/adapters/opencode-plugin.ts"))}\n`
 }
 
 /** Unified-style line diff with 3 lines of context. Empty string when equal. */
