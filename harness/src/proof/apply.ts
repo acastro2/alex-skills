@@ -101,6 +101,20 @@ function pointCurrent(dir: string): void {
   } catch (e) {
     // The hooks are installed already; a missing pointer only affects the dashboard service.
     console.error(`could not update ${cur}: ${(e as Error).message}`)
+    return
+  }
+  // The OpenCode plugin file never changes, so nothing tells OpenCode to load the new code: ask it, as /reload does.
+  // Sessions keep running. Detached with a delay: this apply may run inside an OpenCode MCP call that must finish first.
+  // Only for the real state dir: a test with a temp HARNESS_STATE_DIR must never reload Alex's OpenCode.
+  if (process.env.HARNESS_STATE_DIR) return
+  try {
+    Bun.spawn(["sh", "-c", "sleep 3; command -v opencode >/dev/null && timeout 60 opencode api post /api/location/reload"], {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+    }).unref()
+  } catch {
+    // No OpenCode on this host: nothing to reload.
   }
 }
 
