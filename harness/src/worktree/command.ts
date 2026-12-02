@@ -7,8 +7,8 @@ import { createQuestionOffer, elicitConfirm, questionToolClient, type OfferQuest
 import { REPO_RE, runGhForRepo, spawnGh, type Gh } from "./merge.ts"
 
 const MAX_COMMAND_LEN = 1000
-// Reject shell metacharacters, backslashes, newlines, and NUL in the raw string before quote parsing.
-const FORBIDDEN_RAW = /[;&|`$<>()\\\r\n\0]/
+// Reject shell metacharacters, backslashes, newlines, control chars (incl. ANSI ESC/BS), and Unicode bidi overrides before quote parsing.
+const FORBIDDEN_RAW = /[;&|`$<>()\\\r\n\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/
 const SUBCMD_WORD = /^[a-z][a-z0-9-]*$/
 const GH_BUILTINS = new Set([
   "api", "attestation", "browse", "cache", "gist", "gpg-key", "issue", "label", "org", "pr", "project",
@@ -67,17 +67,49 @@ export function parseGhCommand(raw: string): ParseResult {
   return { ok: true, trimmed, argv, args }
 }
 
-function extractRepo(args: string[]): string | null {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!
-    if (a === "--") break
-    let candidate: string | undefined
-    if (a === "-R" || a === "--repo") candidate = args[i + 1]
-    else if (a.startsWith("--repo=")) candidate = a.slice("--repo=".length)
-    else if (a.startsWith("-R=")) candidate = a.slice("-R=".length)
-    if (candidate && REPO_RE.test(candidate)) return candidate
+const HOST_RE = /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*$/
+
+function normalizeRepo(raw: string | undefined): string | null {
+  if (!raw) return null
+  if (REPO_RE.test(raw)) return raw
+  const slash = raw.indexOf("/")
+  if (slash > 0 && HOST_RE.test(raw.slice(0, slash))) {
+    const rest = raw.slice(slash + 1)
+    if (REPO_RE.test(rest)) return rest
   }
   return null
+}
+
+function parseBoolFlag(raw: string): boolean | null {
+  const v = raw.toLowerCase()
+  if (v === "true" || v === "1" || v === "t") return true
+  if (v === "false" || v === "0" || v === "f") return false
+  return null
+}
+
+function matchRepoArg(args: string[], i: number): { nextIdx: number; repo: string | null } | null {
+  const a = args[i]!
+  if (a === "-R" || a === "--repo") return { nextIdx: i + 1, repo: normalizeRepo(args[i + 1]) }
+  if (a.startsWith("--repo=")) return { nextIdx: i, repo: normalizeRepo(a.slice("--repo=".length)) }
+  if (a.startsWith("-R=")) return { nextIdx: i, repo: normalizeRepo(a.slice("-R=".length)) }
+  if (a.length > 2 && a.startsWith("-R")) return { nextIdx: i, repo: normalizeRepo(a.slice(2)) }
+  return null
+}
+
+function scanRepo(args: string[], start: number, initial: string | null, skipValueFlags?: Set<string>): string | null {
+  let repo = initial
+  for (let i = start; i < args.length; i++) {
+    const a = args[i]!
+    if (a === "--") break
+    const m = matchRepoArg(args, i)
+    if (m) {
+      repo = m.repo
+      i = m.nextIdx
+    } else if (skipValueFlags && a.startsWith("-") && !a.includes("=") && skipValueFlags.has(a)) {
+      i++
+    }
+  }
+  return repo
 }
 
 function firstPositional(args: string[], start: number, valueFlags: Set<string>): string | null {
@@ -103,43 +135,148 @@ function formatPrTarget(repo: string | null, pr: string | null): string {
   return repo ? `current PR in ${repo}` : "current PR"
 }
 
-const PR_MERGE_VALUE_FLAGS = new Set(["-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--subject", "--match-head-commit", "-A", "--author-email"])
-const PR_REVIEW_VALUE_FLAGS = new Set(["-R", "--repo", "-b", "--body", "-F", "--body-file"])
+interface FlagSpec {
+  valueLong: Set<string>
+  valueShort: Set<string>
+  boolCanon: Record<string, string>
+}
+
+const PR_MERGE_SPEC: FlagSpec = {
+  valueLong: new Set(["--repo", "--body", "--body-file", "--subject", "--match-head-commit", "--author-email"]),
+  valueShort: new Set(["R", "b", "F", "t", "A"]),
+  boolCanon: {
+    "--merge": "--merge", "-m": "--merge",
+    "--squash": "--squash", "-s": "--squash",
+    "--rebase": "--rebase", "-r": "--rebase",
+    "--admin": "--admin",
+    "--auto": "--auto",
+  },
+}
+
+const PR_REVIEW_SPEC: FlagSpec = {
+  valueLong: new Set(["--repo", "--body", "--body-file"]),
+  valueShort: new Set(["R", "b", "F"]),
+  boolCanon: {
+    "--approve": "--approve", "-a": "--approve",
+  },
+}
+
 const API_VALUE_FLAGS = new Set(["-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "--input", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "--preview", "-p"])
 
-export function readGhCommand(args: string[], repo: string | null): string {
-  if (args[0] === "pr" && args[1] === "merge") {
-    const pr = firstPositional(args, 2, PR_MERGE_VALUE_FLAGS)
-    const flags = new Set<string>()
-    for (let i = 2; i < args.length; i++) {
-      const a = args[i]!
-      if (a === "--") break
-      if (a.startsWith("-")) {
-        flags.add(a.split("=", 1)[0]!)
-        if (!a.includes("=") && PR_MERGE_VALUE_FLAGS.has(a)) i++
-      }
-    }
-    const methods: string[] = []
-    if (flags.has("--merge") || flags.has("-m")) methods.push("MERGE COMMIT")
-    if (flags.has("--squash") || flags.has("-s")) methods.push("SQUASH")
-    if (flags.has("--rebase") || flags.has("-r")) methods.push("REBASE")
-    const details = [methods.length ? methods.join("+") : "repo default"]
-    if (flags.has("--admin")) details.push("ADMIN BYPASS")
-    if (flags.has("--auto")) details.push("AUTO/QUEUE")
-    return `Merge ${formatPrTarget(repo, pr)} (${details.join(", ")})`
+interface ParsedGhArgs {
+  repo: string | null
+  prSubcmd: string | null
+  prTarget: string | null
+  flags: Set<string>
+}
+
+function parseGhArgs(args: string[]): ParsedGhArgs {
+  const flags = new Set<string>()
+  if (args[0] !== "pr") {
+    const repo = scanRepo(args, 1, null, args[0] === "api" ? API_VALUE_FLAGS : undefined)
+    return { repo, prSubcmd: null, prTarget: null, flags }
   }
 
-  if (args[0] === "pr" && args[1] === "review") {
-    let isApprove = false
-    for (let i = 2; i < args.length; i++) {
-      const a = args[i]!
-      if (a === "--") break
-      if (a === "--approve" || a === "-a") isApprove = true
-      else if (a.startsWith("-") && !a.includes("=") && PR_REVIEW_VALUE_FLAGS.has(a)) i++
+  let repo: string | null = null
+  let prSubcmd: string | null = null
+  let i = 1
+  for (; i < args.length; i++) {
+    const a = args[i]!
+    if (a === "--") break
+    const m = matchRepoArg(args, i)
+    if (m) {
+      repo = m.repo
+      i = m.nextIdx
+      continue
     }
-    if (isApprove) {
-      const pr = firstPositional(args, 2, PR_REVIEW_VALUE_FLAGS)
-      return `APPROVE review on ${formatPrTarget(repo, pr)}`
+    if (a === "-h" || a === "--help" || a.startsWith("--help=") || a.startsWith("-h=")) continue
+    if (a.startsWith("-")) {
+      if (/^-h+R/.test(a)) {
+        const rest = a.slice(a.indexOf("R") + 1)
+        repo = normalizeRepo(rest.startsWith("=") ? rest.slice(1) : rest || args[++i])
+        continue
+      }
+      break
+    }
+    prSubcmd = a
+    i++
+    break
+  }
+
+  const spec = prSubcmd === "merge" ? PR_MERGE_SPEC : prSubcmd === "review" ? PR_REVIEW_SPEC : null
+  if (!spec) {
+    return { repo: scanRepo(args, i, repo), prSubcmd, prTarget: null, flags }
+  }
+
+  let prTarget: string | null = null
+  let afterDoubleDash = false
+  for (; i < args.length; i++) {
+    const a = args[i]!
+    if (!afterDoubleDash && a === "--") {
+      afterDoubleDash = true
+      continue
+    }
+    if (afterDoubleDash || !a.startsWith("-") || a === "-") {
+      if (prTarget === null) prTarget = a
+      continue
+    }
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=")
+      const name = eq === -1 ? a : a.slice(0, eq)
+      const hasEq = eq !== -1
+      const val = hasEq ? a.slice(eq + 1) : undefined
+      if (name === "--repo") {
+        repo = normalizeRepo(hasEq ? val : args[++i])
+      } else if (spec.valueLong.has(name)) {
+        if (!hasEq) i++
+      } else {
+        const canon = spec.boolCanon[name]
+        if (canon) {
+          const b = hasEq ? parseBoolFlag(val!) : true
+          if (b === true) flags.add(canon)
+          else if (b === false) flags.delete(canon)
+        }
+      }
+      continue
+    }
+    const s = a.slice(1)
+    for (let j = 0; j < s.length; j++) {
+      const ch = s[j]!
+      if (spec.valueShort.has(ch)) {
+        const rest = s.slice(j + 1)
+        const val = rest.length > 0 ? (rest.startsWith("=") ? rest.slice(1) : rest) : args[++i]
+        if (ch === "R") repo = normalizeRepo(val)
+        break
+      }
+      const canon = spec.boolCanon[`-${ch}`]
+      const hasEq = s[j + 1] === "="
+      if (canon) {
+        const b = hasEq ? parseBoolFlag(s.slice(j + 2)) : true
+        if (b === true) flags.add(canon)
+        else if (b === false) flags.delete(canon)
+      }
+      if (hasEq) break
+    }
+  }
+  return { repo, prSubcmd, prTarget, flags }
+}
+
+function formatGhCommand(args: string[], parsed: ParsedGhArgs, repo: string | null): string {
+  const effectiveRepo = repo ?? parsed.repo
+  if (args[0] === "pr" && parsed.prSubcmd === "merge") {
+    const methods: string[] = []
+    if (parsed.flags.has("--merge")) methods.push("MERGE COMMIT")
+    if (parsed.flags.has("--squash")) methods.push("SQUASH")
+    if (parsed.flags.has("--rebase")) methods.push("REBASE")
+    const details = [methods.length ? methods.join("+") : "repo default"]
+    if (parsed.flags.has("--admin")) details.push("ADMIN BYPASS")
+    if (parsed.flags.has("--auto")) details.push("AUTO/QUEUE")
+    return `Merge ${formatPrTarget(effectiveRepo, parsed.prTarget)} (${details.join(", ")})`
+  }
+
+  if (args[0] === "pr" && parsed.prSubcmd === "review") {
+    if (parsed.flags.has("--approve")) {
+      return `APPROVE review on ${formatPrTarget(effectiveRepo, parsed.prTarget)}`
     }
   }
 
@@ -185,12 +322,20 @@ export function readGhCommand(args: string[], repo: string | null): string {
     return path ? `API ${resolvedMethod} ${path}` : `API ${resolvedMethod}`
   }
 
+  if (args[0] === "pr" && parsed.prSubcmd && SUBCMD_WORD.test(parsed.prSubcmd)) {
+    return `gh pr ${parsed.prSubcmd}`
+  }
+
   const sub: string[] = []
   for (const a of args) {
     if (sub.length >= 2 || !SUBCMD_WORD.test(a)) break
     sub.push(a)
   }
   return `gh ${sub.length ? sub.join(" ") : args[0]}`
+}
+
+export function readGhCommand(args: string[], repo?: string | null): string {
+  return formatGhCommand(args, parseGhArgs(args), repo ?? null)
 }
 
 function postMergeState(repo: string | null, pr: string | null, run: Gh): string {
@@ -217,8 +362,9 @@ export async function approveCommand(
   if (!parsed.ok) return { ok: false, message: `Refused: ${parsed.reason}.` }
 
   const { trimmed, argv, args } = parsed
-  const repo = extractRepo(args)
-  const reading = readGhCommand(args, repo)
+  const gh = parseGhArgs(args)
+  const repo = gh.repo
+  const reading = formatGhCommand(args, gh, repo)
   const why = a.reason?.trim()
   // Hosts fold long messages (Claude Code shows the first lines, then "+N more"), so the short reading of what
   // will happen comes first and the verbatim command right under it.
@@ -297,8 +443,8 @@ export async function approveCommand(
   const output = [r.stdout, r.stderr].filter((s) => s.trim() !== "").join("\n").trim().slice(-2000)
 
   if (r.code === 0) {
-    const mergeState = args[0] === "pr" && args[1] === "merge"
-      ? postMergeState(repo, firstPositional(args, 2, PR_MERGE_VALUE_FLAGS), run)
+    const mergeState = args[0] === "pr" && gh.prSubcmd === "merge"
+      ? postMergeState(repo, gh.prTarget, run)
       : undefined
     append(db, {
       session_id: a.session,
