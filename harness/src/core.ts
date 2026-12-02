@@ -15,6 +15,7 @@ import { rememberAgentPid } from "./policies/cgroup.ts"
 import { killedLine } from "./policies/janitor.ts"
 import { handlePrompt } from "./policies/prompt.ts"
 import { agentData, agentOf, endWorkerProcesses, lastProcId, staleInjections, workerStartData } from "./policies/staleworker.ts"
+import { focusInjections } from "./policies/focus.ts"
 import { stopChecks } from "./policies/stop.ts"
 import { guardsFor } from "./policies/table.ts"
 import { allow, q1, toolData, type Env, type Out } from "./policies/util.ts"
@@ -297,7 +298,7 @@ export async function decide(ev: HarnessEvent): Promise<Decision> {
     const base = out.decision
 
     // Phase 7 injections ride on the call's decision. Each gets its own journal row, so "once per session" can be checked.
-    const inj = base.outcome === "deny" || base.outcome === "ask" ? [] : [...injections(env), ...staleInjections(env)]
+    const inj = base.outcome === "deny" || base.outcome === "ask" ? [] : [...injections(env), ...staleInjections(env), ...focusInjections(env)]
     const sent = inj.filter((i) => !i.advise).map((i) => i.text)
     // The outcome stays as it was: an allow that carries context is an allow with a note.
     const d: Decision = sent.length ? { ...base, context: joinContext([base.context, ...sent]) } : base
