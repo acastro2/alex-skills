@@ -1,5 +1,7 @@
 # Personal-only skills. Local machine only; never push.
 local/
+# Canon Tools skills: copies of an internal work repo. This repo is public; never push.
+canon-*/
 
 # Skill run artifacts
 .skill-workspace/

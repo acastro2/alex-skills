@@ -23,6 +23,9 @@ The exceptions are the ones that carry facts, not only method:
   generic method, but it is manual-only (`disable-model-invocation: true`): it never shows
   in the skill list, so it does not compete for attention. Keep that flag on every refresh;
   if upstream drops it, drop the skill.
+- `pr-description` and `prune-tests`, manual-only wrappers added on 2026-12-02 at Alex's ask.
+  They hold no content: each points at its file in `coding/references/`, so there is one copy.
+  Keep `disable-model-invocation: true` on both.
 
 Do not widen this list without the same argument: name the fact the skill carries, or show
 that the skill is manual-only.

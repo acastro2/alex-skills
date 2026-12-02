@@ -1,15 +1,25 @@
-// Janitor and cgroup cap (Alex 2026-11-30): a test or build run older than 60 s is killed and its agent is
-// told once; an agent session's tree is capped at 2 cores, 6 GiB and 512 pids. The process table is injected so
-// no test spawns or waits for a real 90 s process.
+// Janitor and cgroup cap (Alex 2026-11-30 / 2026-12-02): a test or build run using 60 s of CPU (or hung past
+// 10 min wall) is killed and its agent is told once; sessions live under harness-agents/ with a machine budget
+// and per-session 8 GiB / 4096 pids (no per-session cpu.max). The process table is injected so no test waits.
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { closeCore } from "../src/core.ts"
 import { openLedger } from "../src/ledger/db.ts"
 import { upsertSession } from "../src/ledger/journal.ts"
-import { CPU_MAX, MEMORY_MAX, PIDS_MAX, capSession, setAgentPid } from "../src/policies/cgroup.ts"
+import {
+  MACHINE_CPU_MAX,
+  MACHINE_MEMORY_MAX,
+  MACHINE_PIDS_MAX,
+  MEMORY_MAX,
+  PARENT_GROUP,
+  PIDS_MAX,
+  SUBTREE_CONTROL,
+  capSession,
+  setAgentPid,
+} from "../src/policies/cgroup.ts"
 import { janitorTick, killedLine } from "../src/policies/janitor.ts"
 import type { Sample } from "../src/policies/resources.ts"
 
@@ -39,6 +49,8 @@ afterEach(() => {
 const ROOT = 9100
 const SLOW = 9200
 const FAST = 9201
+const CONTENDED = 9202
+const HUNG = 9203
 const OUTSIDE = 9400
 // Orphan candidates, each with no live session above it.
 const ORPHAN_SLOW = 9500
@@ -54,6 +66,8 @@ const AGES: Record<number, number> = {
   [ROOT]: 500,
   [SLOW]: 90,
   [FAST]: 30,
+  [CONTENDED]: 120,
+  [HUNG]: 600,
   [OUTSIDE]: 90,
   [ORPHAN_SLOW]: 900,
   [ORPHAN_FAST]: 30,
@@ -65,11 +79,17 @@ const AGES: Record<number, number> = {
   [GEN]: 900,
   [MAKE]: 90,
 }
+const CPUS: Record<number, number> = {
+  [CONTENDED]: 20,
+  [HUNG]: 2,
+}
 const VITEST = "node /repo/node_modules/.bin/vitest run"
 const NODEMON = "node /repo/node_modules/.bin/nodemon server.js"
 const CMDS: Record<number, string> = {
   [SLOW]: VITEST,
   [FAST]: VITEST,
+  [CONTENDED]: VITEST,
+  [HUNG]: VITEST,
   [OUTSIDE]: VITEST,
   [ORPHAN_SLOW]: VITEST,
   [ORPHAN_FAST]: VITEST,
@@ -97,6 +117,7 @@ async function run(now = Date.now(), all: Sample[] = tree()): Promise<number[]> 
   await janitorTick(db, now, {
     all,
     ageS: (pid) => AGES[pid] ?? null,
+    cpuS: (pid) => CPUS[pid] ?? AGES[pid] ?? null,
     cmd: (pid) => CMDS[pid] ?? "",
     signal: (pid) => signalled.push(pid),
     escalateMs: 0,
@@ -168,17 +189,47 @@ test("an orphan generator 15 min old is killed as kind generator; an orphan `mak
   expect([d.reason, d.kind]).toEqual(["orphan", "generator"])
 })
 
+test("a contended run (120 s wall, 20 s CPU) survives, while a hung run (10 min wall, 2 s CPU) is killed", async () => {
+  const now = Date.now()
+  const killed = await run(now, [sample(ROOT, 1), sample(CONTENDED, ROOT), sample(HUNG, ROOT)])
+  expect(killed).not.toContain(CONTENDED)
+  expect(killed).toContain(HUNG)
+  const d = JSON.parse(killedRows()[0]!.data_json)
+  expect([d.pid, d.cpu, d.age, d.trigger]).toEqual([HUNG, 2, 600, "wall"])
+  expect(killedLine(db, "s1", now)).toContain("ran 10 min")
+})
+
 test("the cgroup cap writes the expected limits where a session tree is placed", () => {
   const root = mkdtempSync(join(tmpdir(), "harness-cgroup-"))
   try {
     const pid = process.pid
     const r = capSession(pid, root)
     expect(r.ok).toBe(true)
-    const at = join(root, `harness-${pid}`)
-    expect(readFileSync(join(at, "cpu.max"), "utf8")).toBe(CPU_MAX)
+    const parent = join(root, PARENT_GROUP)
+    expect(readFileSync(join(parent, "cgroup.subtree_control"), "utf8")).toBe(SUBTREE_CONTROL)
+    expect(readFileSync(join(parent, "cpu.max"), "utf8")).toBe(MACHINE_CPU_MAX)
+    expect(readFileSync(join(parent, "memory.max"), "utf8")).toBe(MACHINE_MEMORY_MAX)
+    expect(readFileSync(join(parent, "pids.max"), "utf8")).toBe(MACHINE_PIDS_MAX)
+    const at = join(parent, `harness-${pid}`)
+    expect(existsSync(join(at, "cpu.max"))).toBe(false)
     expect(readFileSync(join(at, "memory.max"), "utf8")).toBe(MEMORY_MAX)
     expect(readFileSync(join(at, "pids.max"), "utf8")).toBe(PIDS_MAX)
     expect(readFileSync(join(at, "cgroup.procs"), "utf8")).toBe(String(pid))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("moving a session out of the old flat group also moves the children left there (opencode-pty, seen live 2026-12-02)", () => {
+  const root = mkdtempSync(join(tmpdir(), "harness-cgroup-"))
+  try {
+    const pid = 424242
+    const flat = join(root, `harness-${pid}`)
+    mkdirSync(flat, { recursive: true })
+    writeFileSync(join(flat, "cgroup.procs"), "777\n")
+    expect(capSession(pid, root).ok).toBe(true)
+    // A real cgroup.procs takes one pid per write; this plain file keeps the last one, the child.
+    expect(readFileSync(join(root, PARENT_GROUP, `harness-${pid}`, "cgroup.procs"), "utf8")).toBe("777")
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

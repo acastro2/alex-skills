@@ -6,6 +6,7 @@ through `extra_rules` rather than by copying the shared ones.
 """
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from collections.abc import Iterable, Sequence
 
@@ -57,10 +58,29 @@ def check_skill(
     return findings
 
 
+def _ignored(root: Path, dirs: list[str]) -> set[str]:
+    """Folder names git ignores in `root`. A gitignored skill is local-only (copies of a
+    private work repo) and is never committed, so its findings would block every commit
+    in a checkout that has it. Outside a git repo, nothing is ignored."""
+    if not dirs:
+        return set()
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(root), "check-ignore", "--", *(d + "/" for d in dirs)],
+            capture_output=True, text=True, check=False,
+        )
+    except OSError:
+        return set()
+    return {line.rstrip("/") for line in out.stdout.splitlines()}
+
+
 def discover_skills(root: Path) -> list[Path]:
     """Skill folders are the immediate children that hold a SKILL.md. Nothing recursive:
-    a vendored skill inside another folder is not this repo's skill."""
-    return sorted(path for path in Path(root).glob("*/SKILL.md") if path.is_file())
+    a vendored skill inside another folder is not this repo's skill. Gitignored folders
+    are skipped: they are local-only and never reach the repo."""
+    found = [path for path in Path(root).glob("*/SKILL.md") if path.is_file()]
+    ignored = _ignored(Path(root), [path.parent.name for path in found])
+    return sorted(path for path in found if path.parent.name not in ignored)
 
 
 def check_repo(root: Path, extra_rules: Iterable[Rule] = ()) -> list[Finding]:

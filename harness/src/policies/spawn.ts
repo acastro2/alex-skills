@@ -57,5 +57,5 @@ export function guardSpawn(env: Env): Out | null {
     }
   }
   // OpenCode cannot change the input (Phase 0), so the deny message carries the contract.
-  return hit(env, "spawn-acceptance", `Add this worker contract to the prompt, then retry:\n${CONTRACT}`)
+  return hit(env, "spawn-acceptance", `Keep \`OBJECTIVE: <one line>\` as the prompt's first line, add this worker contract at the end, then retry:\n${CONTRACT}`)
 }

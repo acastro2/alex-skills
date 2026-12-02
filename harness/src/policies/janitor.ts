@@ -3,11 +3,13 @@
 // showed 30+ `canon-generate.mjs` and 16 `nodemon.js` aged ~2 h with no agent above them: the old janitor only
 // walked live session trees, so an orphan was invisible. And it killed a `git commit` chain because the commit
 // message named a runner.
+// Alex 2026-12-02: under a 30-agent swarm, CPU contention inflates wall time even when a run is healthy, so
+// rule 1 measures process-tree CPU time (60 s) with a 10 min wall-time backstop for hung runs.
 //
 // Three kinds of target, all decided from the command word of a real shell segment (never a word in a quote):
-//  1. in a live session tree: a test or build run older than 60 s. The agent is told.
-//  2. orphaned, no live session in its ancestry: a test or build run older than 10 min.
-//  3. orphaned: a long dev server (nodemon, vite, next dev, playwright-mcp) older than 30 min.
+//  1. in a live session tree: a test or build run using 60 s of CPU, or hung past 10 min wall. The agent is told.
+//  2. orphaned, no live session in its ancestry: a test or build run older than 10 min wall.
+//  3. orphaned: a long dev server (nodemon, vite, next dev, playwright-mcp) older than 30 min wall.
 // Orphan kills are journaled with reason "orphan" and are never announced, because no session owns them.
 // Never signalled: pid 1, systemd/init, the harness and its own scripts, a keep_process tree, another user's process.
 import type { Database } from "bun:sqlite"
@@ -17,7 +19,8 @@ import { append } from "../ledger/journal.ts"
 import { descendants, keptPids, sampleProcesses, selfAndAncestors, type Sample } from "./resources.ts"
 import { startTimeMs } from "./processes.ts"
 
-export const MAX_AGE_S = 60 // a test or build run in a live session tree, older than this, is killed
+export const MAX_CPU_S = 60 // a test or build run in a live session tree that uses this much tree CPU is killed
+export const MAX_WALL_S = 10 * 60 // a hung test or build run in a live session tree, older than this wall time, is killed
 export const ORPHAN_AGE_S = 10 * 60 // an orphaned test or build run, older than this, is killed
 export const ORPHAN_DEV_AGE_S = 30 * 60 // an orphaned dev server, older than this, is killed
 const ESCALATE_MS = 5_000 // SIGKILL what is still alive this long after SIGTERM
@@ -259,9 +262,50 @@ const ancestorsOf = (all: Sample[], pid: number): number[] => {
   return out
 }
 
+// Lazy so importing killedLine on hook startup never spawns getconf.
+let cachedClkTck: number | null = null
+export function clkTck(): number {
+  if (cachedClkTck !== null) return cachedClkTck
+  try {
+    const r = Bun.spawnSync(["getconf", "CLK_TCK"], { stdout: "pipe", stderr: "ignore" })
+    const n = Number(r.stdout.toString().trim())
+    if (r.exitCode === 0 && Number.isFinite(n) && n > 0) return (cachedClkTck = n)
+  } catch {}
+  return (cachedClkTck = 100)
+}
+
+// CPU ticks (utime+stime+cutime+cstime, fields 14-17) from /proc/<pid>/stat, or null when unreadable.
+function procCpuTicks(pid: number): number | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+    const i = stat.lastIndexOf(")")
+    if (i < 0) return null
+    const f = stat.slice(i + 2).split(" ")
+    const total = Number(f[11]) + Number(f[12]) + Number(f[13]) + Number(f[14])
+    return Number.isFinite(total) ? total : null
+  } catch {
+    return null
+  }
+}
+
+// Cumulative CPU seconds of pid and its descendants from /proc/<pid>/stat, or null when pid is unreadable.
+// Includes cutime+cstime so short-lived reaped workers still count; reading pid before descendants avoids double-counting.
+export function treeCpuS(pid: number, all: Sample[] = sampleProcesses()): number | null {
+  const self = procCpuTicks(pid)
+  if (self === null) return null
+  let ticks = self
+  for (const d of descendants(all, pid)) {
+    if (d === pid) continue
+    const t = procCpuTicks(d)
+    if (t !== null) ticks += t
+  }
+  return ticks / clkTck()
+}
+
 export interface JanitorOpts {
   all?: Sample[]
   ageS?: (pid: number) => number | null
+  cpuS?: (pid: number) => number | null
   cmd?: (pid: number) => string
   signal?: (pid: number, sig: NodeJS.Signals) => void
   escalateMs?: number
@@ -270,7 +314,9 @@ export interface JanitorOpts {
 export interface Victim {
   pid: number
   cmd: string
-  age: number
+  age: number | null
+  cpu?: number | null
+  trigger?: "cpu" | "wall"
   sessions: string[]
   reason: "session" | "orphan"
   kind?: "generator" // an orphan caught by the generator-name rule
@@ -294,6 +340,7 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
       const start = startTimeMs(pid)
       return start === null ? null : (now - start) / 1000
     })
+  const cpuS = opts.cpuS ?? ((pid: number) => treeCpuS(pid, all))
   const escalateMs = opts.escalateMs ?? ESCALATE_MS
 
   let roots: Map<number, string[]>
@@ -327,17 +374,19 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
   const victims: Victim[] = []
   const seen = new Set<number>()
 
-  // 1. A test or build run older than 60 s inside a live session's tree. The agent is told.
+  // 1. A test or build run in a live session's tree using 60 s of CPU, or hung past 10 min wall. The agent is told.
   for (const [root, sessions] of roots) {
     if (root <= 1) continue
     for (const pid of descendants(all, root)) {
       if (pid <= 1 || skip.has(pid) || seen.has(pid)) continue
-      const age = ageS(pid)
-      if (age === null || age < MAX_AGE_S) continue
       const c = cmd(pid)
       if (!lineIsRunner(c)) continue
+      const cpu = cpuS(pid)
+      const age = ageS(pid)
+      const trigger = cpu !== null && cpu >= MAX_CPU_S ? "cpu" : age !== null && age >= MAX_WALL_S ? "wall" : null
+      if (!trigger) continue
       seen.add(pid)
-      victims.push({ pid, cmd: c.replace(/\s+/g, " ").slice(0, CMD_CAP), age, sessions, reason: "session" })
+      victims.push({ pid, cmd: c.replace(/\s+/g, " ").slice(0, CMD_CAP), age, cpu, trigger, sessions, reason: "session" })
     }
   }
 
@@ -371,7 +420,17 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
       session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
       time: now,
       event: "heavy.killed",
-      data: { pid: v.pid, age: Math.round(v.age), cmd: v.cmd, signal: "SIGTERM", sessions: v.sessions, reason: v.reason, ...(v.kind ? { kind: v.kind } : {}) },
+      data: {
+        pid: v.pid,
+        age: v.age === null ? null : Math.round(v.age),
+        ...(v.cpu !== undefined ? { cpu: v.cpu === null ? null : Math.round(v.cpu) } : {}),
+        ...(v.trigger ? { trigger: v.trigger } : {}),
+        cmd: v.cmd,
+        signal: "SIGTERM",
+        sessions: v.sessions,
+        reason: v.reason,
+        ...(v.kind ? { kind: v.kind } : {}),
+      },
     }
     try {
       append(db, row)
@@ -430,9 +489,15 @@ export function killedLine(db: Database, session: string, now: number): string |
     })
     if (!fresh.length) return null
     append(db, { session_id: session, time: now, event: "heavy.told", data: { seqs: fresh.map((r) => r.seq) } })
-    const first = JSON.parse(fresh[0]!.data_json) as { cmd: string; age: number }
+    const first = JSON.parse(fresh[0]!.data_json) as { cmd: string; age?: number | null; cpu?: number | null; trigger?: "cpu" | "wall" }
     const more = fresh.length > 1 ? ` (+${fresh.length - 1} more)` : ""
-    return `harness killed your ${first.cmd} after ${Math.round(first.age)} s${more}; tests or builds must finish in 60 s`
+    const why =
+      first.trigger === "cpu" && typeof first.cpu === "number"
+        ? `used ${Math.round(first.cpu)} s of CPU`
+        : first.trigger === "wall" && typeof first.age === "number"
+          ? `ran ${Math.round(first.age / 60)} min`
+          : `ran ${Math.round(first.age ?? 0)} s`
+    return `harness killed your ${first.cmd} (${why})${more}; tests or builds must stay under ${MAX_CPU_S} s of CPU and ${MAX_WALL_S / 60} min wall`
   } catch {
     return null
   }
