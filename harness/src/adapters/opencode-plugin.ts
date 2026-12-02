@@ -6,6 +6,7 @@ import type { Decision, EventName, HarnessEvent } from "../types.ts"
 import { HOOK_BUSY_MS, setBusyTimeout } from "../ledger/db.ts"
 import { DECIDE_TIMEOUT_MS, failureCheck, withTimeout } from "./claude.ts"
 import { fromOpenCode, patchPaths } from "./normalize.ts"
+import { FORCE_WORKTREE_MSG, inspectExecute } from "../policies/guard.ts"
 
 const ASK_PREFIX = "Ask Alex with the question tool, then retry."
 
@@ -246,6 +247,14 @@ export default {
       try {
         d = await ask("tool.before", { sessionID: e.sessionID, tool: e.tool, input })
       } catch {
+        if (e.tool === "execute" && typeof input.code === "string" && input.code.trim()) {
+          const { commands, forceWorktree } = inspectExecute(input.code)
+          for (const command of commands) {
+            const msg = await failureCheck({ tool: "shell", command, cwd })
+            if (msg !== null) throw new Error(msg)
+          }
+          if (forceWorktree) throw new Error(FORCE_WORKTREE_MSG)
+        }
         return // fail open: only the destructive shell rules fail closed, and they run in guardRawShell and evaluate
       }
       // OpenCode cannot change the input here; a thrown error stops the call and the agent reads the message.

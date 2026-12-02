@@ -3,7 +3,7 @@ import type { EventName, HarnessEvent, ToolName } from "../types.ts"
 
 type Obj = Record<string, any>
 
-const BUILTIN_OPENCODE = new Set(["shell", "edit", "write", "read", "subagent"])
+const BUILTIN_OPENCODE = new Set(["shell", "edit", "write", "read", "subagent", "execute"])
 
 export function claudeToolName(name: string): ToolName {
   switch (name) {
@@ -81,6 +81,10 @@ function normalizeInput(tool: ToolName, raw: Obj, cwd: string, opencode: boolean
         agent: str(opencode ? raw.agent : (raw.subagent_type ?? raw.agent)),
         sessionID: str(raw.sessionID), // a follow-up to a running worker (OpenCode)
         run_in_background: raw.run_in_background === true ? true : undefined, // Claude Code background agent
+      })
+    case "execute":
+      return compact({
+        code: str(raw.code) ?? "",
       })
     default:
       return raw

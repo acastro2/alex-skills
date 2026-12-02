@@ -5,7 +5,7 @@
 import { RULES } from "../ledger/registry.ts"
 import type { Kind } from "../turn.ts"
 import { guardEgress } from "./egress.ts"
-import { guardPath, guardShell } from "./guard.ts"
+import { guardExecute, guardPath, guardShell } from "./guard.ts"
 import { guardMcp } from "./mcp.ts"
 import { guardPagePort } from "./pageport.ts"
 import { guardSpawn } from "./spawn.ts"
@@ -40,6 +40,12 @@ export const GUARDS: Guard[] = [
   { name: "push", kinds: ["shell"], rules: ["push-gate"], run: guardPush },
   { name: "worktree", kinds: ["shell", "edit"], rules: ["main-checkout-write"], run: guardWorktree },
   { name: "egress", kinds: ["shell", "fetch", "mcp", "external-write"], rules: ["egress"], run: guardEgress },
+  {
+    name: "execute",
+    kinds: ["other"],
+    rules: ["recursive-delete", "merge-in-shell", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "opaque-exec", "push-gate", "main-checkout-write", "page-port"],
+    run: guardExecute,
+  },
 ]
 
 export const guardsFor = (kind: Kind): Guard[] => GUARDS.filter((g) => g.kinds.includes(kind))
