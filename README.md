@@ -24,8 +24,9 @@ The exceptions are the three skills that `improve-codebase-architecture` calls b
 | Alex's taste and process | `alex-voice`, `coding`, `reviewer`, `improve-codebase-architecture`, `personal-finance-advisor`, `terminal-report`, `handoff`, `improve-cicd`, `ops-console-design` (one look for pages, slides, docs, charts and CLI output, with switchable brand color) |
 | Upstream dependencies | `codebase-design`, `domain-modeling`, `grilling` |
 | Manual-only method | `untangle-codebase` (one-pass refactor of a whole codebase; generic method, kept because it never loads on its own) |
+| Manual-only shortcuts into `coding` | `pr-description`, `prune-tests` (thin wrappers: the content stays in `coding/references/`, one copy, and `coding` still loads it on its own) |
 
-Each skill's `SKILL.md` frontmatter says what it does and when it loads. `agent-creator`, `improve-codebase-architecture` and `untangle-codebase` are manual-only: you type them.
+Each skill's `SKILL.md` frontmatter says what it does and when it loads. `agent-creator`, `improve-codebase-architecture`, `untangle-codebase`, `pr-description` and `prune-tests` are manual-only: you type them.
 
 The upstream dependencies are copied from [mattpocock/skills](https://github.com/mattpocock/skills) and refreshed with them. Their only local edits are the `## Asking` block, `grilling`'s routing exclusion and question-tool rounds, and `improve-codebase-architecture`'s shorter intro. `improve-codebase-architecture` calls `codebase-design` for its vocabulary, `domain-modeling` to keep `GLOSSARY.md` and ADRs current, and `grilling` at its grill step.
 
