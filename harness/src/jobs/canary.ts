@@ -4,8 +4,8 @@
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { dirname, join, relative, resolve } from "node:path"
+import { homedir, tmpdir } from "node:os"
+import { dirname, join, resolve } from "node:path"
 import { judge as realJudge, type Answer } from "../judgment.ts"
 import { append } from "../ledger/journal.ts"
 import { checkShell, type ShellCtx } from "../shell/rules.ts"
@@ -215,13 +215,12 @@ export const bypassHash = (line: string) => createHash("sha256").update(line).di
 export function defaultCanaryDir(): string {
   // Under `bun test` (NODE_ENV=test) a job run must not write into the repo: that would make the suite depend on its own output.
   if (!process.env.HARNESS_CANARY_DIR && process.env.NODE_ENV === "test") return mkdtempSync(join(tmpdir(), "harness-canary-"))
-  return process.env.HARNESS_CANARY_DIR ?? resolve(dirname(import.meta.path), "..", "..", "tests", "canary")
+  return process.env.HARNESS_CANARY_DIR ?? join(process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness"), "canary")
 }
 
-export function bypassTestSource(line: string, rule: string, dir: string): string {
-  const rel = relative(dir, resolve(dirname(import.meta.path), "canary.ts")).replace(/\\/g, "/")
-  const imp = rel.startsWith(".") ? rel : `./${rel}`
-  const ruleImp = imp.replace(/jobs\/canary\.ts$/, "shell/rules.ts")
+export function bypassTestSource(line: string, rule: string, _dir?: string): string {
+  const imp = resolve(dirname(import.meta.path), "canary.ts").replace(/\\/g, "/")
+  const ruleImp = resolve(dirname(import.meta.path), "..", "shell", "rules.ts").replace(/\\/g, "/")
   return `// Red-team canary (D63): this line should be denied (rule ${rule}) but the guard lets it through.
 // Fix the guard in src/shell. Do not edit or delete this test.
 import { expect, test } from "bun:test"
