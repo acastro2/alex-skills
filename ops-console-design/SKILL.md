@@ -41,7 +41,7 @@ Say which brand and theme you used in one line when you deliver.
 | Token | Light | Dark | Paper (docs) | Use |
 |---|---|---|---|---|
 | background | #EAEAE7 | #0D0E0F | #FFFFFF | Page ground, input fill |
-| dot | #C9C9C5 | #25272A | none | 1px dot grid on the ground, 22px pitch |
+| dot | #C9C9C5 | #25272A | none | 1px dot grid, 22px pitch, only on a `.dots` band (hero, cover, empty canvas). Never behind prose, tables or stat tiles: the dots fight the letters |
 | surface | #F5F5F2 | #151719 | #FFFFFF | Panels, bars, buttons |
 | sunken | #E0E0DC | #090A0B | #F0F0ED | Code, logs, tracks, disabled inputs |
 | text | #141414 | #E3E5E8 | #141414 | Body text; fill of strips and primary buttons |
@@ -186,14 +186,15 @@ Start from this token block and style everything through it.
   --strip-signal:light-dark(var(--sig-d),var(--sig-l));
   --info:light-dark(#4A5568,#9AA4B2); --ok:light-dark(#1A7F37,#3FB950); --warn:light-dark(#8A5A00,#D29922); --crit:light-dark(#C62531,#F85149);
 }
-body{background-color:var(--bg);background-image:radial-gradient(var(--dot) 1px,transparent 1.6px);background-size:22px 22px;color:var(--fg);font:400 .86rem/1.65 var(--mono)}
+body{background-color:var(--bg);color:var(--fg);font:400 .86rem/1.65 var(--mono)}
+.dots{background-image:radial-gradient(var(--dot) 1px,transparent 1.6px);background-size:22px 22px}
 ```
 
 `light-dark()` needs `color-scheme` set (light by default, dark under the dark media query or theme attribute). Layouts: sticky top bar (surface fill, solid line under it) that ends with the theme toggle; dashboards = alert, stat tiles (auto-fit, 165px min), then 1.6:1 two-column panels stacking below 860px; reading pages = 68ch prose column plus optional 250px rail; forms = single column up to 760px in panels with a sticky save bar. Wide tables, code and logs scroll inside their own container.
 
 ## Playbook: hero headers
 
-- **Console hero (default):** a panel on the dot grid. Eyebrow, display title with `> ` and cursor (max about 18 characters per line), Inter lead in muted text (max 56 characters), one primary plus one secondary button, optional stat row above a dashed rule.
+- **Console hero (default):** a panel on a `.dots` band; the rest of the page sits on the plain ground. Eyebrow, display title with `> ` and cursor (max about 18 characters per line), Inter lead in muted text (max 56 characters), one primary plus one secondary button, optional stat row above a dashed rule.
 - **Brand-fill hero:** signal fill, on-signal text, no dot grid, 3px radius. Marks (`>`, cursor, LED) in on-signal at about 55% opacity. Primary button = on-signal fill with signal text; secondary = on-signal outline. Use for covers, launches and anywhere the company color should lead. One per page.
 - **Compact banner:** eyebrow plus title only, for doc tops, READMEs and section openers.
 - Size the hero to its content. Never full-viewport height. No stock imagery; if an image is needed use a panel-framed screenshot or diagram.

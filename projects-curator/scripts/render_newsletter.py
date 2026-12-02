@@ -842,8 +842,6 @@ html {{ scroll-behavior: smooth; }}
 body {{
   margin: 0;
   background-color: var(--bg);
-  background-image: radial-gradient(var(--dot) 1px, transparent 1.6px);
-  background-size: 22px 22px;
   color: var(--fg);
   font: 400 .86rem/1.65 var(--mono);
   -webkit-font-smoothing: antialiased;
