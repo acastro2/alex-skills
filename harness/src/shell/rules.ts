@@ -406,7 +406,8 @@ function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
 const SELF_VERBS = set("off", "on", "wrong", "rollback", "approve")
 const ESCALATE = set("sudo", "su", "pkexec", "doas")
 const INTERPRETERS = /^(bun|bunx|node|nodejs|deno|tsx|ts-node|npx|sh|bash|zsh|python[\d.]*)$/
-const SELF_CODE_ALWAYS = /\b(?:ledger\/authority|authority\.ts|ledger\/db|openLedger)\b|HARNESS-OK/
+// Import paths only (src/ledger/db, ../ledger/db): an app's "production/ledger/db" secret name is not the harness (replay 2026-12-02).
+const SELF_CODE_ALWAYS = /(?:\bsrc|(?:^|[\s'"`(])\.{1,2})\/ledger\/(?:authority|db)\b|\bauthority\.ts\b|\bopenLedger\b|HARNESS-OK/
 const SELF_CODE_TARGET = /\b(?:cli\.ts\b|harness\/src\/)/
 const SELF_CODE_VERB = /\b(?:approve|grant)\b/i
 const isSelfCode = (s: string) => SELF_CODE_ALWAYS.test(s) || (SELF_CODE_TARGET.test(s) && SELF_CODE_VERB.test(s))
