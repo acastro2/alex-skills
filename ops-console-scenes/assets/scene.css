@@ -44,6 +44,7 @@
 .sc-led,.sc-antd{fill:var(--signal);stroke:var(--sc-ln);stroke-width:1.2}
 .sc-halo{fill:none;stroke:var(--signal);stroke-width:1.5;opacity:.6}
 .sc-dots circle{fill:light-dark(var(--muted),var(--line))} .sc-dots{opacity:.5}
+.sc-zbase polygon{fill:var(--surface);stroke:none}
 /* boundary: dashed, never a thing */
 .sc-zone polygon{fill:color-mix(in oklch,var(--fg) 3%,transparent);stroke:var(--muted);stroke-width:1;stroke-dasharray:6 4} .sc-zone.signal polygon{stroke:var(--signal);fill:color-mix(in oklch,var(--signal) 7%,transparent)} .sc-zone.plain polygon{fill:none}
 /* words: the label role for tags, mono for names, signal ink for the one live number */
@@ -70,7 +71,7 @@
 .sc [data-g]{transition:opacity var(--t-base) var(--e-out)} .sc .dim{opacity:.18}
 .sc-lv{transform:translateY(calc(var(--lv)*var(--ex,0px)*-1));transition:transform var(--t-slow) var(--e-move);transition-delay:calc(var(--lv)*60ms)}
 /* entrance: once, ten steps 30ms apart, done inside 500ms */
-.play .sc-i{animation:sc-drop var(--t-base) var(--e-out) both;animation-delay:calc(var(--i)*30ms)} .play .sc-path,.play .sc-zone,.play .sc-dots{animation:sc-fade var(--t-slow) var(--e-out) both}
+.play .sc-i{animation:sc-drop var(--t-base) var(--e-out) both;animation-delay:calc(var(--i)*30ms)} .play .sc-path,.play .sc-zone,.play .sc-zbase,.play .sc-dots{animation:sc-fade var(--t-slow) var(--e-out) both}
 @media (prefers-reduced-motion: no-preference){
   .sc-path.hot .ln{animation:sc-march .9s linear infinite}
   .sc-led,.sc-antd,.sc-halo{animation:sc-pulse 2s ease-in-out infinite}
