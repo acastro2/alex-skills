@@ -40,7 +40,7 @@ export const MANIFEST: ManifestEntry[] = [
     tool: "claude",
     event: "PreToolUse",
     transport: "command",
-    matcher: "Bash",
+    matcher: "Bash|Edit|Write|MultiEdit",
     onFailure: "block",
     command: ["{hook}", "{root}/guard-lite.ts"],
   },

@@ -3,7 +3,6 @@ import { homedir } from "node:os"
 import { checkShell } from "../shell/rules.ts"
 import { checkPath } from "../shell/paths.ts"
 import { shellCtx } from "../shell/ctx.ts"
-import { mode } from "../ledger/registry.ts"
 import { hit, allow, type Env, type Out } from "./util.ts"
 
 const SHELL_RULES = ["recursive-delete", "merge-in-shell", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "opaque-exec"]
@@ -31,17 +30,22 @@ export function guardShell(env: Env): Out | null {
   const cwd = String(i.cwd ?? env.ev.cwd)
   const ctx = ctxFor(cwd)
   const skipped: string[] = []
+  let advised: Out | null = null
   let rules = SHELL_RULES
   while (rules.length) {
     const found = checkShell(command, { ...ctx, only: rules })
     if (!found) break
-    if (mode(env.db, found.ruleId) === "off") {
+    const out = hit(env, found.ruleId, found.message)
+    if (!out) {
       skipped.push(found.ruleId)
-      rules = rules.filter((r) => r !== found.ruleId)
-      continue
+    } else if (out.decision.outcome === "deny") {
+      return skipped.length ? { ...out, data: { ...out.data, skipped } } : out
+    } else {
+      advised ??= out
     }
-    return hit(env, found.ruleId, found.message)
+    rules = rules.filter((r) => r !== found.ruleId)
   }
+  if (advised) return skipped.length ? { ...advised, data: { ...advised.data, skipped } } : advised
   return skipped.length ? allow({ data: { skipped } }) : null
 }
 

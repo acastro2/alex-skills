@@ -27,7 +27,8 @@ function loopbackPort(text: string): boolean {
 
 export function guardPagePort(env: Env): Out | null {
   const { ev } = env
-  if (toolKind(ev.toolName) === "shell") {
+  const kind = toolKind(ev.toolName)
+  if (kind === "shell") {
     const command = String(ev.input?.command ?? "")
     if (!command.trim()) return null
     // shortcut: the whole line is tested once a client program or /dev/tcp shows up. No per-argument parsing.
@@ -36,12 +37,17 @@ export function guardPagePort(env: Env): Out | null {
       (progs.some((p) => INTERPRETERS.has(p)) && NET_CALL.test(command))
     return client && loopbackPort(command) ? hit(env, RULE, MESSAGE) : null
   }
-  if (toolKind(ev.toolName) === "browse") {
+  if (kind === "browse") {
     // Looking is allowed: an agent must screenshot its own UI work. Acting is not: a
     // click, fill or eval on Alex's signed-in tab is Alex's. Every grant still needs his fresh passkey tap.
     const name = String(ev.toolName).replace(/^mcp:browse:/, "")
     if (READ_ONLY_BROWSE.has(name)) return null
     return loopbackPort(JSON.stringify(ev.input ?? {})) ? hit(env, RULE, MESSAGE) : null
+  }
+  if (kind === "fetch") {
+    const i = ev.input as Record<string, unknown> | undefined
+    const target = typeof i?.url === "string" && i.url ? i.url : JSON.stringify(i ?? {})
+    return loopbackPort(target) ? hit(env, RULE, MESSAGE) : null
   }
   return null
 }

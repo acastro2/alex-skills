@@ -36,7 +36,7 @@ export const GUARDS: Guard[] = [
   { name: "path", kinds: ["edit"], rules: ["ledger-write", "harness-config-write"], run: guardPath },
   { name: "spawn", kinds: ["subagent"], rules: ["spawn-model", "spawn-acceptance"], run: spawn },
   { name: "mcp", kinds: ["harness"], rules: ["mcp-session"], run: guardMcp },
-  { name: "page-port", kinds: ["shell", "browse"], rules: ["page-port"], run: guardPagePort },
+  { name: "page-port", kinds: ["shell", "browse", "fetch"], rules: ["page-port"], run: guardPagePort },
   { name: "push", kinds: ["shell"], rules: ["push-gate"], run: guardPush },
   { name: "worktree", kinds: ["shell", "edit"], rules: ["main-checkout-write"], run: guardWorktree },
   { name: "egress", kinds: ["shell", "fetch", "mcp", "external-write"], rules: ["egress"], run: guardEgress },
