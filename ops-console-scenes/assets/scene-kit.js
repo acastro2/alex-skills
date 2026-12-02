@@ -158,7 +158,9 @@ P.render=function(width,opt){
     if(i.o.led){var l2=Q(bx[0]+Math.min(.18,a/4),bx[1]+Math.min(.18,bb/4),bx[5]);s+='<circle class="sc-led" cx="'+l2[0]+'" cy="'+l2[1]+'" r="2.6"/>'}
     return s}
   var out="",pk={},left={},zl=[],clipN=0;
-  if(ground){var gs="";for(var gx=-ground.R;gx<=ground.R;gx++)for(var gy=-ground.R;gy<=ground.R;gy++){var gd=Math.max(Math.abs(gx),Math.abs(gy))/ground.R,gp=Q(ground.cx+gx,ground.cy+gy,0);if(gp[0]<2||gp[0]>W-2)continue;gs+='<circle cx="'+gp[0]+'" cy="'+gp[1]+'" r="1" opacity="'+(1-gd*gd).toFixed(2)+'"/>'}out+='<g class="sc-dots">'+gs+'</g>'}
+  if(ground){var gs="";for(var gx=-ground.R;gx<=ground.R;gx++)for(var gy=-ground.R;gy<=ground.R;gy++){var gd=Math.max(Math.abs(gx),Math.abs(gy))/ground.R,gp=Q(ground.cx+gx,ground.cy+gy,0);if(gp[0]<2||gp[0]>W-2)continue;gs+='<circle cx="'+gp[0]+'" cy="'+gp[1]+'" r="1" opacity="'+(1-gd*gd).toFixed(2)+'"/>'}out+='<g class="sc-dots">'+gs+'</g>';
+    /* opaque zone bases, all drawn before any zone, so dots stay behind zones and overlapping zone borders still show */
+    var zb="";S.list.forEach(function(i){if(i.k!=="zone")return;var bx=i.bx;zb+=pg("",[Q(bx[0],bx[1],bx[2]),Q(bx[3],bx[1],bx[2]),Q(bx[3],bx[4],bx[2]),Q(bx[0],bx[4],bx[2])])});if(zb)out+='<g class="sc-zbase" aria-hidden="true">'+zb+'</g>'}
   S.list.forEach(function(i){
     var bx=i.bx,o=i.o,g,s;
     if(i.k==="zone"){var zc=Q(bx[0],bx[1],bx[2]),zg=i.label&&!i.zpin?zlab(i,u):null,lx=zg?(zg.tx+ox).toFixed(1):0,ly=zg?(zg.ty+oy).toFixed(1):0,la=zg?zg.a:"";
