@@ -5,7 +5,7 @@ description: "Alex's Ops Console visual system. Use for ANY visual output: web p
 
 # Ops Console design system
 
-Version 2.3 (2026-11-30). Changelog at the end.
+Version 2.5 (2026-12-02). Changelog at the end.
 
 ## Asking
 
@@ -406,6 +406,8 @@ Three jobs, three palettes. The Charts section has the forms and marks; these ar
 
 ## Diagrams
 
+For an isometric illustration of a system (stacked layers, agents at work, a hero scene, a scene over a photograph), load the `ops-console-scenes` skill. Use the diagram language below when a reader must trace exact relationships.
+
 - **Nodes** (surface fill, 1.2px solid stroke, mono 12px label, optional 9.5px uppercase kind underneath):
   - Service: rectangle, 3px radius.
   - Data store: rectangle with a 3px bottom edge.
@@ -446,6 +448,7 @@ The system stays flat. Anything that floats above the page gets: surface fill, a
 - **Checkbox:** 18px square, 3px radius, solid line border; checked = text-colored fill with a background-colored check. **Radio:** 18px circle; selected = signal dot inside.
 - **Date picker:** input shows ISO `YYYY-MM-DD` in mono with a calendar icon; the popover is an overlay with a 7-column mono grid, today in a dashed ring, selected day an inverted pill, other-month days faded.
 - **File upload:** dashed drop zone on sunken with an upload icon, `Drop a file or browse`, and the limits in muted text; each file is a row with name, size and a status pill.
+- **Figure card:** a panel (surface, dashed line, 3px radius) for one drawing: scene, diagram or chart. Label type in the four corners: `Fig n` top left, title top right, a note bottom left, a live readout bottom right in ui type. The `ops-console-scenes` skill ships it as `.fig`.
 - **Steps:** numbered circles joined by a dashed line; done = text-colored fill with a check, current = 2px signal ring with the number in signal-ink, upcoming = dashed ring and muted label.
 
 ## Logos and co-branding
@@ -598,7 +601,7 @@ On screens, motion is part of the system. Alex likes purposeful motion: build it
 - Distances are short: 4 to 12px. Scale only between 0.98 and 1. Rotation only for a disclosure arrow (90 degrees).
 - Exits use the `in` curve and run about a third faster than the matching entrance.
 - Entrance motion runs once. Only the Live job loops.
-- Budget per view: one type-on, at most two looping elements in sight, entrance choreography finished within 500ms (the title's type-on may take up to 700ms), and nothing that blocks a click.
+- Budget per view: one type-on, at most two looping elements in sight (an isometric scene counts as one and keeps its own loop budget, set in `ops-console-scenes`), entrance choreography finished within 500ms (the title's type-on may take up to 700ms), and nothing that blocks a click.
 - The page must be complete and readable with no motion at all. Write the resting state first; animations play from it with `animation-fill-mode: both`. Never leave content at opacity 0 waiting for a script.
 
 ### Patterns
@@ -732,6 +735,8 @@ Write like a careful operator's log: short, literal, low drama. Labels are nouns
 
 ## Changelog
 
+- **2.5 (2026-12-02):** figure card component; a scene counts as one looping element. `ops-console-scenes` 1.2 now takes its type, lines, status, overlays and timings from this skill.
+- **2.4 (2026-12-02):** pointer to the `ops-console-scenes` skill for isometric scenes and photo blending.
 - **2.3 (2026-11-30):** chart system: form picker, nine-part anatomy, mark specs, 22 chart types (core, small figures, ops, flow), four states, access rules. Gridlines change from dashed to solid so that dashes can mean threshold or plan.
 - **2.2 (2026-11-29):** theme toggle on every web page: sun and moon icon button with draw motion, circular page reveal, system-following behavior, placement rules and the full snippet.
 - **2.1 (2026-11-29):** motion system: four jobs, duration and easing tokens, limits, signature patterns (type-on, boot sequence, count-up, chart draw, LED pulse, marching dashes, row flash, overlay and control motion, log-stream loading), rules per medium and reduced motion. Replaces the old "motion is minimal" rule.
