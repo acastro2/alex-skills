@@ -98,7 +98,7 @@ export function startVerify(env: Env): { context: string; workerId: string } | n
   if (!isGeneral(i.agent) || ev.failed || (typeof i.sessionID === "string" && i.sessionID)) return null
   try {
     const pending = db
-      .query("select id, acceptance from workers where parent_session_id = ? and last_activity is null order by id")
+      .query("select id, acceptance from workers where parent_session_id = ? and worker_session_id is null and last_activity is null order by id")
       .all(ev.session) as WorkerRow[]
     const mine = parseAcceptance(String(i.prompt ?? ""))
     const row = pending.find((w) => w.acceptance === JSON.stringify(mine)) ?? pending[0]
