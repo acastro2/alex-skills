@@ -84,6 +84,11 @@ POLICY: dict[str, Policy] = {
     # untangle-codebase is copied from caldoai/skills and refreshed from it: a local restyle is
     # undone by the next pull, so the style rules skip it.
     "untangle-codebase": Policy(upstream=frozenset({"SKILL.md"})),
+    # logo-design is copied from kaankiziltug/logo-design-skill and refreshed from it: a local
+    # restyle is undone by the next pull, so the style rules skip it.
+    "logo-design": Policy(
+        upstream=frozenset({"SKILL.md", "references/", "scripts/", "templates/", "assets/", "LICENSE", "TRADEMARKS.md"})
+    ),
     # archeologist points at the m365 CLI reference, which lives in the m365 skill, and
     # ships its Jev gates as a reference loaded alone.
     "archeologist": Policy(
