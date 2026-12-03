@@ -274,3 +274,18 @@ test("cross-session listener claim: B gets no row and cannot kill A's live liste
   await endSessionProcesses(db, "sessA", Date.now(), false)
   await waitFor(() => (procInfo(server.pid) === null ? true : null), 2000)
 })
+
+test("keep_process records the live start time and command hash, so the strict pid-reuse check applies (K1)", async () => {
+  const { keepProcess } = await import("../src/worktree/lifecycle.ts")
+  upsertSession(db, { id: "s-keep", tool: "claude", cwd: dir })
+  const child = track(Bun.spawn(["sleep", "30"], { stdout: "ignore", stderr: "ignore" }))
+  const info = await waitFor(() => procInfo(child.pid))
+  keepProcess(db, { session: "s-keep", pid: child.pid, command: "dev server", keep: false })
+  const row = db.query("select started_at from processes where session_id = 's-keep' and pid = ?").get(child.pid) as { started_at: number }
+  expect(Math.abs(row.started_at - info.startMs)).toBeLessThanOrEqual(1500)
+  const reg = db.query("select data_json from journal where session_id = 's-keep' and event = 'process.registered'").get() as { data_json: string } | null
+  expect(reg && JSON.parse(reg.data_json)).toMatchObject({
+    pid: child.pid,
+    cmdHash: createHash("sha256").update(info.cmd).digest("hex").slice(0, 16),
+  })
+})

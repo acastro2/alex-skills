@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve, sep } from "node:path"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { ulid } from "../ledger/ulid.ts"
 import { writeLive } from "./handoff.ts"
+import { hash, procInfo } from "../policies/processes.ts"
 
 export type Git = (args: string[], cwd: string) => { ok: boolean; out: string; err: string }
 
@@ -321,11 +322,14 @@ export function keepProcess(
           id,
         )
       } else {
+        // Record the live identity, so session.end and the janitor check pid reuse strictly (FMEA K1), not by a loose command match.
+        const cur = procInfo(a.pid)
         id = Number(
           db
             .query("insert into processes(session_id, pid, command, port, keep, started_at) values(?, ?, ?, ?, ?, ?)")
-            .run(a.session, a.pid, a.command ?? null, a.port ?? null, keep, Date.now()).lastInsertRowid,
+            .run(a.session, a.pid, a.command ?? cur?.cmd.slice(0, 300) ?? null, a.port ?? null, keep, cur?.startMs ?? Date.now()).lastInsertRowid,
         )
+        if (cur) append(db, { session_id: a.session, event: "process.registered", data: { pid: a.pid, port: a.port ?? null, cmdHash: hash(cur.cmd), startMs: cur.startMs } })
       }
       append(db, { session_id: a.session, event: "process.keep", data: { pid: a.pid, keep: a.keep, command: a.command, port: a.port } })
       return { id, keep: a.keep }

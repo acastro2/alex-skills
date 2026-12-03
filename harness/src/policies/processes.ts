@@ -27,7 +27,7 @@ const CMD_PORT = /(?:http\.server\s+|--port[= ]|--listen[= ]|\s-p\s*|(?:localhos
 const OUT_PID = [/\bpid[:=\s#]+(\d{2,7})\b/gi, /^\[\d+\]\s+(\d{2,7})\s*$/gm]
 const LONE_PID = /^\s*(\d{2,7})\s*$/gm // only with `$!` in the command
 
-const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16)
+export const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16)
 
 export interface Proc {
   cmd: string
