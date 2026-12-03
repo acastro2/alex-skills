@@ -11,6 +11,7 @@ export interface ShellCtx {
   repoRoot?: string | null
   allowRoots: string[]
   isTrackedOrIgnored?: (absPath: string) => boolean
+  isMergedRemote?: (remote: string, branch: string) => boolean
   branch?: string // current branch of the repo at cwd; unknown means every `git merge` is denied
   only?: readonly string[] // run only these rule ids (guard-lite)
 }
@@ -220,10 +221,33 @@ function gitCmd(argv: string[]) {
   return { sub: argv[i], rest: argv.slice(i + 1), dirChanged }
 }
 
-function destructiveGit(P: Parsed, line: string): boolean {
-  for (const c of P.commands) {
+const PUSH_VAL_FLAGS = set("--repo", "--receive-pack", "--exec", "-o", "--push-option", "--recurse-submodules")
+const isProtectedRemoteBranch = (b: string) => b === "main" || b === "master" || b === "HEAD"
+
+// Branches deleted by a delete-only `git push` (`--delete`/`-d` or `:branch`), or null if unsafe/unparseable.
+function safeDeletePush(rest: string[], before: string[], delFlag: boolean, colonRef: boolean): { remote: string; branches: string[] } | null {
+  if (delFlag && colonRef) return null
+  if (before.some((a) => a === "--all" || a === "--branches" || a === "--tags" || a === "--prune" || a === "--repo" || a.startsWith("--repo="))) return null
+  const pos = positionals(rest, PUSH_VAL_FLAGS)
+  if (pos.length < 2) return null
+  const [remote, ...specs] = pos
+  if (!remote || remote.startsWith("-") || remote.includes("..")) return null
+  const raw = delFlag ? specs : specs.filter((s) => s.length > 1 && s[0] === ":").map((s) => s.slice(1))
+  if (!raw.length) return null
+  const branches: string[] = []
+  for (const r of raw) {
+    if (!r || r.includes(":")) return null
+    const b = r.startsWith("refs/heads/") ? r.slice("refs/heads/".length) : r
+    if (!b || b.startsWith("-") || b.startsWith("refs/") || b.includes("..") || /[*?[\s\\]/.test(b) || isProtectedRemoteBranch(b)) return null
+    branches.push(b)
+  }
+  return { remote, branches }
+}
+
+function destructiveGit(P: Parsed, line: string, ctx: ShellCtx): boolean {
+  for (const [n, c] of P.commands.entries()) {
     if (c[0] !== "git") continue
-    const { sub, rest } = gitCmd(c)
+    const { sub, rest, dirChanged } = gitCmd(c)
     const before = beforeDD(rest)
     switch (sub) {
       case "filter-branch":
@@ -242,17 +266,31 @@ function destructiveGit(P: Parsed, line: string): boolean {
         break
       case "clean":
         return true
-      case "push":
-        if (
+      case "push": {
+        const hardDeny =
           before.some(
             (a) =>
               // --force-with-lease is allowed: it refuses to overwrite commits it has not seen.
-              a === "--force" || (a.startsWith("--force-") && !a.startsWith("--force-with-lease")) || a === "--mirror" || a === "--delete" || /^-[A-Za-z]*[fd][A-Za-z]*$/.test(a),
+              a === "--force" || (a.startsWith("--force-") && !a.startsWith("--force-with-lease")) || a === "--mirror",
           ) ||
-          rest.some((a) => a.length > 1 && (a[0] === "+" || a[0] === ":"))
-        )
-          return true
+          hasShort(before, "f") ||
+          rest.some((a) => a.length > 1 && a[0] === "+")
+        if (hardDeny) return true
+        const delFlag = before.includes("--delete") || hasShort(before, "d")
+        const colonRef = rest.some((a) => a.length > 1 && a[0] === ":")
+        if (!delFlag && !colonRef) break
+        const eff = effectiveCwd(P.dirs[n], ctx)
+        if (!ctx.isMergedRemote || dirChanged || eff === null || path.resolve(eff) !== path.resolve(ctx.cwd)) return true
+        const del = safeDeletePush(rest, before, delFlag, colonRef)
+        if (!del || !del.branches.every((b) => ctx.isMergedRemote!(del.remote, b))) return true
         break
+      }
+      case "worktree": {
+        if (before[0] !== "remove") break
+        const args = before.slice(1)
+        if (args.some((a) => a === "--force" || a.startsWith("--force=")) || hasShort(args, "f")) return true
+        break
+      }
       case "checkout":
         if (rest.includes(".") || before.includes("--force") || hasShort(before, "f")) return true
         break
@@ -655,7 +693,7 @@ export function checkShell(line: string, ctx: ShellCtx): ShellHit | null {
     ["harness-self", () => P.decodedShell, DECODED_MSG],
     ["ledger-write", () => ledgerWrite(writesOf(), ctx) || codeIs("ledger-write")()],
     ["harness-config-write", () => harnessConfigWrite(writesOf(), ctx)],
-    ["destructive-git", () => destructiveGit(P, line)],
+    ["destructive-git", () => destructiveGit(P, line, ctx)],
     ["merge-in-shell", () => mergeInShell(P, ctx) || codeIs("merge-in-shell")()],
     ["recursive-delete", () => recursiveDelete(P, ctx)],
     [
