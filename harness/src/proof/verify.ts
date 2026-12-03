@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, relative } from "node:path"
+import { basename, join, relative } from "node:path"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { ulid } from "../ledger/ulid.ts"
 import { digestOf, type Bundle, type Rerun, type Verdict, type Verified } from "./bundle.ts"
@@ -38,6 +38,34 @@ function gitOk(cwd: string, ...args: string[]): string {
 
 const lines = (s: string) => s.split("\n").filter(Boolean)
 const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("hex")
+
+const TRIVIAL_CMD = /^\s*(?:true|:|exit\s+0|(?:echo|printf)(?:\s.*)?)\s*$/
+const isTrivial = (cmd: string): boolean => !/[;&|]/.test(cmd) && TRIVIAL_CMD.test(cmd)
+
+const RUNNER_CONFIG = /^(?:package\.json|bunfig\.toml|Makefile|pytest\.ini|pyproject\.toml|(?:vitest|jest)\.config\..+)$/
+
+function changedRunnerConfigs(cwd: string, base: string, head: string): string[] {
+  const out: string[] = []
+  for (const line of lines(gitOk(cwd, "-c", "core.quotepath=false", "diff", "--raw", "--no-renames", `${base}..${head}`))) {
+    const m = /^:(\d+)\s+(\d+)\s+\S+\s+\S+\s+\S+\t(.+)$/.exec(line)
+    if (!m) continue
+    const [, oldMode, newMode, file] = m
+    const name = basename(file)
+    const execVerify = name === "verify" && [oldMode, newMode].some((mode) => mode === "100755" || mode === "120000")
+    if (RUNNER_CONFIG.test(name) || execVerify) out.push(file)
+  }
+  return out
+}
+
+function verdictOf(clean: boolean, reruns: Rerun[], commands: string[], configChanged: string[] = []): Verified {
+  if (!reruns.length) return { clean, reruns, verdict: "partial", reason: "no acceptance commands" }
+  if (!reruns.every((r) => r.exit === 0)) return { clean, reruns, verdict: "red" }
+  const reasons: string[] = []
+  const checked = commands.length ? commands : reruns.map((r) => r.command)
+  if (checked.every(isTrivial)) reasons.push("trivial acceptance")
+  if (configChanged.length) reasons.push(`runner config changed: ${configChanged.join(", ")}`)
+  return reasons.length ? { clean, reruns, verdict: "partial", reason: reasons.join("; ") } : { clean, reruns, verdict: "green" }
+}
 
 function blob(cwd: string, rev: string, path: string): string | null {
   const p = Bun.spawnSync(["git", "show", `${rev}:${path}`], { cwd, stdout: "pipe", stderr: "pipe" })
@@ -195,9 +223,8 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
   if (git(o.cwd, "rev-parse", "--is-inside-work-tree").code !== 0) {
     const reruns: Rerun[] = []
     for (const c of o.commands) reruns.push({ ...(await runCommand(c, o.cwd)), command: c })
-    const verdict: Verdict = !reruns.length ? "partial" : reruns.every((r) => r.exit === 0) ? "green" : "red"
-    const verified: Verified = { clean: true, reruns, verdict, ...(reruns.length ? {} : { reason: "no acceptance commands" }) }
-    return store(db, o, "", verdict, { base_sha: null, head_sha: null, no_git: true, cwd: o.cwd }, verified)
+    const verified = verdictOf(true, reruns, o.commands)
+    return store(db, o, "", verified.verdict, { base_sha: null, head_sha: null, no_git: true, cwd: o.cwd }, verified)
   }
   // A recorded base can be gone from this repo (a rebase, a gc, a fetch that pruned it). Verify against HEAD then
   // and name the gap, instead of reporting the worker red for a base that is no longer there.
@@ -261,9 +288,8 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
     rmSync(tmp, { recursive: true, force: true })
   }
 
-  const verified: Verified = reruns.length
-    ? { clean, reruns, verdict: reruns.every((r) => r.exit === 0) ? "green" : "red" }
-    : { clean, reruns, verdict: "partial", reason: "no acceptance commands" }
+  const configChanged = base ? changedRunnerConfigs(o.cwd, base, head) : []
+  const verified = verdictOf(clean, reruns, o.commands, configChanged)
   return store(db, o, head, verified.verdict, did, verified)
 }
 

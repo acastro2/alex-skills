@@ -63,7 +63,7 @@ test("verify with a base the repo no longer has is green and names the gap, not 
   const b = await verify(db, {
     session: "s1",
     cwd: r,
-    commands: ["true"],
+    commands: ["test -e .git"],
     baseSha: "0123456789abcdef0123456789abcdef01234567",
     testGlobs: ["*.test.ts"],
   })

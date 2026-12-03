@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { openLedger } from "../src/ledger/db.ts"
+import { TEST_GLOBS } from "../src/policies/worker.ts"
 import { pushGate } from "../src/proof/gate.ts"
 import { verify } from "../src/proof/verify.ts"
 
@@ -51,7 +52,7 @@ afterEach(() => {
 describe("verify", () => {
   test("a passing command gives a green bundle and a git note", async () => {
     const head = commit({ "a.txt": "a" })
-    const b = await ver({ commands: ["echo ok"] })
+    const b = await ver({ commands: ["test -f a.txt"] })
     expect(b.verdict).toBe("green")
     expect(b.headSha).toBe(head)
     expect(g(repo, "notes", "--ref=harness", "show", "HEAD")).toBe(`Verified: green ${b.id}`)
@@ -80,6 +81,34 @@ describe("verify", () => {
     const b = await ver({ commands: ["sh tests/t.sh"], baseSha: base, testGlobs: ["tests/**"] })
     expect(b.verdict).toBe("green") // only the base version passes
     expect(b.did.tests_changed).toEqual(["tests/t.sh"])
+  })
+
+  test("nested test edit is restored from base and package.json edit gives partial", async () => {
+    const base = commit({
+      "code.txt": "right",
+      "sub/tests/helper.sh": "grep -q right code.txt\n",
+      "package.json": '{"name":"x"}\n',
+    })
+    commit({ "sub/tests/helper.sh": "grep -q WRONGMARK code.txt\n" }, "worker edits nested test")
+    const restored = await ver({ commands: ["sh sub/tests/helper.sh"], baseSha: base, testGlobs: TEST_GLOBS })
+    expect(restored.verdict).toBe("green")
+    expect(restored.did.tests_changed).toEqual(["sub/tests/helper.sh"])
+
+    commit({ "package.json": '{"name":"x","scripts":{"test":"exit 0"}}\n' }, "worker edits runner config")
+    const cfg = await ver({ commands: ["sh sub/tests/helper.sh", "grep -q 'exit 0' package.json"], baseSha: base, testGlobs: TEST_GLOBS })
+    expect(cfg.verdict).toBe("partial")
+    expect(cfg.verified.reason).toContain("package.json")
+  })
+
+  test("trivial acceptance commands give partial while compound commands stay real", async () => {
+    commit({ "a.txt": "a" })
+    const b = await ver({ commands: ["true"] })
+    expect(b.verdict).toBe("partial")
+    expect(b.verified.reason).toBe("trivial acceptance")
+    expect(pushGate(db, { cwd: repo, command: "git push origin main" })).toMatchObject({ ruleId: "push-gate" })
+
+    const compound = await ver({ commands: ["echo ok && test -f a.txt"] })
+    expect(compound.verdict).toBe("green")
   })
 
   // Terminal work: no repo, so verify checks the end state where it is.
@@ -116,7 +145,7 @@ describe("pushGate", () => {
 
   test("allows a green bundle to main", async () => {
     commit({ "b.txt": "b" })
-    expect((await ver({ commands: ["true"] })).verdict).toBe("green")
+    expect((await ver({ commands: ["test -f b.txt"] })).verdict).toBe("green")
     expect(push("git push origin main")).toBeNull()
   })
 

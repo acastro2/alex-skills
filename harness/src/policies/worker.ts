@@ -10,7 +10,7 @@ import { git, hit, q1, type Env, type Out } from "./util.ts"
 import { isGeneral, isReadOnly } from "./spawn.ts"
 import { agentOf } from "./staleworker.ts"
 
-export const TEST_GLOBS = ["tests/**", "**/*.test.*", "**/test_*.py"]
+export const TEST_GLOBS = ["tests/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*", "**/test_*.py", "**/*_test.*", "**/conftest.py"]
 
 interface WorkerRow {
   id: string
