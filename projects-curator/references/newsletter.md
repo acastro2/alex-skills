@@ -274,3 +274,5 @@ Each check below prevents a real miss from a past issue:
 4. **Test Copy for Outlook inside the Hub viewer.** Because the viewer runs in a sandboxed iframe without clipboard permission, the async clipboard call fails there and the `execCommand("copy")` fallback does the copy. Test it inside that frame, never on the bare file.
 5. **Check phone width.** Confirm long URLs in text wrap cleanly at 393 px so nothing gets cut off.
 6. **Wait for the new size after an upload.** Confirm the new size before announcing the page is live, because the artifact store can report the old size for up to a minute.
+7. **Paste the email into real Outlook, in light and dark mode.** Outlook dark mode recolors backgrounds but not images, so the email puts no icons on dark strips: an icon there shows as a white or dark square. The email is fluid up to 960 px, because a fixed 680 px column looks tiny in a wide compose pane.
+8. **Open Outlook on `outlook.cloud.microsoft`.** The compose link on `outlook.office.com` lands on a sign-in page when the session lives on the new domain.
