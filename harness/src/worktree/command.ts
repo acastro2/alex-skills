@@ -811,7 +811,7 @@ export async function approveCommand(
     // will happen comes first and the verbatim command right under it.
     // A command with no special reading falls back to "gh <subcommand>", which only repeats the command line: skip it.
     const head = reading.startsWith("gh ") ? "" : `${reading}\n`
-    message = `${head}${trimmed}` + (why ? `\nWhy: ${why}` : "")
+    message = `${head}${trimmed}`
   } else if (tok.argv[0] === "git") {
     const parsed = parseGitCommand(a.command)
     if (!parsed.ok) return { ok: false, message: `Refused: ${parsed.reason}.` }
@@ -821,7 +821,7 @@ export async function approveCommand(
     repo = parsed.repo
     isGit = true
     const detailBlock = prep.details.length ? `\n${prep.details.join("\n")}` : ""
-    message = `${prep.reading}\n${trimmed}${detailBlock}` + (why ? `\nWhy: ${why}` : "")
+    message = `${prep.reading}\n${trimmed}${detailBlock}`
   } else {
     return { ok: false, message: "Refused: first word must be `gh` or `git`." }
   }
@@ -830,7 +830,9 @@ export async function approveCommand(
     ? gh.prTarget
     : null
 
-  let approvedMessage = message
+  // The why goes first: Alex reads the reason before the command (2026-12-03).
+  const withWhy = (m: string) => (why ? `Why: ${why}\n${m}` : m)
+  let approvedMessage = withWhy(message)
   let tokenId: string | undefined
   const clientName = server?.getClientVersion()?.name
   if (questionToolClient(clientName)) {
@@ -848,7 +850,7 @@ export async function approveCommand(
         kind: "merge",
         target,
         header: "Run command",
-        question: message,
+        question: withWhy(message),
         options: [
           { label: "Yes, run it", description: "Runs this exact command once, now." },
           { label: "No", description: "Nothing runs." },
@@ -866,7 +868,7 @@ export async function approveCommand(
       if (ci.kind === "refuse") return { ok: false, message: ci.message }
       if (ci.kind === "warn") message = `${ci.line}\n${message}`
     }
-    const res = await elicitConfirm(server, message, "Yes, run it")
+    const res = await elicitConfirm(server, withWhy(message), "Yes, run it")
     const manualFallback = `Could not ask Alex directly. He can run it himself: ! ${trimmed}`
 
     if (res.status === "unsupported") return { ok: false, message: manualFallback }
