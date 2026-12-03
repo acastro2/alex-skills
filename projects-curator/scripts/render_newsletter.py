@@ -1617,7 +1617,7 @@ def _render_artifact(
   function legacyCopyHtml(htmlStr,plainStr,returnFocus){
     var div=document.createElement("div");
     div.style.position="fixed"; div.style.top="-9999px"; div.style.left="-9999px";
-    div.style.opacity="0"; div.style.pointerEvents="none";
+    div.style.width="960px"; div.style.opacity="0"; div.style.pointerEvents="none";
     div.textContent=plainStr||" ";
     document.body.appendChild(div);
     var handled=false;
@@ -1788,7 +1788,7 @@ a:focus-visible, button:focus-visible {{ outline: 2px solid var(--signal); outli
   display: flex; align-items: center; justify-content: space-between; gap: 16px;
 }}
 .topbar-brand {{
-  display: flex; align-items: center; gap: 10px; min-width: 0;
+  display: flex; align-items: center; gap: 10px; min-width: 0; flex: none;
   font: 500 .75rem/1.2 var(--mono); letter-spacing: .08em; text-transform: uppercase;
 }}
 .topbar-title {{
@@ -1802,9 +1802,9 @@ a:focus-visible, button:focus-visible {{ outline: 2px solid var(--signal); outli
   width: 8px; height: 8px; border-radius: 999px; background: var(--signal); flex: none;
 }}
 .topbar-meta {{ color: var(--muted); white-space: nowrap; }}
-.topbar-nav {{ display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }}
+.topbar-nav {{ display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; }}
 .nav-pill {{
-  display: inline-flex; align-items: center; min-height: 28px; padding: 5px 10px; border-radius: 999px;
+  display: inline-flex; align-items: center; min-height: 28px; padding: 5px 10px; border-radius: 999px; white-space: nowrap;
   border: 1px solid transparent; color: var(--muted); text-decoration: none;
   font: 500 .7rem/1 var(--mono); letter-spacing: .06em; text-transform: uppercase;
   transition: color var(--t-instant) var(--e-out), border-color var(--t-instant) var(--e-out);
@@ -2158,9 +2158,12 @@ a.stat-link:hover {{ border-color: var(--signal); }}
   to {{ clip-path: circle(150vmax at var(--vx, 100%) var(--vy, 0)); }}
 }}
 
+@media (max-width: 1100px) {{
+  .topbar-nav {{ display: none; }}
+}}
+
 @media (max-width: 760px) {{
   .card-grid {{ grid-template-columns: 1fr; }}
-  .topbar-nav {{ display: none; }}
 }}
 
 @media (max-width: 520px) {{
@@ -2311,6 +2314,42 @@ a.stat-link:hover {{ border-color: var(--signal); }}
 """
 
 
+def _image_width(path: Path) -> int | None:
+    try:
+        head = path.read_bytes()
+    except OSError:
+        return None
+    if len(head) >= 24 and head[:8] == b"\x89PNG\r\n\x1a\n":
+        return int.from_bytes(head[16:20], "big")
+    if len(head) >= 10 and head[:6] in (b"GIF87a", b"GIF89a"):
+        return int.from_bytes(head[6:8], "little")
+    if len(head) >= 4 and head[:2] == b"\xff\xd8":
+        i = 2
+        n = len(head)
+        while i + 4 <= n:
+            if head[i] != 0xFF:
+                break
+            while i < n and head[i] == 0xFF:
+                i += 1
+            if i >= n:
+                break
+            marker = head[i]
+            i += 1
+            if marker in (0xD8, 0xD9, 0x01) or 0xD0 <= marker <= 0xD7:
+                continue
+            if i + 2 > n:
+                break
+            seg_len = int.from_bytes(head[i : i + 2], "big")
+            if seg_len < 2 or i + seg_len > n:
+                break
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                if seg_len >= 7:
+                    return int.from_bytes(head[i + 5 : i + 7], "big")
+                break
+            i += seg_len
+    return None
+
+
 def _email_chip(
     text_html: str,
     border_color: str,
@@ -2322,7 +2361,7 @@ def _email_chip(
     return (
         f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:{margin};">'
         f'<tr><td class="{cls}" style="border:1px solid {border_color};padding:2px 8px;'
-        f'font-family:{mono};font-size:11px;line-height:15px;font-weight:700;'
+        f'font-family:{mono};font-size:12px;line-height:16px;font-weight:700;'
         f'letter-spacing:0.6px;text-transform:uppercase;color:{text_color};">'
         f"{text_html}</td></tr></table>"
     )
@@ -2342,7 +2381,7 @@ def _render_email_parts(
     mono = "Consolas,Menlo,'Courier New',monospace"
     sans = "'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,Helvetica,Arial,sans-serif"
     inline_code_style = (
-        f"font-family:{mono};font-size:13px;background-color:#F0F0ED;"
+        f"font-family:{mono};font-size:14px;background-color:#F0F0ED;"
         "color:#141414;padding:1px 4px;border:1px solid #C4C4BF;"
     )
     link_style = f"color:{ink_l};text-decoration:underline;"
@@ -2388,14 +2427,16 @@ def _render_email_parts(
         )
 
     def email_img(path: Path, alt: str, caption: str | None = None, link_url: str | None = None) -> str:
+        nat_w = _image_width(path)
+        max_w = min(nat_w, 900) if nat_w and nat_w > 0 else 900
         tag = (
-            f'<img src="{img_src(path)}" alt="{_esc(alt)}" width="800" '
-            'style="display:block;width:100%;max-width:800px;height:auto;border:1px solid #C4C4BF;margin-top:12px;">'
+            f'<img src="{img_src(path)}" alt="{_esc(alt)}" width="100%" '
+            f'style="display:block;width:100%;max-width:{max_w}px;height:auto;border:1px solid #C4C4BF;margin-top:12px;">'
         )
         if link_url:
             tag = f'<a href="{_esc(link_url)}" target="_blank" rel="noopener">{tag}</a>'
         cap = (
-            f'<p class="nl-tm" style="margin:6px 0 0 0;font-family:{mono};font-size:12px;line-height:18px;color:#575757;">'
+            f'<p class="nl-tm" style="margin:6px 0 0 0;font-family:{mono};font-size:13px;line-height:19px;color:#575757;">'
             f"{_esc(caption)}</p>"
             if caption
             else ""
@@ -2412,7 +2453,7 @@ def _render_email_parts(
             for s in sources
         )
         return (
-            f'<p class="nl-tm" style="margin:10px 0 0 0;font-family:{mono};font-size:12px;line-height:18px;color:#575757;">'
+            f'<p class="nl-tm" style="margin:10px 0 0 0;font-family:{mono};font-size:13px;line-height:19px;color:#575757;">'
             f"Source: {links}</p>"
         )
 
@@ -2518,21 +2559,20 @@ def _render_email_parts(
 
     rows: list[str] = []
 
-    mh_icon = email_icon(data.get("masthead_icon"), ink_l, size=16, v_align="-3px")
     heading_main = _esc(data["title"]) if data.get("title") else pub
     eyebrow_left = (
-        f'{mh_icon}{pub.upper()}{num_bit} &middot; {issue_upper} &middot; {date_human_upper}'
+        f'{pub.upper()}{num_bit} &middot; {issue_upper} &middot; {date_human_upper}'
         if data.get("title")
-        else f'{mh_icon}<span class="nl-sig" style="color:{sig_l};">&#9679;</span> ISSUE {issue_upper}{num_bit} &middot; {date_human_upper}'
+        else f'<span class="nl-sig" style="color:{sig_l};">&#9679;</span> ISSUE {issue_upper}{num_bit} &middot; {date_human_upper}'
     )
     rows.append(
         '<tr><td bgcolor="#F5F5F2" class="nl-head" '
         f'style="background-color:#F5F5F2;border-top:3px solid {sig_l};border-bottom:1px solid #141414;padding:22px 24px;">'
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
-        f'<td class="nl-tm" valign="bottom" style="font-family:{mono};font-size:11px;line-height:16px;letter-spacing:1px;text-transform:uppercase;color:#575757;">'
+        f'<td class="nl-tm" valign="bottom" style="font-family:{mono};font-size:12px;line-height:17px;letter-spacing:1px;text-transform:uppercase;color:#575757;">'
         f"{eyebrow_left}"
         "</td>"
-        f'<td class="nl-tm" valign="bottom" align="right" style="font-family:{mono};font-size:11px;line-height:16px;color:#575757;">{date_iso}</td>'
+        f'<td class="nl-tm" valign="bottom" align="right" style="font-family:{mono};font-size:12px;line-height:17px;color:#575757;">{date_iso}</td>'
         "</tr></table>"
         f'<h1 class="nl-tp" style="margin:8px 0 0 0;font-family:{mono};font-size:24px;line-height:30px;font-weight:700;color:#141414;">'
         f'<span class="nl-sig" style="color:{sig_l};">&gt; </span>{heading_main}'
@@ -2546,12 +2586,12 @@ def _render_email_parts(
             '<tr><td bgcolor="#F5F5F2" class="nl-bar" '
             'style="background-color:#F5F5F2;border-bottom:1px dashed #141414;padding:10px 24px;">'
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
-            f'<td class="nl-tm nl-stack" style="font-family:{mono};font-size:12px;line-height:18px;letter-spacing:0.6px;text-transform:uppercase;color:#575757;">'
+            f'<td class="nl-tm nl-stack" style="font-family:{mono};font-size:13px;line-height:19px;letter-spacing:0.6px;text-transform:uppercase;color:#575757;">'
             "WEB EDITION // INTERACTIVE OPS CONSOLE"
             "</td>"
             '<td align="right" class="nl-stack">'
             f'<a href="{art_url}" class="nl-link" target="_blank" rel="noopener" '
-            f'style="font-family:{mono};font-size:12px;line-height:18px;font-weight:700;color:{ink_l};text-decoration:underline;">'
+            f'style="font-family:{mono};font-size:13px;line-height:19px;font-weight:700;color:{ink_l};text-decoration:underline;">'
             "Read full web edition &rarr;</a>"
             "</td>"
             "</tr></table>"
@@ -2569,12 +2609,12 @@ def _render_email_parts(
     intro_parts = []
     if data.get("intro"):
         intro_parts.append(
-            f'<p class="nl-tp" style="margin:0 0 10px 0;font-family:{sans};font-size:15px;line-height:24px;color:#141414;">'
+            f'<p class="nl-tp" style="margin:0 0 10px 0;font-family:{sans};font-size:16px;line-height:25px;color:#141414;">'
             f'{prose(data["intro"])}</p>'
         )
     if summary_line:
         intro_parts.append(
-            f'<p class="nl-tm" style="margin:0;font-family:{mono};font-size:11px;line-height:16px;'
+            f'<p class="nl-tm" style="margin:0;font-family:{mono};font-size:12px;line-height:17px;'
             f'letter-spacing:0.8px;text-transform:uppercase;color:#575757;">IN THIS ISSUE // {summary_line}</p>'
         )
     if intro_parts:
@@ -2587,7 +2627,6 @@ def _render_email_parts(
     # 1. Notice
     if data.get("notice"):
         nt = data["notice"]
-        n_ico = email_icon(nt.get("icon"), "#FFFFFE", size=16, v_align="-3px")
         n_date = f' <span style="color:#F5C9B8;">// {_esc(nt["date"])}</span>' if nt.get("date") else ""
         facts_block = ""
         if nt.get("facts"):
@@ -2596,8 +2635,8 @@ def _render_email_parts(
                 f'<td width="{w_pct}%" valign="top" bgcolor="#FFFFFE" class="nl-panel nl-stack" '
                 'style="background-color:#FFFFFE;border:1px dashed #D8A08A;padding:10px 12px;">'
                 f'{email_icon(f.get("icon"), "#A22B00", size=18, v_align="-4px")}'
-                f'<span style="font-family:{mono};font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#A22B00;">{_esc(f["title"])}</span><br>'
-                f'<span class="nl-tm" style="font-family:{sans};font-size:13px;line-height:19px;color:#575757;">{prose(f["text"])}</span>'
+                f'<span style="font-family:{mono};font-size:12px;line-height:17px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#A22B00;">{_esc(f["title"])}</span><br>'
+                f'<span class="nl-tm" style="font-family:{sans};font-size:14px;line-height:21px;color:#575757;">{prose(f["text"])}</span>'
                 "</td>"
                 for f in nt["facts"]
             )
@@ -2612,11 +2651,11 @@ def _render_email_parts(
                 '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 8px 0;"><tr>'
                 '<td bgcolor="#A22B00" class="nl-btn" style="background-color:#A22B00;border:1px solid #A22B00;padding:8px 16px;">'
                 f'<a href="{_esc(nt["action_url"])}" class="nl-btn-a" target="_blank" rel="noopener" '
-                f'style="font-family:{mono};font-size:12px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#FFFFFE;text-decoration:none;">'
+                f'style="font-family:{mono};font-size:13px;line-height:17px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#FFFFFE;text-decoration:none;">'
                 f"{lbl} &rarr;</a></td></tr></table>"
             )
         n_ask = (
-            f'<p class="nl-tp" style="margin:0 0 6px 0;font-family:{sans};font-size:14px;line-height:21px;font-weight:700;color:#141414;">{prose(nt["ask"])}</p>'
+            f'<p class="nl-tp" style="margin:0 0 6px 0;font-family:{sans};font-size:16px;line-height:24px;font-weight:700;color:#141414;">{prose(nt["ask"])}</p>'
             if nt.get("ask")
             else ""
         )
@@ -2625,10 +2664,10 @@ def _render_email_parts(
             '<tr><td style="padding:18px 24px 0 24px;">'
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FBF1EC" class="nl-notice" '
             'style="background-color:#FBF1EC;border:1px solid #A22B00;">'
-            f'<tr><td bgcolor="#A22B00" class="nl-notice-strip" style="background-color:#A22B00;padding:9px 16px;font-family:{mono};font-size:11px;line-height:16px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#FFFFFE;">'
-            f'{n_ico}{_esc(nt["kind"])}{n_date}</td></tr>'
+            f'<tr><td bgcolor="#A22B00" class="nl-notice-strip" style="background-color:#A22B00;padding:9px 16px;font-family:{mono};font-size:12px;line-height:17px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#FFFFFE;">'
+            f'{_esc(nt["kind"])}{n_date}</td></tr>'
             '<tr><td style="padding:14px 16px;">'
-            f'<p class="nl-tp" style="margin:0 0 12px 0;font-family:{sans};font-size:15px;line-height:22px;font-weight:700;color:#141414;">{prose(nt["lead"])}</p>'
+            f'<p class="nl-tp" style="margin:0 0 12px 0;font-family:{sans};font-size:16px;line-height:24px;font-weight:700;color:#141414;">{prose(nt["lead"])}</p>'
             f"{facts_block}{n_btn}{n_ask}{n_src}"
             "</td></tr></table></td></tr>"
         )
@@ -2648,10 +2687,10 @@ def _render_email_parts(
                     f'<td width="{col_w}%" valign="top" class="nl-stack" style="width:{col_w}%;padding:0 4px 8px 4px;">'
                     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#F5F5F2" class="nl-panel" '
                     'style="background-color:#F5F5F2;border:1px dashed #141414;"><tr><td style="padding:10px 12px;">'
-                    f'<p class="nl-tm" style="margin:0;font-family:{mono};font-size:10px;line-height:14px;letter-spacing:0.8px;text-transform:uppercase;color:#575757;">{s_ico}{_esc(st["unit"])}</p>'
+                    f'<p class="nl-tm" style="margin:0;font-family:{mono};font-size:11px;line-height:15px;letter-spacing:0.8px;text-transform:uppercase;color:#575757;">{s_ico}{_esc(st["unit"])}</p>'
                     f'<p style="margin:4px 0 2px 0;font-family:{mono};font-size:22px;line-height:26px;font-weight:700;">'
                     f'<a href="{_esc(st["url"])}" class="nl-tp" target="_blank" rel="noopener" style="color:#141414;text-decoration:none;">{_esc(st["value"])}</a></p>'
-                    f'<p class="nl-tm" style="margin:0;font-family:{mono};font-size:11px;line-height:15px;color:#575757;">{_esc(st["caption"])}</p>'
+                    f'<p class="nl-tm" style="margin:0;font-family:{mono};font-size:12px;line-height:16px;color:#575757;">{_esc(st["caption"])}</p>'
                     "</td></tr></table></td>"
                 )
             stat_trs.append(f"<tr>{''.join(tds)}</tr>")
@@ -2672,9 +2711,9 @@ def _render_email_parts(
             '<td width="25%" valign="top" class="nl-stack" style="width:25%;padding:0 4px 8px 4px;">'
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#F5F5F2" class="nl-panel" '
             'style="background-color:#F5F5F2;border:1px dashed #C4C4BF;"><tr><td style="padding:10px 12px;">'
-            f'<p class="nl-tm" style="margin:0;font-family:{mono};font-size:10px;line-height:14px;letter-spacing:0.8px;text-transform:uppercase;color:#575757;">{_esc(label)}</p>'
+            f'<p class="nl-tm" style="margin:0;font-family:{mono};font-size:11px;line-height:15px;letter-spacing:0.8px;text-transform:uppercase;color:#575757;">{_esc(label)}</p>'
             f'<p class="nl-tp" style="margin:4px 0 2px 0;font-family:{mono};font-size:24px;line-height:28px;font-weight:700;color:#141414;">{val}</p>'
-            f'<p class="nl-tm" style="margin:0;font-family:{mono};font-size:11px;line-height:15px;color:#575757;">{_esc(sublabel)}</p>'
+            f'<p class="nl-tm" style="margin:0;font-family:{mono};font-size:12px;line-height:16px;color:#575757;">{_esc(sublabel)}</p>'
             "</td></tr></table></td>"
             for label, val, sublabel in stat_defs
             if val > 0
@@ -2691,7 +2730,6 @@ def _render_email_parts(
     if data.get("actions"):
         n_act = len(data["actions"])
         cnt_lbl = f"{n_act} {'CHANGE' if n_act == 1 else 'CHANGES'}"
-        act_ico = email_icon(icons_map.get("Do this today"), ink_l, size=16, v_align="-3px")
         act_lis: list[str] = []
         for act in data["actions"]:
             origin = _origin_of(act.get("action_url"))
@@ -2703,14 +2741,14 @@ def _render_email_parts(
                     f'style="color:{ink_l};font-weight:700;text-decoration:underline;">{lbl} &rarr;</a>'
                 )
             act_lis.append(
-                f'<li class="nl-tp" style="margin:0 0 8px 0;font-family:{sans};font-size:14px;line-height:22px;color:#141414;">'
+                f'<li class="nl-tp" style="margin:0 0 8px 0;font-family:{sans};font-size:16px;line-height:25px;color:#141414;">'
                 f'<strong>{_esc(act["title"])}</strong> {prose(act["text"], link_base_url=origin)}{link_bit}</li>'
             )
         rows.append(
             '<tr><td style="padding:18px 24px 0 24px;">'
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFE" class="nl-panel" style="background-color:#FFFFFE;border:1px dashed #141414;">'
-            f'<tr><td bgcolor="#EBEBE6" class="nl-strip" style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:7px 14px;font-family:{mono};font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
-            f'{act_ico}DO THIS TODAY // <span class="nl-strip-sig" style="color:{ink_l};">{cnt_lbl}</span></td></tr>'
+            f'<tr><td bgcolor="#EBEBE6" class="nl-strip" style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:7px 14px;font-family:{mono};font-size:12px;line-height:17px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
+            f'DO THIS TODAY // <span class="nl-strip-sig" style="color:{ink_l};">{cnt_lbl}</span></td></tr>'
             '<tr><td style="padding:14px 16px;">'
             f'<ol style="margin:0;padding-left:20px;">{"".join(act_lis)}</ol>'
             "</td></tr></table></td></tr>"
@@ -2720,21 +2758,20 @@ def _render_email_parts(
     if data["headline"]:
         hl = data["headline"]
         tag = _esc((hl["tag"] or "Featured").upper())
-        hl_ico = email_icon(icons_map.get(hl["title"]), ink_l, size=16, v_align="-3px")
         hl_origin = _origin_of(hl.get("action_url"))
         paras = [
-            f'<p class="nl-tp" style="margin:0;font-family:{sans};font-size:15px;line-height:23px;color:#141414;">{prose(hl["summary"], link_base_url=hl_origin)}</p>'
+            f'<p class="nl-tp" style="margin:0;font-family:{sans};font-size:16px;line-height:25px;color:#141414;">{prose(hl["summary"], link_base_url=hl_origin)}</p>'
         ]
         for para in hl.get("body", []):
             paras.append(
-                f'<p class="nl-tp" style="margin:10px 0 0 0;font-family:{sans};font-size:15px;line-height:23px;color:#141414;">{prose(para, link_base_url=hl_origin)}</p>'
+                f'<p class="nl-tp" style="margin:10px 0 0 0;font-family:{sans};font-size:16px;line-height:25px;color:#141414;">{prose(para, link_base_url=hl_origin)}</p>'
             )
         why_html = ""
         if hl.get("why_it_matters"):
             why_html = (
                 '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:12px 0 0 0;">'
-                f'<tr><td bgcolor="#F5F5F2" class="nl-callout nl-tp" style="background-color:#F5F5F2;border-left:3px solid {sig_l};padding:10px 12px;font-family:{sans};font-size:14px;line-height:21px;color:#141414;">'
-                f'<span class="nl-link" style="font-family:{mono};font-size:11px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:{ink_l};">WHY IT MATTERS // </span>'
+                f'<tr><td bgcolor="#F5F5F2" class="nl-callout nl-tp" style="background-color:#F5F5F2;border-left:3px solid {sig_l};padding:10px 12px;font-family:{sans};font-size:15px;line-height:23px;color:#141414;">'
+                f'<span class="nl-link" style="font-family:{mono};font-size:12px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:{ink_l};">WHY IT MATTERS // </span>'
                 f'{prose(hl["why_it_matters"])}'
                 "</td></tr></table>"
             )
@@ -2755,7 +2792,7 @@ def _render_email_parts(
                 '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:14px 0 0 0;"><tr>'
                 f'<td bgcolor="#F5F5F2" class="nl-btn" style="background-color:#F5F5F2;border:2px solid {sig_l};padding:9px 16px;">'
                 f'<a href="{_esc(hl["action_url"])}" class="nl-btn-a" target="_blank" rel="noopener" '
-                f'style="font-family:{mono};font-size:12px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:{ink_l};text-decoration:none;">'
+                f'style="font-family:{mono};font-size:13px;line-height:17px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:{ink_l};text-decoration:none;">'
                 f'<span class="nl-btn-mark" style="color:{sig_l};">$ </span>{lbl}</a>'
                 "</td></tr></table>"
             )
@@ -2773,13 +2810,13 @@ def _render_email_parts(
         src_html = email_sources(hl.get("sources", []))
         rows.append(
             '<tr><td style="padding:22px 24px 0 24px;">'
-            f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:13px;line-height:18px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
+            f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:14px;line-height:19px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
             f'<span class="nl-sig" style="color:{sig_l};">## </span>SPOTLIGHT</h2>'
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFE" class="nl-panel" style="background-color:#FFFFFE;border:1px dashed #141414;">'
-            f'<tr><td bgcolor="#EBEBE6" class="nl-strip" style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:7px 14px;font-family:{mono};font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
-            f'{hl_ico}SPOTLIGHT // <span class="nl-strip-sig" style="color:{ink_l};">{tag}</span></td></tr>'
+            f'<tr><td bgcolor="#EBEBE6" class="nl-strip" style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:7px 14px;font-family:{mono};font-size:12px;line-height:17px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
+            f'SPOTLIGHT // <span class="nl-strip-sig" style="color:{ink_l};">{tag}</span></td></tr>'
             '<tr><td style="padding:16px;">'
-            f'<h3 class="nl-tp" style="margin:0 0 8px 0;font-family:{mono};font-size:18px;line-height:24px;font-weight:700;color:#141414;">{_esc(hl["title"])}</h3>'
+            f'<h3 class="nl-tp" style="margin:0 0 8px 0;font-family:{mono};font-size:19px;line-height:25px;font-weight:700;color:#141414;">{_esc(hl["title"])}</h3>'
             + "".join(paras)
             + f"{why_html}{proof_html}{btn_html}{scene_img}{media_html}{src_html}"
             "</td></tr></table>"
@@ -2791,8 +2828,7 @@ def _render_email_parts(
         shipped_cards: list[str] = []
         for item in data["shipped"]:
             origin = _origin_of(item.get("action_url"))
-            item_ico = email_icon(icons_map.get(item["title"]), ink_l, size=16, v_align="-3px")
-            use_strip = bool(item_ico or item.get("body") or item.get("media") or item.get("scene"))
+            use_strip = bool(icons_map.get(item["title"]) or item.get("body") or item.get("media") or item.get("scene"))
             tag_line = ""
             if item.get("tag") and not use_strip:
                 tag_line = _email_chip(
@@ -2817,16 +2853,16 @@ def _render_email_parts(
             if item.get("action_url"):
                 lbl = _esc(item.get("action_label") or "Learn more")
                 cta_line = (
-                    f'<p style="margin:10px 0 0 0;font-family:{mono};font-size:12px;line-height:18px;">'
+                    f'<p style="margin:10px 0 0 0;font-family:{mono};font-size:13px;line-height:19px;">'
                     f'<a href="{_esc(item["action_url"])}" class="nl-link" target="_blank" rel="noopener" '
                     f'style="color:{ink_l};font-weight:700;text-decoration:underline;">{lbl} &rarr;</a></p>'
                 )
             paras = [
-                f'<p class="nl-tp" style="margin:0;font-family:{sans};font-size:14px;line-height:22px;color:#141414;">{prose(item["summary"], link_base_url=origin)}</p>'
+                f'<p class="nl-tp" style="margin:0;font-family:{sans};font-size:16px;line-height:25px;color:#141414;">{prose(item["summary"], link_base_url=origin)}</p>'
             ]
             for para in item.get("body", []):
                 paras.append(
-                    f'<p class="nl-tp" style="margin:10px 0 0 0;font-family:{sans};font-size:14px;line-height:22px;color:#141414;">{prose(para, link_base_url=origin)}</p>'
+                    f'<p class="nl-tp" style="margin:10px 0 0 0;font-family:{sans};font-size:16px;line-height:25px;color:#141414;">{prose(para, link_base_url=origin)}</p>'
                 )
             scene_img = ""
             if item.get("scene") and item["scene"] in scene_pngs:
@@ -2850,8 +2886,8 @@ def _render_email_parts(
                 shipped_cards.append(
                     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFE" class="nl-panel" '
                     'style="background-color:#FFFFFE;border:1px dashed #141414;margin:0 0 12px 0;">'
-                    f'<tr><td bgcolor="#EBEBE6" class="nl-strip" style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:7px 14px;font-family:{mono};font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
-                    f'{item_ico}{_esc(item["title"])}{tag_span}</td></tr>'
+                    f'<tr><td bgcolor="#EBEBE6" class="nl-strip" style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:7px 14px;font-family:{mono};font-size:12px;line-height:17px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
+                    f'{_esc(item["title"])}{tag_span}</td></tr>'
                     '<tr><td style="padding:14px 16px;">'
                     + "".join(paras)
                     + f"{proof_line}{cta_line}{scene_img}{media_html}{src_html}"
@@ -2862,14 +2898,14 @@ def _render_email_parts(
                     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFE" class="nl-panel" '
                     'style="background-color:#FFFFFE;border:1px dashed #141414;margin:0 0 10px 0;"><tr><td style="padding:14px 16px;">'
                     f"{tag_line}"
-                    f'<h3 class="nl-tp" style="margin:0 0 6px 0;font-family:{mono};font-size:15px;line-height:21px;font-weight:700;color:#141414;">{_esc(item["title"])}</h3>'
+                    f'<h3 class="nl-tp" style="margin:0 0 6px 0;font-family:{mono};font-size:16px;line-height:22px;font-weight:700;color:#141414;">{_esc(item["title"])}</h3>'
                     + "".join(paras)
                     + f"{proof_line}{cta_line}{src_html}"
                     "</td></tr></table>"
                 )
         rows.append(
             '<tr><td style="padding:22px 24px 0 24px;">'
-            f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:13px;line-height:18px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
+            f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:14px;line-height:19px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
             f'<span class="nl-sig" style="color:{sig_l};">## </span>SHIPPED</h2>'
             + "".join(shipped_cards)
             + "</td></tr>"
@@ -2879,7 +2915,7 @@ def _render_email_parts(
     for sec in data.get("sections", []):
         if sec["kind"] == "table":
             ths = "".join(
-                f'<th align="left" class="nl-tm" style="padding:8px 10px;border-bottom:1px solid #141414;font-family:{mono};font-size:10px;line-height:14px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#575757;">{_esc(c)}</th>'
+                f'<th align="left" class="nl-tm" style="padding:8px 10px;border-bottom:1px solid #141414;font-family:{mono};font-size:11px;line-height:15px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#575757;">{_esc(c)}</th>'
                 for c in sec["columns"]
             )
             trs: list[str] = []
@@ -2892,18 +2928,18 @@ def _render_email_parts(
                             f'style="color:{ink_l};font-weight:700;text-decoration:underline;">{_esc(lk["text"])}</a>'
                             for lk in cell
                         )
-                        style = f"padding:8px 10px;border-bottom:1px dashed #C4C4BF;font-family:{mono};font-size:13px;line-height:19px;color:#141414;vertical-align:top;"
+                        style = f"padding:8px 10px;border-bottom:1px dashed #C4C4BF;font-family:{mono};font-size:14px;line-height:20px;color:#141414;vertical-align:top;"
                     else:
                         cell_html = _esc(cell)
                         if ci == len(row) - 1 and len(row) > 2:
-                            style = f"padding:8px 10px;border-bottom:1px dashed #C4C4BF;font-family:{mono};font-size:11px;line-height:18px;text-transform:uppercase;color:{ink_l};vertical-align:top;"
+                            style = f"padding:8px 10px;border-bottom:1px dashed #C4C4BF;font-family:{mono};font-size:12px;line-height:19px;text-transform:uppercase;color:{ink_l};vertical-align:top;"
                         else:
-                            style = f"padding:8px 10px;border-bottom:1px dashed #C4C4BF;font-family:{sans};font-size:14px;line-height:20px;color:#141414;vertical-align:top;"
+                            style = f"padding:8px 10px;border-bottom:1px dashed #C4C4BF;font-family:{sans};font-size:15px;line-height:22px;color:#141414;vertical-align:top;"
                     tds.append(f'<td class="nl-tp" style="{style}">{cell_html}</td>')
                 trs.append(f"<tr>{''.join(tds)}</tr>")
             rows.append(
                 '<tr><td style="padding:20px 24px 0 24px;">'
-                f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:13px;line-height:18px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
+                f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:14px;line-height:19px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
                 f'<span class="nl-sig" style="color:{sig_l};">## </span>{_esc(sec["heading"])}</h2>'
                 '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFE" class="nl-panel" '
                 'style="background-color:#FFFFFE;border:1px dashed #141414;">'
@@ -2912,7 +2948,6 @@ def _render_email_parts(
         elif sec["kind"] == "panels":
             panel_tables: list[str] = []
             for panel in sec["panels"]:
-                p_ico = email_icon(panel.get("icon") or icons_map.get(panel["title"]), ink_l, size=16, v_align="-3px")
                 note_span = (
                     f' // <span class="nl-strip-sig" style="color:{ink_l};">{_esc(panel["note"])}</span>'
                     if panel.get("note")
@@ -2928,21 +2963,21 @@ def _render_email_parts(
                             f'style="color:{ink_l};text-decoration:underline;">{lbl}</a>'
                         )
                     elif it.get("label"):
-                        ref = f' <span class="nl-tm" style="font-family:{mono};font-size:12px;color:#575757;">[{_esc(it["label"])}]</span>'
+                        ref = f' <span class="nl-tm" style="font-family:{mono};font-size:13px;color:#575757;">[{_esc(it["label"])}]</span>'
                     li_bits.append(
-                        f'<li class="nl-tp" style="margin:0 0 6px 0;font-family:{sans};font-size:14px;line-height:22px;color:#141414;">'
+                        f'<li class="nl-tp" style="margin:0 0 6px 0;font-family:{sans};font-size:16px;line-height:25px;color:#141414;">'
                         f'{prose(it["text"])}{ref}</li>'
                     )
                 panel_tables.append(
                     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFE" class="nl-panel" '
                     'style="background-color:#FFFFFE;border:1px dashed #141414;margin:0 0 12px 0;">'
-                    f'<tr><td bgcolor="#EBEBE6" class="nl-strip" style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:7px 14px;font-family:{mono};font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
-                    f'{p_ico}{_esc(panel["title"])}{note_span}</td></tr>'
+                    f'<tr><td bgcolor="#EBEBE6" class="nl-strip" style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:7px 14px;font-family:{mono};font-size:12px;line-height:17px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
+                    f'{_esc(panel["title"])}{note_span}</td></tr>'
                     f'<tr><td style="padding:14px 16px;"><ul style="margin:0;padding-left:20px;">{"".join(li_bits)}</ul></td></tr></table>'
                 )
             rows.append(
                 '<tr><td style="padding:20px 24px 0 24px;">'
-                f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:13px;line-height:18px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
+                f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:14px;line-height:19px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
                 f'<span class="nl-sig" style="color:{sig_l};">## </span>{_esc(sec["heading"])}</h2>'
                 + "".join(panel_tables)
                 + "</td></tr>"
@@ -2952,37 +2987,36 @@ def _render_email_parts(
     if data["tips"]:
         tip_cards: list[str] = []
         for item in data["tips"]:
-            tip_ico = email_icon(icons_map.get(item["title"]), ink_l, size=16, v_align="-3px")
             code_html = ""
             if item.get("code"):
                 code_lbl = _esc((item.get("code_label") or "Command").upper())
                 code_html = (
                     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:10px 0 0 0;">'
                     '<tr><td bgcolor="#EBEBE6" class="nl-strip" '
-                    f'style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:5px 12px;font-family:{mono};font-size:10px;line-height:14px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
+                    f'style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:5px 12px;font-family:{mono};font-size:11px;line-height:15px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
                     f'SNIPPET // <span class="nl-strip-sig" style="color:{ink_l};">{code_lbl}</span></td></tr>'
                     '<tr><td bgcolor="#F0F0ED" class="nl-sunken" '
-                    f'style="background-color:#F0F0ED;border:1px dashed #C4C4BF;border-top:0;padding:10px 12px;font-family:{mono};font-size:12px;line-height:19px;color:#141414;white-space:pre-wrap;word-break:break-word;">'
+                    f'style="background-color:#F0F0ED;border:1px dashed #C4C4BF;border-top:0;padding:10px 12px;font-family:{mono};font-size:13px;line-height:20px;color:#141414;white-space:pre-wrap;word-break:break-word;">'
                     f'{_esc(item["code"])}</td></tr></table>'
                 )
             cta_line = ""
             if item.get("action_url"):
                 lbl = _esc(item.get("action_label") or "Read docs")
                 cta_line = (
-                    f'<p style="margin:8px 0 0 0;font-family:{mono};font-size:12px;line-height:18px;">'
+                    f'<p style="margin:8px 0 0 0;font-family:{mono};font-size:13px;line-height:19px;">'
                     f'<a href="{_esc(item["action_url"])}" class="nl-link" target="_blank" rel="noopener" '
                     f'style="color:{ink_l};font-weight:700;text-decoration:underline;">{lbl} &rarr;</a></p>'
                 )
             src_html = email_sources(item.get("sources", []))
-            if tip_ico:
+            if icons_map.get(item["title"]):
                 note_lbl = _esc((item.get("code_label") or "Tip").upper())
                 tip_cards.append(
                     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFE" class="nl-panel" '
                     'style="background-color:#FFFFFE;border:1px dashed #141414;margin:0 0 10px 0;">'
-                    f'<tr><td bgcolor="#EBEBE6" class="nl-strip" style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:7px 14px;font-family:{mono};font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
-                    f'{tip_ico}{_esc(item["title"])} // <span class="nl-strip-sig" style="color:{ink_l};">{note_lbl}</span></td></tr>'
+                    f'<tr><td bgcolor="#EBEBE6" class="nl-strip" style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:7px 14px;font-family:{mono};font-size:12px;line-height:17px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
+                    f'{_esc(item["title"])} // <span class="nl-strip-sig" style="color:{ink_l};">{note_lbl}</span></td></tr>'
                     '<tr><td style="padding:14px 16px;">'
-                    f'<p class="nl-tp" style="margin:0;font-family:{sans};font-size:14px;line-height:22px;color:#141414;">{prose(item["summary"])}</p>'
+                    f'<p class="nl-tp" style="margin:0;font-family:{sans};font-size:16px;line-height:25px;color:#141414;">{prose(item["summary"])}</p>'
                     f"{code_html}{cta_line}{src_html}"
                     "</td></tr></table>"
                 )
@@ -2990,14 +3024,14 @@ def _render_email_parts(
                 tip_cards.append(
                     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFE" class="nl-panel" '
                     'style="background-color:#FFFFFE;border:1px dashed #141414;margin:0 0 10px 0;"><tr><td style="padding:14px 16px;">'
-                    f'<h3 class="nl-tp" style="margin:0 0 6px 0;font-family:{mono};font-size:15px;line-height:21px;font-weight:700;color:#141414;">{_esc(item["title"])}</h3>'
-                    f'<p class="nl-tp" style="margin:0;font-family:{sans};font-size:14px;line-height:22px;color:#141414;">{prose(item["summary"])}</p>'
+                    f'<h3 class="nl-tp" style="margin:0 0 6px 0;font-family:{mono};font-size:16px;line-height:22px;font-weight:700;color:#141414;">{_esc(item["title"])}</h3>'
+                    f'<p class="nl-tp" style="margin:0;font-family:{sans};font-size:16px;line-height:25px;color:#141414;">{prose(item["summary"])}</p>'
                     f"{code_html}{cta_line}{src_html}"
                     "</td></tr></table>"
                 )
         rows.append(
             '<tr><td style="padding:16px 24px 0 24px;">'
-            f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:13px;line-height:18px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
+            f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:14px;line-height:19px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
             f'<span class="nl-sig" style="color:{sig_l};">## </span>TIPS &amp; DEMOS</h2>'
             + "".join(tip_cards)
             + "</td></tr>"
@@ -3005,8 +3039,7 @@ def _render_email_parts(
 
     # 8. Coming soon
     if data["coming_soon"]:
-        next_ico = email_icon(icons_map.get("Next"), ink_l, size=16, v_align="-3px")
-        if next_ico or (icons_map.get("Next") and all(not it.get("eta") for it in data["coming_soon"])):
+        if icons_map.get("Next") and all(not it.get("eta") for it in data["coming_soon"]):
             li_bits: list[str] = []
             for item in data["coming_soon"]:
                 extra_bits: list[str] = []
@@ -3026,16 +3059,16 @@ def _render_email_parts(
                     )
                 tail = (" " + " &middot; ".join(extra_bits)) if extra_bits else ""
                 li_bits.append(
-                    f'<li class="nl-tp" style="margin:0 0 8px 0;font-family:{sans};font-size:14px;line-height:22px;color:#141414;">'
+                    f'<li class="nl-tp" style="margin:0 0 8px 0;font-family:{sans};font-size:16px;line-height:25px;color:#141414;">'
                     f'<strong>{_esc(item["title"])}.</strong> {prose(item["summary"])}{tail}</li>'
                 )
             rows.append(
                 '<tr><td style="padding:16px 24px 0 24px;">'
-                f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:13px;line-height:18px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
+                f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:14px;line-height:19px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
                 f'<span class="nl-sig" style="color:{sig_l};">## </span>COMING SOON</h2>'
                 '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFE" class="nl-panel" style="background-color:#FFFFFE;border:1px dashed #141414;">'
-                f'<tr><td bgcolor="#EBEBE6" class="nl-strip" style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:7px 14px;font-family:{mono};font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
-                f'{next_ico}NEXT // <span class="nl-strip-sig" style="color:{ink_l};">IN PROGRESS</span></td></tr>'
+                f'<tr><td bgcolor="#EBEBE6" class="nl-strip" style="background-color:#EBEBE6;border-left:3px solid {sig_l};border-bottom:1px solid #141414;padding:7px 14px;font-family:{mono};font-size:12px;line-height:17px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#141414;">'
+                f'NEXT // <span class="nl-strip-sig" style="color:{ink_l};">IN PROGRESS</span></td></tr>'
                 f'<tr><td style="padding:14px 16px;"><ul style="margin:0;padding-left:20px;">{"".join(li_bits)}</ul></td></tr></table>'
                 "</td></tr>"
             )
@@ -3047,7 +3080,7 @@ def _render_email_parts(
                 if item.get("action_url"):
                     lbl = _esc(item.get("action_label") or "Early access")
                     cta_line = (
-                        f'<p style="margin:8px 0 0 0;font-family:{mono};font-size:12px;line-height:18px;">'
+                        f'<p style="margin:8px 0 0 0;font-family:{mono};font-size:13px;line-height:19px;">'
                         f'<a href="{_esc(item["action_url"])}" class="nl-link" target="_blank" rel="noopener" '
                         f'style="color:{ink_l};font-weight:700;text-decoration:underline;">{lbl} &rarr;</a></p>'
                     )
@@ -3055,15 +3088,15 @@ def _render_email_parts(
                 soon_cards.append(
                     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#F5F5F2" class="nl-panel" '
                     'style="background-color:#F5F5F2;border:1px dashed #575757;margin:0 0 10px 0;"><tr><td style="padding:14px 16px;">'
-                    f'<p class="nl-tm" style="margin:0 0 4px 0;font-family:{mono};font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#575757;">&#9675; {eta_text}</p>'
-                    f'<h3 class="nl-tp" style="margin:0 0 6px 0;font-family:{mono};font-size:15px;line-height:21px;font-weight:700;color:#141414;">{_esc(item["title"])}</h3>'
-                    f'<p class="nl-tp" style="margin:0;font-family:{sans};font-size:14px;line-height:22px;color:#141414;">{prose(item["summary"])}</p>'
+                    f'<p class="nl-tm" style="margin:0 0 4px 0;font-family:{mono};font-size:12px;line-height:17px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#575757;">&#9675; {eta_text}</p>'
+                    f'<h3 class="nl-tp" style="margin:0 0 6px 0;font-family:{mono};font-size:16px;line-height:22px;font-weight:700;color:#141414;">{_esc(item["title"])}</h3>'
+                    f'<p class="nl-tp" style="margin:0;font-family:{sans};font-size:16px;line-height:25px;color:#141414;">{prose(item["summary"])}</p>'
                     f"{cta_line}{src_html}"
                     "</td></tr></table>"
                 )
             rows.append(
                 '<tr><td style="padding:16px 24px 0 24px;">'
-                f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:13px;line-height:18px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
+                f'<h2 class="nl-tp" style="margin:0 0 10px 0;font-family:{mono};font-size:14px;line-height:19px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#141414;">'
                 f'<span class="nl-sig" style="color:{sig_l};">## </span>COMING SOON</h2>'
                 + "".join(soon_cards)
                 + "</td></tr>"
@@ -3087,15 +3120,15 @@ def _render_email_parts(
     rows.append(
         '<tr><td style="padding:20px 24px 22px 24px;">'
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="nl-rule" style="border-top:1px dashed #141414;"><tr>'
-        f'<td class="nl-tm nl-stack" style="padding-top:12px;font-family:{mono};font-size:11px;line-height:18px;color:#575757;">{pub} // {issue} &middot; {date_iso}</td>'
-        f'<td align="right" class="nl-tm nl-stack" style="padding-top:12px;font-family:{mono};font-size:11px;line-height:18px;color:#575757;">{footer_right}</td>'
+        f'<td class="nl-tm nl-stack" style="padding-top:12px;font-family:{mono};font-size:12px;line-height:19px;color:#575757;">{pub} // {issue} &middot; {date_iso}</td>'
+        f'<td align="right" class="nl-tm nl-stack" style="padding-top:12px;font-family:{mono};font-size:12px;line-height:19px;color:#575757;">{footer_right}</td>'
         "</tr></table>"
         "</td></tr>"
     )
 
     card_html = (
-        '<table role="presentation" width="880" cellpadding="0" cellspacing="0" border="0" align="center" bgcolor="#FFFFFE" class="nl-card" '
-        'style="width:880px;max-width:100%;background-color:#FFFFFE;border:1px solid #141414;">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" align="center" bgcolor="#FFFFFE" class="nl-card" '
+        'style="width:100%;max-width:960px;margin:0 auto;background-color:#FFFFFE;border:1px solid #141414;">'
         + "".join(rows)
         + "</table>"
     )
