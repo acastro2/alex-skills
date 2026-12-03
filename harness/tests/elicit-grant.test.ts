@@ -304,7 +304,7 @@ test("(c) approve_command refuses shell syntax / non-gh without showing a form; 
       const out = toolJson(
         await client.callTool({
           name: "approve_command",
-          arguments: { session: "s1", command: "gh pr review 5 -R o/r --approve" },
+          arguments: { session: "s1", command: "gh pr merge 5 -R o/r --merge" },
         }),
       )
       expect(out.ok).toBe(false)
