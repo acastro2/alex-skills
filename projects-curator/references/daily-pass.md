@@ -1,15 +1,10 @@
 # The daily pass: `--daily`, a small truth-up that feeds the weekly run
 
-Read this on every `--daily` run (Team mode). It runs part of the project pass and the wiki pass
-on what changed since the last daily run. It writes one daily report note for the weekly run to
-read. Hard rules, the invariants and the exclusion screen stay in `SKILL.md` and hold here.
-Why: a daily run keeps the tracker close to true. The weekly run still owns stage moves, new
-rows, row comments and the roll-up, so the daily run must hand it everything it saw.
+Read this on every `--daily` run in Team mode. A daily run keeps the tracker close to true by running part of the project pass and the wiki pass on what changed since the last daily run, then writing one daily report note for the weekly run to read. Because the weekly run still owns stage moves, new rows, row comments, and the roll-up, the daily run must hand it everything it saw. Hard rules, invariants, and the exclusion screen stay in `SKILL.md` and hold here.
 
 ## 1. Purpose and chain
 
-Alex runs `scribe → gather → bard → projects-curator --daily` every working day. The weekly run
-(`--maintain`, the default) runs `weekly-report`, then the full pass.
+Alex runs `scribe → gather → bard → projects-curator --daily` every working day. Weekly runs (`--maintain`, the default) run `weekly-report`, then the full pass.
 
 ```mermaid
 flowchart LR
@@ -20,24 +15,20 @@ flowchart LR
   N --> M["weekly --maintain, step 0"]
 ```
 
-The daily run never runs `weekly-report`. It never drafts or sends the roll-up or any email. It
-never posts an epic weekly comment.
+Never run `weekly-report` during a daily run. Never draft or send the roll-up or any email, and never post an epic weekly comment.
 
 ## 2. Inputs and window
 
-- **The gather store** (`~/.gather/raw/*`). Use its ledger lines. GitHub, GitHub activity, Jira,
-  Slack, team Slack, Teams and mail are read-only evidence.
-- **The Bard notes** bard wrote since the last daily run.
-- **Live Jira.** Read each key with `getJiraIssue`, `view: full`.
-- **The live wiki pages** in `config.wiki.pages`.
+- **Gather store** (`~/.gather/raw/*`): use its ledger lines. GitHub, GitHub activity, Jira, Slack, team Slack, Teams, and mail are read-only evidence.
+- **Bard notes:** read notes bard wrote since the last daily run.
+- **Live Jira:** read each key with `getJiraIssue` and `view: full`.
+- **Live wiki pages:** read pages listed in `config.wiki.pages`.
 
-**Window:** from `daily.last_run` to now. First run: since `weekly.last_run`, or the start of the current week in `config.week`
-if there is none. A store that is unreachable or has a gap is reported as such, never as no
-results (see [retrieval.md](retrieval.md)).
+**Window:** run from `daily.last_run` to now. On the first run, start from `weekly.last_run`, or from the start of the current week in `config.week` if there is none. Report any unreachable store or gap as such, never as no results (see [retrieval.md](retrieval.md)).
 
 ## 3. Checks
 
-Numbers are the section 1 numbers in [project-pass.md](project-pass.md).
+Check numbers match section 1 of [project-pass.md](project-pass.md).
 
 | Check | Daily scope |
 |---|---|
@@ -50,53 +41,37 @@ Numbers are the section 1 numbers in [project-pass.md](project-pass.md).
 | 8. Parents | Only items created in the window |
 | 11. Anchor links | Run, on every row: a board is small, and drift fixes are the daily job |
 
-Skipped daily, weekly only: 5 (bulk-closed audit), 9 (epic weekly comment), 10 (epic gap check).
+Skip checks 5 (bulk-closed audit), 9 (epic weekly comment), and 10 (epic gap check) in daily runs; they are weekly only.
 
 ## 4. Board drift
 
-Field drift fixes only. Propose a fix where a row and its anchor epic disagree on a fact one
-side owns. The Milestone date follows the anchor's due date from `2. Committed`. The epic's
-theme label echoes the row's Theme. Fix the side that does not own the fact.
+Propose field drift fixes only, where a row and its anchor epic disagree on a fact one side owns. Milestone date follows the anchor's due date from `2. Committed`, and the epic's theme label echoes the row's Theme. Fix the side that does not own the fact.
 
-Not daily, all weekly: stage moves, new rows, row comments, merges. A stage-move signal seen
-daily goes into the note under For weekly (section 7). Stage stays Alex's column.
+Leave stage moves, new rows, row comments, and merges for the weekly run. Record any stage-move signal seen daily in the note under For weekly in section 7, because Stage stays Alex's column.
 
 ## 5. Wiki
 
-Run [wiki-pass.md](wiki-pass.md) on only the pages in `config.wiki.pages` whose facts touch an
-item, PR or decision that changed in the window. Same buckets, same evidence order, same write
-path.
+Run [wiki-pass.md](wiki-pass.md) only on pages in `config.wiki.pages` whose facts touch an item, PR, or decision that changed in the window. Keep the same buckets, evidence order, and write path.
 
 ## 6. Review
 
-The same gate and groups as `SKILL.md`: R F W B P order, Needs you, Check the words, Routine.
-In Team mode Alex answers through the `question` tool, one question per group. The cap is
-`review.daily_max_lines`, default 8. Routine stays exempt: one answer.
+Use the same gate and groups as `SKILL.md`: R F W B P order, grouped into Needs you, Check the words, and Routine. In Team mode, Alex answers through the `question` tool with one question per group. Cap lines at `review.daily_max_lines` (default 8), while Routine stays exempt as one answer.
 
-Overflow rolls to `open_items`, as today. Each entry records `rolled` (never shown to Alex) or
-`asked: <date>` (shown, and he skipped it). Why: a skipped line asked again the same week is noise,
-and a rolled line never asked must not be lost.
+Overflow rolls to `open_items`, as today. Mark each entry either `rolled` (never shown to Alex) or `asked: <date>` (shown, and he skipped it), because re-asking a skipped line the same week is noise while a rolled line never asked must not be lost.
 
-- **Rolled:** the next daily proposes it first. The weekly run proposes it if it is still open.
-- **Asked and skipped:** no daily asks it again. The weekly run asks it once more, only if it is
-  still true and was not asked in the 2 days before. After that it waits for the next week, as
-  [project-pass.md](project-pass.md) section 2 says.
-- A line is never asked twice in one review, and the weekly review marks a line first asked by a
-  daily run with `asked <date>` in its Why line.
+- **Rolled:** propose it first on the next daily run, and propose it in the weekly run if it is still open.
+- **Asked and skipped:** never ask it again in a daily run. Ask it once more in the weekly run only if it is still true and was not asked in the 2 days before; after that it waits for the next week, as [project-pass.md](project-pass.md) section 2 says.
+- Never ask a line twice in one review, and mark any line in the weekly review first asked by a daily run with `asked <date>` in its Why line.
 
 ## 7. The daily report note
 
-The daily log is a note in the Obsidian vault, not a ledger list. Why: one source of truth, so
-two copies cannot drift apart.
+Store the daily log as a note in the Obsidian vault, not a ledger list, so one source of truth prevents two copies from drifting apart.
 
-**Path:** `reports.daily`, default `$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.md`. Resolve the
-vault from `$OBSIDIAN_VAULT` as bard does. Never write a literal path.
+**Path:** use `reports.daily`, defaulting to `$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.md`. Resolve the vault from `$OBSIDIAN_VAULT` as bard does, and never write a literal path.
 
-**Write it on every run, even when the review writes nothing.** A rerun on the same day updates
-that day's note in place: append a `Rerun HH:MM` block. Never create a second file.
+**Write the note on every run, even when the review writes nothing.** Update that day's note in place on a same-day rerun by appending a `Rerun HH:MM` block; never create a second file.
 
-The note is plain text, with no secrets and no @-mentions. It is Alex's private vault, but run
-the exclusion screen on any quoted text anyway.
+Keep the note plain text with no secrets and no @-mentions. Even though it sits in Alex's private vault, run the exclusion screen on any quoted text anyway.
 
 ```markdown
 ---
@@ -131,20 +106,14 @@ Seen daily, not acted on. Weekly checks each source live before it writes a line
 
 ## 8. Ledger and the weekly run
 
-The ledger keeps cursors and the note list only:
+Keep only cursors and the note list in the ledger:
 
 ```json
 "daily": {"last_run": "<ISO 8601 time with offset>", "notes": ["<path of each daily note written>"]},
 "weekly": {"last_run": "<ISO 8601 time with offset>"}
 ```
 
-- Both cursors are full ISO 8601 times with an offset, never a bare date. Why: a date cursor makes a second run on the same day re-read the whole day, and a run near midnight skips hours.
-- Set `daily.last_run` only after the writes are verified by read-back, and set it to the run's
-  `window_to` (the time its evidence reads started), never the time the run ends. Why: a change
-  that lands between the read and the end of the run would then fall in no window. Add the note path to
-  `daily.notes`.
-- The weekly run reads every daily note whose `window_to` is later than `weekly.last_run`, by
-  listing the folder, as its step 0 in `SKILL.md`. Compare full times, never the file date: a
-  daily run after a weekly run on the same day has the same date, and a date test skips it. A working day with no note is a gap: `UNVERIFIED`.
-- Weekly's own evidence window is always since `weekly.last_run`, never since `daily.last_run`.
-  So a daily cursor never hides a source from weekly.
+- Store both cursors as full ISO 8601 times with an offset, never a bare date, because a date cursor forces a same-day rerun to re-read the whole day and makes a run near midnight skip hours.
+- Update `daily.last_run` only after read-back verifies the writes, and set it to the run's `window_to` (when its evidence reads started), never when the run ends. Otherwise a change landing between the read and the end of the run falls in no window. Add the note path to `daily.notes`.
+- During step 0 in `SKILL.md`, the weekly run lists the folder and reads every daily note whose `window_to` is later than `weekly.last_run`. Compare full timestamps rather than file dates, because a daily run after a weekly run on the same day shares the same date and a date test skips it. Mark any working day with no note as a gap: `UNVERIFIED`.
+- Always anchor weekly's own evidence window to `weekly.last_run`, never to `daily.last_run`, so a daily cursor never hides a source from weekly.

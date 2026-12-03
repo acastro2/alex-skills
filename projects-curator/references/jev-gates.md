@@ -1,25 +1,16 @@
-# Typed gates — the `ask_jev` question sets
+# Typed gates: the `ask_jev` question sets
 
-Reference for the **Typed gates** section of `SKILL.md`. Everything here is a copy-paste
-request body for the `ask_jev` tool. How to call Jev and read its answers, for every host:
-[`../../jev/SKILL.md`](../../jev/SKILL.md).
+Reference for the **Typed gates** section of `SKILL.md`. Everything here is a copy-paste request body for the `ask_jev` tool. See [`../../jev/SKILL.md`](../../jev/SKILL.md) for how to call Jev and read its answers on every host.
 
 ## Why these are typed, not prose
 
-The same judgments run on every candidate every week: does it qualify, which stage
-(`Stage`), which `Theme`, which `Role`. In prose they drift — the same evidence can get a
-different label next run, and the board then disagrees with itself. A typed answer returns a
-value **plus a confidence**, so a stable label is cheap and the uncertain calls are visible
-instead of buried in a paragraph.
+Every week, the same judgments run on every candidate: does it qualify, which `Stage`, which `Theme`, and which `Role`. In prose those labels drift, so the same evidence can get a different label next run and the board disagrees with itself. A typed answer returns a value **plus a confidence**, keeping labels stable and making uncertain calls visible instead of burying them in a paragraph.
 
-`ask_jev` is a judgment, never a gate. The exclusion screen, `not_doing`, and "never invent"
-stay rules; see the hard limits in `SKILL.md`.
+Treat `ask_jev` as a judgment, never a gate. Hard rules such as the exclusion screen, `not_doing`, and "never invent" stay rules; see the hard limits in `SKILL.md`.
 
 ## The five questions
 
-One call per candidate. `state` carries the clustered evidence **and** the matched live row
-when there is one, because Jev sees only what is in `state` — and the questions in one call
-cannot see each other.
+Make one call per candidate. Put the clustered evidence **and** the matched live row (when there is one) inside `state`, because Jev sees only what is in `state` and questions in one call cannot see each other.
 
 | ID | Type | Answers | Decides |
 |---|---|---|---|
@@ -29,19 +20,18 @@ cannot see each other.
 | `role` | choice | `Builds` / `Influences` / `Runs` | `Role`: whether the team builds it, influences it, or runs it |
 | `dedupe` | choice | the current row titles + `new` | NEW vs UPDATE, the "one row = one initiative" test |
 
-## Gate thresholds (defaults — Alex can move them)
+## Gate thresholds (defaults; Alex can move them)
 
 | Result | Action |
 |---|---|
 | `row_qualifies` ≥ 0.80 | Propose the row |
 | `row_qualifies` ≤ 0.20 | Screened out; record the reason in the report's screened-out list |
-| Between | a **Needs you** line — the evidence does not settle it |
+| Between | A **Needs you** line, because the evidence does not settle it |
 | `choice` confidence ≥ 0.80 | Recommend that value |
-| `choice` confidence < 0.80 | Still propose, but as a **Needs you** line whose `Why` line carries the Jev confidence and the runner-up |
+| `choice` confidence < 0.80 | Still propose, as a **Needs you** line whose `Why` line carries the Jev confidence and the runner-up |
 | `dedupe` picks an existing row with confidence ≥ 0.80 | Emit an UPDATE of that row, never a new row |
 
-A low-confidence result that stops a proposal goes on `curated.json` `open_items`, so the
-next run re-asks instead of re-guessing. Do not add new ledger keys; the Connections pass `ideas` key is the one exception.
+Record any low-confidence result that stops a proposal under `open_items` in `curated.json`, so the next run re-asks instead of re-guessing. Do not add new ledger keys; the Connections pass `ideas` key is the one exception.
 
 ## Ready-to-run body
 
@@ -95,10 +85,7 @@ Build the `dedupe` criteria from the live board read, one entry per row title, p
 
 ## Connections pass questions
 
-One call per candidate idea, after the review is built
-([connections-pass.md](connections-pass.md)). `state` carries the idea, the connection it claims,
-and a short summary of each cited source. Jev sees only `state`, so put the evidence there, not a
-pointer to it.
+Make one call per candidate idea after the review is built (see [connections-pass.md](connections-pass.md)). Put the idea, the connection it claims, and a short summary of each cited source in `state`. Jev sees only `state`, so put the evidence there instead of a pointer to it.
 
 | ID | Type | Answers | Decides |
 |---|---|---|---|
@@ -107,10 +94,7 @@ pointer to it.
 | `actionable` | noul | 0–1 | Is there a concrete step Alex can take this week? |
 | `same_idea` | choice | earlier idea texts from the ledger + `new` | Only when you are unsure whether an idea repeats a ledger idea |
 
-Thresholds: any of the three nouls at or below 0.20 drops the idea, with the reason in the
-filtered-out list. Every other idea is shown with its three numbers; ideas with all three at or
-above 0.80 come first. `same_idea` follows the `dedupe` rule: an earlier idea at 0.80 or more is a
-repeat, so a Dropped match never comes back and a Parked match comes back only on new evidence.
+Thresholds: drop the idea if any of the three nouls is at or below 0.20, and record the reason in the filtered-out list. Show every other idea with its three numbers, putting ideas with all three at or above 0.80 first. `same_idea` follows the `dedupe` rule: an earlier idea at 0.80 or more is a repeat, so a Dropped match never comes back and a Parked match comes back only on new evidence.
 
 ```json
 {
@@ -134,9 +118,7 @@ repeat, so a Dropped match never comes back and a Parked match comes back only o
 
 ## Newsletter suitability questions
 
-One call per candidate item during `--newsletter` ([newsletter.md](newsletter.md)), after the
-hard gates pass. Put the candidate summary, verified evidence (PR, release, doc, metric, or link),
-and target audience from `config.newsletter.audience` inside `state`.
+Make one call per candidate item during `--newsletter` (see [newsletter.md](newsletter.md)), after the hard gates pass. Put the candidate summary, verified evidence (PR, release, doc, metric, or link), and target audience from `config.newsletter.audience` inside `state`.
 
 | ID | Type | Answers | Decides |
 |---|---|---|---|
@@ -146,11 +128,11 @@ and target audience from `config.newsletter.audience` inside `state`.
 
 Thresholds:
 
-- `newsletter_worthy` ≥ 0.80: **INCLUDE** in the editorial slate.
-- `newsletter_worthy` ≤ 0.20: **DROP** and tell Alex what would make it worthy next week.
-- Between 0.20 and 0.80: **UNSURE / Needs you** — surface to Alex with the score and missing piece.
-- `newsletter_slot` confidence < 0.80: show the runner-up slot so Alex can pick.
-- `needs_reframe` ≥ 0.80: draft a builder-facing rewrite (what a builder can now do, one proof point, one try-it link) before asking Alex to approve it.
+- **`newsletter_worthy` ≥ 0.80:** **INCLUDE** in the editorial slate.
+- **`newsletter_worthy` ≤ 0.20:** **DROP** and tell Alex what would make it worthy next week.
+- **Between 0.20 and 0.80:** **UNSURE / Needs you**, surfaced to Alex with the score and missing piece.
+- **`newsletter_slot` confidence < 0.80:** show the runner-up slot so Alex can pick.
+- **`needs_reframe` ≥ 0.80:** draft a builder-facing rewrite (what a builder can now do, one proof point, one try-it link) before asking Alex to approve it.
 
 ```json
 {
@@ -180,14 +162,12 @@ Thresholds:
 
 ## Not a Jev question
 
-- **`Title` wording** — voice and brevity, not classification. Follow the field mapping.
-- **Anything on the exclusion screen** — privileged, vendor-sensitive, scope-claiming, HR.
-  These are hard gates; a probability must never admit a row a rule excludes.
-- **`not_doing`** — a declined initiative stays declined. Never re-propose, never re-ask.
-- **Whether to write** — the review decides that, always.
-- **Whether an idea is true** — Jev grades fit against the evidence in `state`; checking that each cited source is real and was read this run is your job, before the call.
+- **`Title` wording:** voice and brevity, not classification. Follow the field mapping.
+- **Anything on the exclusion screen:** privileged, vendor-sensitive, scope-claiming, and HR items are hard gates, so a probability must never admit a row a rule excludes.
+- **`not_doing`:** a declined initiative stays declined. Never re-propose or re-ask.
+- **Whether to write:** the review decides that, always.
+- **Whether an idea is true:** Jev grades fit against the evidence in `state`; checking that each cited source is real and was read this run is your job before the call.
 
 ## Privacy
 
-For this skill, send a short summary: the initiative, its artifacts, and the row. Never paste a
-raw transcript or privileged text. The exclusion screen applies to the request too.
+Send only a short summary for this skill: the initiative, its artifacts, and the row. Never paste a raw transcript or privileged text, because the exclusion screen applies to the request too.
