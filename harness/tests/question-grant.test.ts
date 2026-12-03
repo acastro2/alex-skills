@@ -152,6 +152,7 @@ test("(a) opencode client: approve_command #1 offers questions, question tool.af
   const calls: string[][] = []
   let elicitCalls = 0
   const fakeGh: Gh = (args) => {
+    if (args[0] === "pr" && args[1] === "checks") return { code: 0, stdout: JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass", workflow: "CI" }]), stderr: "" } // the merge CI gate reads checks first; all green
     calls.push(args)
     if (args[0] === "pr" && args[1] === "view") {
       return { code: 0, stdout: JSON.stringify({ state: "MERGED", autoMergeRequest: null }), stderr: "" }
@@ -260,6 +261,7 @@ test("(a2) claude-code client: approve_command #1 offers AskUserQuestion questio
   const calls: string[][] = []
   let elicitCalls = 0
   const fakeGh: Gh = (args) => {
+    if (args[0] === "pr" && args[1] === "checks") return { code: 0, stdout: JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass", workflow: "CI" }]), stderr: "" } // the merge CI gate reads checks first; all green
     calls.push(args)
     if (args[0] === "pr" && args[1] === "view") {
       return { code: 0, stdout: JSON.stringify({ state: "MERGED", autoMergeRequest: null }), stderr: "" }
@@ -372,6 +374,7 @@ test("(a2) claude-code client: approve_command #1 offers AskUserQuestion questio
 test("(b) no grant on No, altered question, altered description, non-root session, offer older than 30 min, or different command on call #2", async () => {
   const calls: string[][] = []
   const fakeGh: Gh = (args) => {
+    if (args[0] === "pr" && args[1] === "checks") return { code: 0, stdout: JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass", workflow: "CI" }]), stderr: "" } // the merge CI gate reads checks first; all green
     calls.push(args)
     return { code: 0, stdout: "", stderr: "" }
   }
@@ -555,6 +558,7 @@ test("(c) non-OpenCode/non-Claude client still gets elicitation with confirm fie
   const calls: string[][] = []
   const elicited: ElicitParams[] = []
   const fakeGh: Gh = (args) => {
+    if (args[0] === "pr" && args[1] === "checks") return { code: 0, stdout: JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass", workflow: "CI" }]), stderr: "" } // the merge CI gate reads checks first; all green
     calls.push(args)
     return { code: 0, stdout: "{}", stderr: "" }
   }
