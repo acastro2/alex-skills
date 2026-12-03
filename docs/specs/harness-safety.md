@@ -63,7 +63,7 @@ The harness itself takes destructive actions. RPN = severity x occurrence x dete
 | L | Worktree remove (`land`) | 180 | Check the pushed sha is on origin. Refuse ignored files (`.env`, `node_modules`) and a live cwd inside the path. Match the repo by `owner/name`, not by substring. |
 | K2 | Sweep of the agent's children | 120 | Check that `HARNESS_AGENT_PID` is `claude` or `opencode`. Refuse a victim in another cgroup. Cap the victims (about 25) and journal `sweep.refused`. |
 | R | Auto-rebase | 120 | Skip a branch that exists on a remote. Skip a null `session_id`. Run `verify` after. |
-| K1 | Kill of registered processes | 64 | Store the real process start time in `keep_process` rows. Drop the substring fallback in `same()`. |
+| K1 | Kill of registered processes | 64 | Done 2026-12-02: `keep_process` stores the real start time and writes a `process.registered` row (cmdHash, startMs), so `same()` checks it strictly. The substring fallback stays only for rows made before the fix; drop it once those have ended. |
 | A | `rmSync` of the applied dir | 24 | Extract to `<sha>.new`, check the tree hash, then rename. Check the sha is hex. |
 
 K3 (the kill at `worker.end`) and F (main fast-forward) rated lower. K3 now passes `sweep = false`. I did not re-check the other rows in code for this merge: treat the list as the state on 2026-11-28.
