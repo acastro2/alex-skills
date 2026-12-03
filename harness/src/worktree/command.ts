@@ -810,7 +810,7 @@ export async function approveCommand(
     // Hosts fold long messages (Claude Code shows the first lines, then "+N more"), so the short reading of what
     // will happen comes first and the verbatim command right under it.
     // A command with no special reading falls back to "gh <subcommand>", which only repeats the command line: skip it.
-    const head = reading.startsWith("gh ") ? "" : `${reading}\n`
+    const head = reading.startsWith("gh ") ? "" : `${reading}\n\n`
     message = `${head}${trimmed}`
   } else if (tok.argv[0] === "git") {
     const parsed = parseGitCommand(a.command)
@@ -820,8 +820,8 @@ export async function approveCommand(
     ;({ trimmed, argv, args } = parsed)
     repo = parsed.repo
     isGit = true
-    const detailBlock = prep.details.length ? `\n${prep.details.join("\n")}` : ""
-    message = `${prep.reading}\n${trimmed}${detailBlock}`
+    const detailBlock = prep.details.length ? `\n\n${prep.details.join("\n")}` : ""
+    message = `${prep.reading}\n\n${trimmed}${detailBlock}`
   } else {
     return { ok: false, message: "Refused: first word must be `gh` or `git`." }
   }
@@ -831,7 +831,7 @@ export async function approveCommand(
     : null
 
   // The why goes first: Alex reads the reason before the command (2026-12-03).
-  const withWhy = (m: string) => (why ? `Why: ${why}\n${m}` : m)
+  const withWhy = (m: string) => (why ? `Why: ${why}\n\n${m}` : m) // a blank line between blocks, so each reads apart
   let approvedMessage = withWhy(message)
   let tokenId: string | undefined
   const clientName = server?.getClientVersion()?.name
@@ -842,7 +842,7 @@ export async function approveCommand(
       if (mergePrNum) {
         const ci = await checkMergeCi(db, a.session, repo, mergePrNum, run, runJudge)
         if (ci.kind === "refuse") return { ok: false, message: ci.message }
-        if (ci.kind === "warn") message = `${ci.line}\n${message}`
+        if (ci.kind === "warn") message = `${ci.line}\n\n${message}`
       }
       const claude = /^claude/i.test(clientName ?? "")
       return createQuestionOffer(db, {
@@ -866,7 +866,7 @@ export async function approveCommand(
     if (mergePrNum) {
       const ci = await checkMergeCi(db, a.session, repo, mergePrNum, run, runJudge)
       if (ci.kind === "refuse") return { ok: false, message: ci.message }
-      if (ci.kind === "warn") message = `${ci.line}\n${message}`
+      if (ci.kind === "warn") message = `${ci.line}\n\n${message}`
     }
     const res = await elicitConfirm(server, withWhy(message), "Yes, run it")
     const manualFallback = `Could not ask Alex directly. He can run it himself: ! ${trimmed}`

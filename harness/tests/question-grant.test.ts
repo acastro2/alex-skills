@@ -173,7 +173,7 @@ test("(a) opencode client: approve_command #1 offers questions, question tool.af
     expect(r1.questions).toHaveLength(1)
     expect(r1.questions![0]).toEqual({
       header: "Run command",
-      question: `Why: hotfix\nMerge o/r#5 (MERGE COMMIT, ADMIN BYPASS)\n${cmd}`,
+      question: `Why: hotfix\n\nMerge o/r#5 (MERGE COMMIT, ADMIN BYPASS)\n\n${cmd}`,
       options: [
         { label: "Yes, run it", description: "Runs this exact command once, now." },
         { label: "No", description: "Nothing runs." },
@@ -285,7 +285,7 @@ test("(a2) claude-code client: approve_command #1 offers AskUserQuestion questio
     expect(r1.questions![0]!.options.length).toBeLessThanOrEqual(4)
     expect(r1.questions![0]).toEqual({
       header: "Run command",
-      question: `Why: hotfix\nMerge o/r#5 (MERGE COMMIT, ADMIN BYPASS)\n${cmd}`,
+      question: `Why: hotfix\n\nMerge o/r#5 (MERGE COMMIT, ADMIN BYPASS)\n\n${cmd}`,
       options: [
         { label: "Yes, run it", description: "Runs this exact command once, now." },
         { label: "No", description: "Nothing runs." },

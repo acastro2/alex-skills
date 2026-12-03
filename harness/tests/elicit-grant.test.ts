@@ -196,7 +196,7 @@ test("(b) approve_command accept with confirm=true shows verbatim command and AD
     expect(received!.message).toContain("ADMIN BYPASS")
     expect(received!.message).toContain("Why: hotfix")
     expect(received!.message.split("\n")[0]).toBe("Why: hotfix") // the why comes first (Alex, 2026-12-03)
-    expect(received!.message.split("\n")[1]).toContain("ADMIN BYPASS")
+    expect(received!.message.split("\n")[2]).toContain("ADMIN BYPASS") // blank line between blocks
     expect(calls).toEqual([
       ["pr", "merge", "5", "-R", "o/r", "--merge", "--admin"],
       ["pr", "view", "5", "-R", "o/r", "--json", "state,autoMergeRequest"],
