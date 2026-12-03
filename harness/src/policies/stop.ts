@@ -1,7 +1,9 @@
 // stop event: stop-proof (a done claim needs shown output) and stop-finish (smart stop).
+import type { Database } from "bun:sqlite"
 import { judge, type ChoiceQuestion, type Question } from "../judgment.ts"
 import { mode } from "../ledger/registry.ts"
 import { turnOf, type Turn } from "../turn.ts"
+import { procInfo } from "./processes.ts"
 import { allow, hit, q1, type Env, type Out } from "./util.ts"
 
 export const SENDBACK_CAP = 5
@@ -47,8 +49,10 @@ export type FinishClass = "announced" | "wait_own" | "ask_go" | "needs_alex" | "
 
 const ALEX_ONLY = /\b(HARNESS-OK|log ?in|sign in|2FA|passkey|captcha|your (call|decision|tap)|waiting (on|for) you|needs you)\b|\?\s*$/i
 const ASK_GO = /\b(say|tell me) ["'“]?(go|merge|ship|yes)\b|when you say go|tell me how you want to go on|what do you want next/i
+const WAIT_OWN_RUN = /\b(still running|in progress|is running)\b/gi
+const WAIT_OWN_NEG = /\b(?:nothing|no|not|none|isn['’]?t|is not)\b(?:\s+[\w'’-]+){0,4}\s*$/i
 const WAIT_OWN =
-  /\b(still running|in progress|is running|(once|when)\b[^\n.!?]{0,40}\b(ci|deploy|apply|plan|build|test|run)\b[^\n.!?]*\b(green|done|finish\w*|pass\w*)|when\b[^\n.!?]*\bfinishes|i'?ll report (the result|back))/i
+  /\b((once|when)\b[^\n.!?]{0,40}\b(ci|deploy|apply|plan|build|test|run)\b[^\n.!?]*\b(green|done|finish\w*|pass\w*)|when\b[^\n.!?]*\bfinishes|i'?ll report (the result|back))/i
 const ANNOUNCED_ACTION = /\b(I['’]?ll|I will|I now|[Nn]ow I|[Nn]ext,? I|[Tt]hen I|[Ff]irst I['’]?ll|I run|I commit|I extend|I validate)\b/
 const REVIEW_BY_PERSON =
   /\b[Rr]eview(?:er)?(?:\s+approval)?\s*(?:\([A-Z][a-z]+[^)]*\)|(?:from|by)\s+[A-Z][a-z]+)|\b[A-Z][a-z]+['’]s\s+review\b|\b(?:[Nn]eed(?:s)?|[Ww]aiting\s+(?:on|for))\s+(?:a|one|\d+)\s+(?:peer\s+|code\s+)?review\b/
@@ -77,11 +81,20 @@ function lastTwoSentences(text: string): string {
   return parts.slice(-2).join(" ")
 }
 
+function hasWaitOwn(text: string): boolean {
+  if (WAIT_OWN.test(text)) return true
+  for (const m of text.matchAll(WAIT_OWN_RUN)) {
+    const before = text.slice(Math.max(0, m.index - 120), m.index)
+    if (!WAIT_OWN_NEG.test(before)) return true
+  }
+  return false
+}
+
 export function classifyFinishFallback(text: string): FinishClass {
   const trimmed = text.trim()
   if (!trimmed) return "done"
   if (ASK_GO.test(trimmed)) return "ask_go"
-  if (WAIT_OWN.test(trimmed)) return "wait_own"
+  if (hasWaitOwn(trimmed)) return "wait_own"
   const endsWithQ = /\?\s*$/.test(trimmed)
   if (!endsWithQ && !ALEX_ONLY.test(trimmed) && ANNOUNCED_ACTION.test(lastTwoSentences(trimmed))) return "announced"
   if (
@@ -122,6 +135,27 @@ const SELF_DO_Q: Question = {
   fallback: selfDoFallback,
 }
 
+const LIVE_WORK_MS = 30 * 60_000
+
+// True when the ledger sees live work owned by `session`: a non-stopped worker active within 30 min,
+// or an unkept registered process whose pid is still alive. Grounds `wait_own` against real state.
+export function ownLiveWork(db: Database, session: string, now: number): boolean {
+  const worker = q1(
+    db,
+    `select 1 as x from workers
+     where parent_session_id = ? and worker_session_id is not null
+       and last_active_at > ? and coalesce(last_active_event, '') not in ('stop', 'session.end')
+     limit 1`,
+    session,
+    now - LIVE_WORK_MS,
+  )
+  if (worker) return true
+  const procs = db
+    .query("select pid from processes where session_id = ? and ended_at is null and coalesce(keep, 0) = 0")
+    .all(session) as { pid: number | null }[]
+  return procs.some((p) => p.pid != null && procInfo(p.pid) !== null)
+}
+
 async function finishCheck(c: StopCtx): Promise<Check | null> {
   const asked = q1(
     c.env.db,
@@ -148,6 +182,11 @@ async function finishCheck(c: StopCtx): Promise<Check | null> {
     c.data.self_do = selfDo.value
     c.data.self_do_source = selfDo.source
     return !/\bHARNESS-OK\b/.test(state) && selfDo.value >= SELF_DO_THRESHOLD ? { id: "stop-finish", message: SELF_DO_MSG } : null
+  }
+  if (cls === "wait_own") {
+    const grounded = ownLiveWork(c.env.db, c.env.ev.session, c.env.ev.time)
+    c.data.finish_grounded = grounded
+    if (!grounded) return null
   }
   return { id: "stop-finish", message: SEND_BACK[cls] }
 }

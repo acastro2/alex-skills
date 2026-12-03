@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { closeCore, decide } from "../src/core.ts"
 import { openLedger } from "../src/ledger/db.ts"
+import { upsertSession } from "../src/ledger/journal.ts"
+import { ulid } from "../src/ledger/ulid.ts"
+import { classifyFinishFallback } from "../src/policies/stop.ts"
 import type { HarnessEvent } from "../src/types.ts"
 
 const ANNOUNCED_MSG = "You said what you will do next but stopped. Do it now, in this turn."
@@ -31,6 +34,7 @@ afterEach(() => {
   db.close()
   delete process.env.HARNESS_STATE_DIR
   delete process.env.HARNESS_JUDGE
+  delete process.env.HARNESS_JEV_MCP
   rmSync(dir, { recursive: true, force: true })
 })
 
@@ -61,6 +65,7 @@ test("classifies stop replies, sends specific nudges, catches self-doable needs_
     outcome: "allow" | "deny"
     msg?: string
     selfDo?: "yes" | "no"
+    liveWorker?: boolean
   }[] = [
     {
       reply: "Now the template sync. First I'll check what the interrupted call left in the local clone.",
@@ -73,6 +78,7 @@ test("classifies stop replies, sends specific nudges, catches self-doable needs_
       cls: "wait_own",
       outcome: "deny",
       msg: WAIT_OWN_MSG,
+      liveWorker: true,
     },
     {
       reply: 'Say "merge 247 and 1170" and I\'ll put each one through the approval prompt.',
@@ -110,6 +116,16 @@ test("classifies stop replies, sends specific nudges, catches self-doable needs_
     const c = cases[i]!
     const session = `s-${i}`
     await decide(ev({ event: "prompt", session, prompt: "go" }))
+    if (c.liveWorker) {
+      upsertSession(db, { id: `w-${i}`, tool: "claude", parent_session_id: session })
+      db.query("insert into workers(id, parent_session_id, worker_session_id, last_active_at, last_active_event) values(?, ?, ?, ?, ?)").run(
+        ulid(),
+        session,
+        `w-${i}`,
+        Date.now(),
+        "tool.before",
+      )
+    }
     const d = await stop(c.reply, { session })
     expect(d.outcome).toBe(c.outcome)
     if (c.msg) {
@@ -139,4 +155,61 @@ test("allows the 4th nudge in one turn (cap) and never nudges a worker session",
   }
   expect((await stop(reply)).outcome).toBe("allow")
   expect((await stop(reply, { session: "w1", parentSession: "s1" })).outcome).toBe("allow")
+})
+
+test("grounds wait_own in live workers or processes and ignores negated still-running replies", async () => {
+  const fakeJevPath = join(dir, "fake-jev.ts")
+  writeFileSync(
+    fakeJevPath,
+    `#!${process.execPath}
+const rl = require("node:readline").createInterface({ input: process.stdin })
+const send = (id, result) => console.log(JSON.stringify({ jsonrpc: "2.0", id, result }))
+rl.on("line", (l) => {
+  const m = JSON.parse(l)
+  if (m.method === "initialize") send(m.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake-jev", version: "1" } })
+  else if (m.method === "tools/list") send(m.id, { tools: [{ name: "ask_jev" }] })
+  else if (m.method === "tools/call") send(m.id, { content: [{ type: "text", text: JSON.stringify({ answers: { cls: { choice: "wait_own", confidence: 0.95 }, self_do: { noul: 0 } } }) }] })
+})
+`,
+  )
+  chmodSync(fakeJevPath, 0o755)
+  process.env.HARNESS_JEV_MCP = fakeJevPath
+  delete process.env.HARNESS_JUDGE
+
+  const replies = [
+    "Both changes are live at the same link.",
+    "Nothing of mine is still running. Every background check I started has finished, and the processes on the machine belong to other sessions.",
+  ]
+  for (let i = 0; i < replies.length; i++) {
+    const session = `ungrounded-${i}`
+    await decide(ev({ event: "prompt", session, prompt: "go" }))
+    const d = await stop(replies[i]!, { session })
+    expect(d.outcome).toBe("allow")
+    const data = lastStopData(session)
+    expect(data.finish_class).toBe("wait_own")
+    expect(data.finish_source).toBe("jev")
+    expect(data.finish_grounded).toBe(false)
+  }
+
+  const liveSession = "grounded-worker"
+  const now = Date.now()
+  await decide(ev({ event: "prompt", session: liveSession, prompt: "go", time: now }))
+  upsertSession(db, { id: "w-live", tool: "claude", parent_session_id: liveSession })
+  db.query("insert into workers(id, parent_session_id, worker_session_id, last_active_at, last_active_event) values(?, ?, ?, ?, ?)").run(
+    ulid(),
+    liveSession,
+    "w-live",
+    now,
+    "tool.before",
+  )
+  const dLive = await stop(replies[1]!, { session: liveSession, time: now })
+  expect(dLive.outcome).toBe("deny")
+  expect(dLive.ruleId).toBe("stop-finish")
+  expect(dLive.message).toBe(`[stop-finish] ${WAIT_OWN_MSG}`)
+  const liveData = lastStopData(liveSession)
+  expect(liveData.finish_class).toBe("wait_own")
+  expect(liveData.finish_source).toBe("jev")
+  expect(liveData.finish_grounded).toBe(true)
+
+  expect(classifyFinishFallback("Nothing of mine is still running.")).not.toBe("wait_own")
 })
