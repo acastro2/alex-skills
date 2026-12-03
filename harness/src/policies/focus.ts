@@ -14,7 +14,7 @@ export const FOCUS_EVERY = 15
 export const ROOT_FOCUS_EVERY = 40
 const MAX_OBJECTIVE = 160
 const OBJ_PREFIX = "Workstream objective: "
-const TAIL = "Do only that, the smallest change that holds; no extras, no exploring past the files you need. Finish, run your ACCEPTANCE commands, report."
+const TAIL = "Stop overdoing it: do only what it needs, and do it well, the smallest change that holds. Then run your ACCEPTANCE commands, report, and stop."
 
 export function extractObjective(text: string): string | null {
   for (const line of text.split(/\r?\n/)) {
@@ -101,8 +101,8 @@ function rootObjective(db: Database, session: string): string | null {
 
 export function rootFocusText(count: number, objective: string | null): string {
   return objective
-    ? `harness: you have used ${count} tools this turn on: "${objective}". Is the next step still on it? If the objective is met, verify and report now; if you are stuck, say what blocks you.`
-    : `harness: you have used ${count} tools this turn. Is the next step still on what Alex asked? If it is done, verify and report now; if you are stuck, say what blocks you.`
+    ? `harness: ${count} tools this turn on: "${objective}". Stop overdoing it: do only what the objective needs, and do it well. If it is met, verify, report, and stop. If you are stuck, say what blocks you.`
+    : `harness: ${count} tools this turn. Stop overdoing it: do only what Alex asked, and do it well. If it is done, verify, report, and stop. If you are stuck, say what blocks you.`
 }
 
 export function focusText(objective: string | null): string {

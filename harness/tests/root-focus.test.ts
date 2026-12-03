@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { closeCore, decide } from "../src/core.ts"
 import { openLedger } from "../src/ledger/db.ts"
+import { focusText, rootFocusText } from "../src/policies/focus.ts"
 import type { HarnessEvent } from "../src/types.ts"
 
 let dir: string
@@ -39,7 +40,7 @@ const ev = (over: Partial<HarnessEvent>): HarnessEvent => ({
 })
 
 const expectedNudge = (count: number, objective: string) =>
-  `harness: you have used ${count} tools this turn on: "${objective}". Is the next step still on it? If the objective is met, verify and report now; if you are stuck, say what blocks you.`
+  `harness: ${count} tools this turn on: "${objective}". Stop overdoing it: do only what the objective needs, and do it well. If it is met, verify, report, and stop. If you are stuck, say what blocks you.`
 
 test("root session nudges on 40th and 80th tool.after with workstream objective and restarts on new turn", async () => {
   const objective = "Ship QMetry direct from Tool Gateway"
@@ -76,4 +77,14 @@ test("root session nudges on 40th and 80th tool.after with workstream objective 
     { turn: 1, data: { count: 80, root: true, turn: 1 } },
     { turn: 2, data: { count: 40, root: true, turn: 2 } },
   ])
+
+  expect(rootFocusText(40, null)).toBe(
+    "harness: 40 tools this turn. Stop overdoing it: do only what Alex asked, and do it well. If it is done, verify, report, and stop. If you are stuck, say what blocks you.",
+  )
+  expect(focusText(objective)).toBe(
+    `harness: stay on your objective: "${objective}". Stop overdoing it: do only what it needs, and do it well, the smallest change that holds. Then run your ACCEPTANCE commands, report, and stop.`,
+  )
+  expect(focusText(null)).toBe(
+    "harness: stay on your task. Stop overdoing it: do only what it needs, and do it well, the smallest change that holds. Then run your ACCEPTANCE commands, report, and stop.",
+  )
 })
