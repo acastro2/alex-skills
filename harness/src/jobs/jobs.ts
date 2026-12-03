@@ -21,7 +21,49 @@ export interface JobStatus {
   running: boolean
 }
 
-const DAY = 24 * 3600_000
+const HOUR = 3_600_000
+const DAY = 24 * HOUR
+
+type FieldMatcher = (v: number) => boolean
+
+function parseField(expr: string, min: number, max: number, wrapSeven = false): FieldMatcher | null {
+  if (expr === "*") return () => true
+  if (expr.startsWith("*/")) {
+    const step = Number(expr.slice(2))
+    if (!Number.isInteger(step) || step <= 0) return null
+    return (v) => (v - min) % step === 0
+  }
+  if (!/^\d+$/.test(expr)) return null
+  const n = Number(expr)
+  if (n < min || n > max) return null
+  const target = wrapSeven && n === 7 ? 0 : n
+  return (v) => v === target
+}
+
+// Local time zone, matching Bun.cron (docs/runtime/cron.mdx).
+export function lastFire(schedule: string, now: number): number | null {
+  const parts = schedule.trim().split(/\s+/)
+  if (parts.length !== 5) return null
+  const minM = parseField(parts[0], 0, 59)
+  const hourM = parseField(parts[1], 0, 23)
+  const domM = parseField(parts[2], 1, 31)
+  const monM = parseField(parts[3], 1, 12)
+  const dowM = parseField(parts[4], 0, 7, true)
+  if (!minM || !hourM || !domM || !monM || !dowM) return null
+
+  const bothDays = parts[2] !== "*" && parts[4] !== "*"
+  const start = Math.floor(now / 60_000) * 60_000
+  const maxSteps = 8 * 24 * 60
+  for (let i = 0; i <= maxSteps; i++) {
+    const t = start - i * 60_000
+    const d = new Date(t)
+    if (!minM(d.getMinutes()) || !hourM(d.getHours()) || !monM(d.getMonth() + 1)) continue
+    const domOk = domM(d.getDate())
+    const dowOk = dowM(d.getDay())
+    if (bothDays ? domOk || dowOk : domOk && dowOk) return t
+  }
+  return null
+}
 
 export function builtinJobs(db: Database): JobDef[] {
   return [
@@ -114,9 +156,26 @@ export function startJobs(
     `select 1 as x from journal j join jobs b on b.name = ?
      where j.event = 'job.requested' and json_extract(j.data_json, '$.job') = ? and j.time > coalesce(b.last_run_at, 0) limit 1`,
   )
+  const lastRun = db.query("select last_run_at from jobs where name = ?")
+  function catchUp() {
+    const now = Date.now()
+    for (const j of defs.values()) {
+      if (running.has(j.name)) continue
+      const fire = lastFire(j.schedule, now)
+      if (fire === null) continue
+      const prev = lastFire(j.schedule, fire - 60_000)
+      if (prev !== null && fire - prev <= HOUR) continue
+      const row = lastRun.get(j.name) as { last_run_at: number | null } | null
+      if (fire > (row?.last_run_at ?? 0)) void runNow(j.name)
+    }
+  }
+
+  catchUp()
+
   const poll = setInterval(() => {
     try {
       for (const name of defs.keys()) if (!running.has(name) && pending.get(name, name)) void runNow(name)
+      catchUp()
     } catch {
       // a locked or closed ledger: try again on the next tick
     }
