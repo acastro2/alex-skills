@@ -12,6 +12,7 @@ export interface ShellCtx {
   allowRoots: string[]
   isTrackedOrIgnored?: (absPath: string) => boolean
   isMergedRemote?: (remote: string, branch: string) => boolean
+  isMergedLocal?: (branch: string) => boolean
   branch?: string // current branch of the repo at cwd; unknown means every `git merge` is denied
   only?: readonly string[] // run only these rule ids (guard-lite)
 }
@@ -244,6 +245,26 @@ function safeDeletePush(rest: string[], before: string[], delFlag: boolean, colo
   return { remote, branches }
 }
 
+// Plain local branch names from a force-delete `git branch` (`-D`, or `-d`/`--delete` with `-f`/`--force`),
+// or null when any other flag (`-r`, `--remotes`, `-a`, ...) or an unsafe/protected name appears.
+function safeForceDeleteBranches(rest: string[]): string[] | null {
+  let i = 0
+  while (i < rest.length) {
+    const a = rest[i]
+    if (a === "--delete" || a === "--force" || /^-[Ddf]+$/.test(a)) i++
+    else break
+  }
+  if (rest[i] === "--") i++
+  const branches = rest.slice(i)
+  if (!branches.length) return null
+  for (const b of branches) {
+    if (!b || b.startsWith("-") || b.startsWith("refs/") || b.includes("..") || /[*?[\s\\$`]/.test(b) || isProtectedRemoteBranch(b)) {
+      return null
+    }
+  }
+  return branches
+}
+
 function destructiveGit(P: Parsed, line: string, ctx: ShellCtx): boolean {
   for (const [n, c] of P.commands.entries()) {
     if (c[0] !== "git") continue
@@ -308,13 +329,18 @@ function destructiveGit(P: Parsed, line: string, ctx: ShellCtx): boolean {
         break
       }
       case "branch": {
-        // -D, or a delete (-d, --delete) together with force (-f, --force).
-        const del = before.includes("--delete") || hasShort(before, "d")
-        const force = before.includes("--force") || hasShort(before, "f")
-        if (hasShort(before, "D") || (del && force)) return true
         // -M, or a rename (-m, --move) with force, overwrites a branch.
         const move = before.includes("--move") || hasShort(before, "m")
+        const force = before.includes("--force") || hasShort(before, "f")
         if (hasShort(before, "M") || (move && force)) return true
+        // -D, or a delete (-d, --delete) together with force (-f, --force).
+        const del = before.includes("--delete") || hasShort(before, "d")
+        if (hasShort(before, "D") || (del && force)) {
+          const eff = effectiveCwd(P.dirs[n], ctx)
+          if (!ctx.isMergedLocal || dirChanged || eff === null || path.resolve(eff) !== path.resolve(ctx.cwd)) return true
+          const branches = safeForceDeleteBranches(rest)
+          if (!branches || !branches.every((b) => ctx.isMergedLocal!(b))) return true
+        }
         break
       }
     }
