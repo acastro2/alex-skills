@@ -1,7 +1,8 @@
 // The `harness` MCP server (D29, D34): typed tools for what an agent does on purpose.
 // It offers tools only. Enforcement stays in the hooks, and the kill switch stays the ledger flag.
 import type { Database } from "bun:sqlite"
-import { existsSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
@@ -293,15 +294,42 @@ export const TOOLS: Tool[] = [
   },
 ]
 
+const SELF = (() => {
+  try {
+    return realpathSync(import.meta.path)
+  } catch {
+    return import.meta.path
+  }
+})()
+
+let cachedLive: { path: string; tools: Tool[] } | null = null
+
+// Resolve <state>/current on every request so a harness apply is live in running sessions
+// without /reload or reconnecting MCP. Bun caches dynamic imports per resolved path.
+async function liveTools(): Promise<Tool[]> {
+  try {
+    const dir = process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness")
+    const live = realpathSync(join(dir, "current", "harness", "src", "mcp", "agent.ts"))
+    if (live === SELF) return TOOLS
+    if (cachedLive?.path === live) return cachedLive.tools
+    const mod = (await import(live)) as { TOOLS?: Tool[] }
+    if (Array.isArray(mod.TOOLS)) {
+      cachedLive = { path: live, tools: mod.TOOLS }
+      return mod.TOOLS
+    }
+  } catch {}
+  return TOOLS
+}
+
 export function createAgentServer(db: Database, opts?: { run?: Gh; runGit?: Git }): Server {
   const server = new Server({ name: "harness", version: "1.0.0" }, { capabilities: { tools: {} } })
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: TOOLS.map(({ run: _run, ...t }) => ({ ...t, title: t.name })),
+    tools: (await liveTools()).map(({ run: _run, ...t }) => ({ ...t, title: t.name })),
   }))
 
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
-    const tool = TOOLS.find((t) => t.name === req.params.name)
+    const tool = (await liveTools()).find((t) => t.name === req.params.name)
     if (!tool) return { isError: true, content: [{ type: "text", text: `unknown tool: ${req.params.name}` }] }
     const args = (req.params.arguments ?? {}) as Args
     try {
