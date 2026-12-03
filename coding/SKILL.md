@@ -62,6 +62,8 @@ Every result ends with a **MANUAL PROOF** block:
 - **The command you ran and its real output.** Run the real code path: the CLI, the service, the script on real input. For UI, a screenshot from a browser. "It should work" is not proof.
 - **What you skipped or did not check,** in one or two lines, and the risk I must know.
 - **If you cannot run it,** mark it "not run", say why, and give the exact command and the output you expect. Never claim a run you did not see.
+- **A change that touches a real environment is proven only in that environment.** IaC, IAM, network, security groups, ingress or nginx, auth, cookies, secrets, or a deploy: apply it to dev and run the user flow end to end through the real path. Paste that output in the PR as **Live proof (dev)**. A green `tofu plan`, unit tests, mocks or CI do not prove it. If you cannot reach dev, write "not run in dev" in the PR title and body, and say so in your reply.
+- **When a live run fails, find every blocker before you fix one.** Keep going down the flow to the end: read each next hop, run the AWS IAM policy simulator for every action the flow calls, and check AWS limits (10 tags per resource, description characters, rule priorities, body sizes). Then ship one fix PR for all of them, and prove it with the same full run. Never ship one PR per blocker.
 
 Tests:
 
@@ -72,7 +74,7 @@ Tests:
 - **When an existing test fails, the code is wrong until you show otherwise.** Change a test only when you can name the rule that changed and I agreed. If it looks wrong, stop and flag it; in delegated work return `blocked`. Never delete, skip or weaken a test to get green, and never special-case a test's input.
 - **In delegated work,** the orchestrator writes any allowed test and agrees its seam with me. The worker writes no other test.
 
-**Why:** a run is a signal the agent did not write itself. A suite over 60 seconds stops being run, so every test added to it is a cost nobody checks. A test derived from the agent's own code holds the same reading of the task as the code, so it confirms the error. Evidence: [verify and test evidence](references/verify-and-test-evidence.md).
+**Why:** a run is a signal the agent did not write itself. In one week (2026-11-27 to 12-03) product repos needed 72 fix PRs after changes shipped as working: 39 were real-environment facts that plans and mocks cannot see (IAM, security groups, AWS limits), 11 were mocks that skipped the real path, and one dev flow took 17 fix PRs, one blocker each. A suite over 60 seconds stops being run, so every test added to it is a cost nobody checks. A test derived from the agent's own code holds the same reading of the task as the code, so it confirms the error. Evidence: [verify and test evidence](references/verify-and-test-evidence.md).
 
 ## 4. Finish
 

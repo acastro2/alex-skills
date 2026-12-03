@@ -96,6 +96,7 @@ flowchart LR
   <base> --> <existing tests green on base> --> <decisions recorded> --> <refactor commits> --> <check: diff mapped to an intended change>
 ```
 
+- <**Live proof (dev):** for IaC, IAM, network, ingress, auth or deploy changes, the dev apply and the user flow run end to end, with its real output. Or "not run in dev" and why. A plan or CI is not this line.>
 - <Unit tests: measured count, and the count on the base branch.>
 - <Integration or end-to-end runs: what, where, the result.>
 - <New tests per area: a table if there are more than three areas.>
