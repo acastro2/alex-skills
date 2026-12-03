@@ -5,7 +5,7 @@ description: "Fast animated isometric scenes of systems in Alex's Ops Console st
 
 # Ops Console scenes
 
-Version 1.2 (2026-12-02). Changelog at the end.
+Version 1.3 (2026-12-03). Changelog at the end.
 
 ## Asking
 
@@ -39,7 +39,7 @@ Scenes sit beside panels, charts and diagrams on the same page, so they use the 
 | Tags (`cap`), zone names, figure card corners | The label role: mono 500, 11px, uppercase, 0.1em |
 | Label names, card titles | Mono 500. The sub line is mono 400 in signal-ink |
 | `sync`, `async`, `hot` paths | The diagram lines: solid 1.3px, dashed 1.3px, focus path 2.2px in signal. By night lines over the ground use text-muted, as diagrams do |
-| Zone | The diagram boundary: dashed 1px. Dashed means a boundary, never a thing, so a planned block (`ghost`) is a solid muted outline |
+| Zone | The diagram boundary: dashed 1px. Dashed means a boundary, never a thing, so a planned block (`ghost`) is a solid muted outline, filled with the card surface so the dots and zone borders stay behind it |
 | Status blocks | The fixed status colors. The kit prints the symbol on the block; a label must carry the word |
 | Card | An overlay: surface, solid 1px line, 3px radius, 3px signal bar |
 | Pin | The tooltip: inverted, text fill with background-colored number |
@@ -145,7 +145,7 @@ A tile with no tone that is at least 3 by 3 and at most .45 high takes the `floo
 
 Every call takes `group`; `Scene.focus(el, "name")` dims everything outside that group.
 
-**Tones:** `paper` (default), `floor`, `tint` (related to the signal), `signal` (what this scene is about), `ink` (external, third party, roofs), `sunk` (a pad or recess), `ghost` (planned: a solid muted outline with nothing in it), `ok` `warn` `crit` `info` (state; the kit prints ✓ ▲ ✕ or i on the top unless the block has a glyph).
+**Tones:** `paper` (default), `floor`, `tint` (related to the signal), `signal` (what this scene is about), `ink` (external, third party, roofs), `sunk` (a pad or recess), `ghost` (planned: an empty block in a solid muted outline, filled with the card surface), `ok` `warn` `crit` `info` (state; the kit prints ✓ ▲ ✕ or i on the top unless the block has a glyph).
 
 **Paths:** `wire` quiet dotted link with terminal dots, the default for most links; `sync` solid with arrow; `async` dashed with arrow; `hot` signal, thick, marching, the one live path; `blocked` dotted, ending in a red cross. A path that branches off another path starts on that line: mark it `free:true`.
 
@@ -162,7 +162,7 @@ Every call takes `group`; `Scene.focus(el, "name")` dims everything outside that
 
 **Glyphs.** `GL["name"]` in the build script. A real product logo goes in `logo` as an image URL, only when Alex supplies the official file. Never redraw a logo.
 
-**Labels.** Give the anchor and the text; the kit places labels in the free space left and right of the drawing and keeps them apart. `cap:true` is a small uppercase tag for naming a layer. Otherwise a label is a name plus one `sub` line in the signal ink for one live number. Aim for five labels, seven at most. Pass `dx` and `dy` only for a label that must sit in one exact spot, such as a prompt above an agent.
+**Labels.** Give the anchor and the text; the kit places labels in the free space left and right of the drawing, clear of blocks and zones, and keeps them apart. Labels sit on a zone only when clearing it would shrink the drawing by more than 15%. `cap:true` is a small uppercase tag for naming a layer. Otherwise a label is a name plus one `sub` line in the signal ink for one live number. Aim for five labels, seven at most. Pass `dx` and `dy` only for a label that must sit in one exact spot, such as a prompt above an agent.
 
 **Phones.** When labels would squeeze the drawing, and always below 540 px, the kit switches to numbered pins on the drawing and a legend under it. Zones get lettered tags. Cards move to a band above or below.
 
@@ -218,7 +218,7 @@ Build the page, set theme and brand, and screenshot the scene element with Playw
 | `unsupported` | A block hangs in the air | Stand it on something, give it `legs`, or mark it `float` |
 | `path through solid` | A line runs inside a block | Route around, or end on the block's face |
 | `loose end` | A path end touches nothing | Land it on a face, or mark a branch `free` |
-| `label clash`, `label on geometry` | Labels collide | Drop a label or let the kit place it (remove `dx`, `dy`) |
+| `label clash`, `label on geometry` | Labels collide, or a label hits a zone name | Drop a label or let the kit place it (remove `dx`, `dy`); move a zone name with `at` |
 | `zone label covered` | A block hides a zone's name | Move it with `at` |
 | `depth order` | Parts that cannot be ordered | Split the long part |
 
@@ -242,6 +242,7 @@ Measured on the examples: 53 parts in about 8 ms, 127 parts in about 15 ms, 940 
 
 ## Changelog
 
+- **1.3 (2026-12-03):** planned (`ghost`) blocks are filled with the card surface, so ground dots and zone borders no longer show through them. Labels clear zones as well as blocks when there is room. The audit reports a label that hits a zone name. The platform example's blocked path now ends on a visible face.
 - **1.2 (2026-12-02):** aligned with `ops-console-design` and reviewed. Colors now derive from design tokens only. Labels drop to mono 500 and tags rise to 11px. Paths take the diagram weights. A planned block is a solid outline. Status blocks print their symbol; `info` tone added. Cards and pins follow the overlay and tooltip rules; the figure card is a dashed panel. Entrance fits the 500ms budget; the halo pulses and no longer scales; the door slides and no longer morphs; fill changes no longer animate. `pause()` and `destroy()` on a mount, and a Pause button on built pages. Fixes: element ids could collide between two scenes on one page, and pin layout could leak from a phone render into a wide one.
 - **1.1 (2026-12-02):** the kit moves to files with a build script. Measured draw order, automatic label placement, pins and legend on phones, `scene.audit()`. New parts: round corners, cylinders, gable roofs, face marks, rack units, vents, screws, pillars, moving blocks, doors, lift-apart levels. Dark theme redrawn as night. Heavier outlines and bolder labels. The figure card.
 - **1.0 (2026-12-01):** blocks, grids, paths, zones, callouts, cards, agents, screens, photo on a slab, list-driven focus, three photo patterns.

@@ -14,7 +14,7 @@ platform:{title:"Governed agent platform",note:"26 parts, 12 paths, 7 labels pla
   s.cyl(10.8,2.1,0,.7,1.1,{bands:3,glyph:GL["database"]}).cyl(10.8,8.1,0,.7,.8,{bands:2,glyph:GL["scroll-text"]});
   s.path([[9.2,4.6,0],[10.8,4.6,0],[10.8,2.8,0]],"wire").path([[9.2,5.4,0],[10.8,5.4,0],[10.8,7.4,0]],"wire",{packet:1,dur:2.8});
   s.tile(13,1.4,0,1.3,1.3,1.6,{tone:"ink",rack:4,glyph:GL["brain"]}).tile(13,4.3,0,1.3,1.3,1.1,{tone:"ink",rack:3,glyph:GL["cpu"]}).tile(13,7.3,0,1.3,1.3,.8,{tone:"ghost",glyph:GL["sparkles"]});
-  s.path([[9.2,5,0],[13,5,0]],"async",{packet:1,dur:2.2}).path([[11.9,5,0],[11.9,2,0],[13,2,0]],"async",{free:true}).path([[11.9,5,0],[11.9,7.9,0],[13,7.9,0]],"blocked",{free:true});
+  s.path([[9.2,5,0],[13,5,0]],"async",{packet:1,dur:2.2}).path([[11.9,5,0],[11.9,2,0],[13,2,0]],"async",{free:true}).path([[11.9,5,0],[11.9,9.1,0],[13.65,9.1,0],[13.65,8.6,0]],"blocked",{free:true});
   [5,6.8,8.6,10.4].forEach(function(x,n){s.tile(x,11.3,0,1.2,1.2,.9,{rack:2,seq:n,glyph:GL[["database","mail","git-branch","search"][n]]});s.path([[8.3,8.8,0],[8.3,10,0],[x+.6,10,0],[x+.6,11.3,0]],"wire",{packet:n%2?1:0,dur:3+n*.4})});
   s.screen(6.4,-1,0,3,2,{bars:[.3,.45,.4,.7,.55,.8],hot:5});
   s.callout(5.8,5,.6,"Gateway","left",{sub:"identity and quotas"}).callout(8.3,2.1,.5,"Policy engine","right",{sub:"allow, deny, redact"}).callout(8.4,5,1.3,"Agent runtime","right",{sub:"37 runs live"});
