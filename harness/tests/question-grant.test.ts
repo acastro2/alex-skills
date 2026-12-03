@@ -579,7 +579,7 @@ test("(c) non-OpenCode/non-Claude client still gets elicitation with confirm fie
     const out = toolJson(
       await client.callTool({
         name: "approve_command",
-        arguments: { session: "s1", command: "gh repo view o/r --json name" },
+        arguments: { session: "s1", command: "gh pr review 5 -R o/r --approve" },
       }),
     )
     expect(out.ok).toBe(true)
@@ -587,7 +587,7 @@ test("(c) non-OpenCode/non-Claude client still gets elicitation with confirm fie
     expect(out.questions).toBeUndefined()
     expect(elicited).toHaveLength(1)
     expect(elicited[0]!.requestedSchema?.required).toEqual(["confirm"])
-    expect(calls).toEqual([["repo", "view", "o/r", "--json", "name"]])
+    expect(calls).toEqual([["pr", "review", "5", "-R", "o/r", "--approve"]])
 
     const sha = "cafebabe".repeat(5)
     const digest = "87654321".repeat(8)

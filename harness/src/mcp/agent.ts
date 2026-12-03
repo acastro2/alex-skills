@@ -275,7 +275,7 @@ export const TOOLS: Tool[] = [
   {
     name: "approve_command",
     description:
-      "Run any `gh` write command that needs Alex (merges with any method, --admin, merge queue, PR or workflow approvals, reruns) or two local git deletes: `git -C <repo> branch -D <branch>` and `git -C <repo> worktree remove --force <path>`. Pass a single command with no shell syntax. In Claude Code and OpenCode the first call returns `questions` to pass verbatim to `AskUserQuestion` / `question`, then call `approve_command` again with the same command. Other clients use MCP elicitation and run on his Yes in the same call.",
+      "Run a `gh` command the shell guard denies, so it needs Alex: merges with any method, --admin, merge queue, PR approvals, deployment approvals. Never use it for a command the shell allows (`gh pr create`, `gh issue`, `gh pr comment`, `gh run rerun`): run those in your shell; this tool refuses them. It also runs two local git deletes: `git -C <repo> branch -D <branch>` and `git -C <repo> worktree remove --force <path>`. Pass a single command with no shell syntax. In Claude Code and OpenCode the first call returns `questions` to pass verbatim to `AskUserQuestion` / `question`, then call `approve_command` again with the same command. Other clients use MCP elicitation and run on his Yes in the same call.",
     inputSchema: schema(
       {
         command: {

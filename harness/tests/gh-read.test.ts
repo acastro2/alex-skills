@@ -27,6 +27,7 @@ afterEach(() => {
 interface Case {
   command: string
   refused?: true
+  notNeeded?: true
   contains?: string[]
   notContains?: string[]
   account?: "acastro2" | null
@@ -72,7 +73,7 @@ test("approve_command parses gh flags regardless of order, glued -R, host prefix
     },
     {
       command: "gh pr review 5 -R o/r --approve=false",
-      notContains: ["APPROVE"],
+      notNeeded: true, // not an approval: the shell allows it, so approve_command sends it back
       account: null,
     },
     {
@@ -110,6 +111,13 @@ test("approve_command parses gh flags regardless of order, glued -R, host prefix
     }
 
     const out = await approveCommand(fakeServer, db, { session: "s1", command: c.command }, fakeGh)
+    if (c.notNeeded) {
+      expect(out.ok, c.command).toBe(false)
+      expect(out.message, c.command).toStartWith("Not needed")
+      expect(shown, c.command).toBeNull()
+      expect(calls, c.command).toHaveLength(0)
+      continue
+    }
     if (c.refused) {
       expect(out.ok, c.command).toBe(false)
       expect(out.message, c.command).toStartWith("Refused:")

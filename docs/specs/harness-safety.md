@@ -128,7 +128,7 @@ The office floor (an isometric figure; `src/ui/office-model.ts` is its pure trut
 
 There are exactly two ways for an agent to get Alex's approval (`src/mcp/confirm.ts`):
 
-1. **`approve_command`** — any single built-in `gh` command, shown verbatim.
+1. **`approve_command`** — a single built-in `gh` command that the shell guard denies (merges, PR and deployment approvals), shown verbatim. A `gh` command the shell allows (`pr create`, `issue`, `pr comment`, `run rerun`) is refused with "Not needed: run it in your shell", so Alex is never asked to approve it. Why: on 2026-12-02 an agent sent `gh pr create` through `approve_command` and Alex had to tap Yes on his phone for a PR.
 2. **`harness_apply`** — applying a reviewed harness change, bound to its `request_id`.
 
 Both Claude Code and OpenCode (`questionToolClient`: `/^(opencode|claude)/i`) use their host's in-chat question tool (`AskUserQuestion` in Claude Code, `question` in OpenCode) instead of MCP elicitation (see below).

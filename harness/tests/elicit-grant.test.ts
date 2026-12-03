@@ -227,7 +227,7 @@ test("(e) a client other than Claude Code or OpenCode gets a required confirm fi
   const { client, close } = await connect(fakeGh, (p) => (shown.push(p), answers[shown.length - 1]!), "other-client")
   try {
     const run = async () =>
-      toolJson(await client.callTool({ name: "approve_command", arguments: { session: "s1", command: "gh repo view o/r --json name" } }))
+      toolJson(await client.callTool({ name: "approve_command", arguments: { session: "s1", command: "gh pr review 5 -R o/r --approve" } }))
     expect((await run()).ok).toBe(false)
     expect((await run()).ok).toBe(false)
     expect(calls).toHaveLength(0)
@@ -251,7 +251,7 @@ test("(f) claude-code no longer uses elicitation (intentionally inverted: remote
   )
   try {
     const cmdOut = toolJson(
-      await client.callTool({ name: "approve_command", arguments: { session: "s1", command: "gh repo view o/r --json name" } }),
+      await client.callTool({ name: "approve_command", arguments: { session: "s1", command: "gh pr review 5 -R o/r --approve" } }),
     )
     expect(cmdOut.ok).toBe(false)
     expect(cmdOut.needs_question).toBe(true)
@@ -304,7 +304,7 @@ test("(c) approve_command refuses shell syntax / non-gh without showing a form; 
       const out = toolJson(
         await client.callTool({
           name: "approve_command",
-          arguments: { session: "s1", command: "gh pr merge 5 -R o/r --merge" },
+          arguments: { session: "s1", command: "gh pr review 5 -R o/r --approve" },
         }),
       )
       expect(out.ok).toBe(false)

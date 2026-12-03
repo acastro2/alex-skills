@@ -6,6 +6,9 @@ import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { consume, holds } from "../ledger/authority.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { createQuestionOffer, elicitConfirm, questionToolClient, type OfferQuestion } from "../mcp/confirm.ts"
+import { tmpdir } from "node:os"
+import { shellCtx } from "../shell/ctx.ts"
+import { checkShell } from "../shell/rules.ts"
 import { REPO_RE, runGhForRepo, spawnGh, spawnGit, type Gh, type Git } from "./merge.ts"
 
 const MAX_COMMAND_LEN = 1000
@@ -621,6 +624,10 @@ export async function approveCommand(
     const parsed = parseGhCommand(a.command)
     if (!parsed.ok) return { ok: false, message: `Refused: ${parsed.reason}.` }
     ;({ trimmed, argv, args } = parsed)
+    // A gh command the shell guard allows (pr create, issue, comment, rerun) needs no Yes from Alex: send it back.
+    if (!checkShell(trimmed, shellCtx(tmpdir()))) {
+      return { ok: false, message: "Not needed: the shell guard allows this command. Run it in your shell; do not ask Alex." }
+    }
     gh = parseGhArgs(args)
     repo = gh.repo
     const reading = formatGhCommand(args, gh, repo)
