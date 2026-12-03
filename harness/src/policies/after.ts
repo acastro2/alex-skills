@@ -1,5 +1,5 @@
 // tool.after: the PR watch hook, the question journal, and question-tool grant binding (OpenCode and Claude Code).
-import { GRANT_TTL_MS, grant } from "../ledger/authority.ts"
+import { OFFER_TTL_MS, grant } from "../ledger/authority.ts"
 import { addWatch } from "../waker/waker.ts"
 import { toolKind } from "../turn.ts"
 import { agentOf } from "./staleworker.ts"
@@ -236,7 +236,7 @@ function grantFromQuestion(env: Env): { token_id: string; target: string; offer_
   const answers = ev.tool === "claude" ? parseClaudeAnswers(ev.output, rawQs, qTexts) : parseOpenCodeAnswers(ev.output, qTexts)
   if (!answers) return []
 
-  const cutoff = ev.time - GRANT_TTL_MS
+  const cutoff = ev.time - OFFER_TTL_MS
   const rows = db
     .query("select data_json from journal where session_id = ? and event = 'grant.offer' and time > ? order by seq desc")
     .all(ev.session, cutoff) as { data_json: string | null }[]

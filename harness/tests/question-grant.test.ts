@@ -9,7 +9,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { ElicitRequestSchema, type ElicitResult } from "@modelcontextprotocol/sdk/types.js"
 import { fromClaude, fromOpenCode } from "../src/adapters/normalize.ts"
 import { closeCore, decide } from "../src/core.ts"
-import { command, ELICIT_GRANT_TTL_MS, GRANT_TTL_MS, requestApply } from "../src/ledger/authority.ts"
+import { command, ELICIT_GRANT_TTL_MS, GRANT_TTL_MS, OFFER_TTL_MS, requestApply } from "../src/ledger/authority.ts"
 import { openLedger, setMeta } from "../src/ledger/db.ts"
 import { integrity } from "../src/ledger/integrity.ts"
 import { verifyChain } from "../src/ledger/journal.ts"
@@ -420,12 +420,12 @@ test("(b) no grant on No, altered question, altered description, non-root sessio
     })
     expect(countTokens()).toBe(0)
 
-    // 5. Offer older than 30 min.
+    // 5. Offer older than OFFER_TTL_MS (24 h).
     await runQuestion({
       session: "s1",
       questions: [q],
       output: JSON.stringify({ answers: [["Yes, run it"]] }),
-      time: now + GRANT_TTL_MS + 60_000,
+      time: now + OFFER_TTL_MS + 60_000,
     })
     expect(countTokens()).toBe(0)
 
@@ -533,23 +533,28 @@ test("(b) no grant on No, altered question, altered description, non-root sessio
         toolResponse: { questions: [{ ...cq, multiSelect: true }], answers: { [cq.question]: "Yes, run it" }, annotations: {} },
         time: cNow + 11,
       })
-      // 7e. Offer older than 30 min.
+      // 7e. Offer older than OFFER_TTL_MS (24 h).
       await runClaudeQuestion({
         session: "cs1",
         questions: [cAsk],
         toolResponse: claudeResponse([cq], { [cq.question]: "Yes, run it" }),
-        time: cNow + GRANT_TTL_MS + 60_000,
+        time: cNow + OFFER_TTL_MS + 60_000,
       })
       expect(countTokens()).toBe(beforeTokens)
 
-      // 7f. Valid Claude grant for cmd, then call #2 with a different command runs nothing and asks again.
+      // 7e2. A tap 7 h after the question (live 2026-12-03, phone overnight) still grants, valid 2 min from the tap.
+      const late = cNow + 7 * 60 * 60 * 1000
       await runClaudeQuestion({
         session: "cs1",
         questions: [cAsk],
         toolResponse: claudeResponse([cq], { [cq.question]: "Yes, run it" }),
-        time: cNow + 12,
+        time: late,
       })
       expect(countTokens()).toBe(beforeTokens + 1)
+      const lateTok = db.query("select expires_at from tokens order by rowid desc limit 1").get() as { expires_at: number }
+      expect(Math.abs(lateTok.expires_at - late - ELICIT_GRANT_TTL_MS)).toBeLessThanOrEqual(5) // runClaudeQuestion stamps time + 1
+
+      // 7f. With that valid Claude grant for cmd, call #2 with a different command runs nothing and asks again.
       const cOther = toolJson(
         await claude.client.callTool({ name: "approve_command", arguments: { session: "cs1", command: "gh pr merge 11 -R o/r --squash" } }),
       )
