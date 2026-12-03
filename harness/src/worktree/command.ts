@@ -3,6 +3,7 @@ import type { Database } from "bun:sqlite"
 import { realpathSync } from "node:fs"
 import { resolve } from "node:path"
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
+import { judge, type NoulQuestion } from "../judgment.ts"
 import { consume, holds } from "../ledger/authority.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { createQuestionOffer, elicitConfirm, questionToolClient, type OfferQuestion } from "../mcp/confirm.ts"
@@ -601,12 +602,187 @@ function postMergeState(repo: string | null, pr: string | null, run: Gh): string
   }
 }
 
+const CI_MAX_FILES = 60
+const CI_MAX_NAMES = 5
+const CI_JUDGE_TIMEOUT_MS = 3000
+const CI_REFUSE_P = 0.8
+const CI_UNRELATED_P = 0.2
+
+const CI_MATTERS_Q: NoulQuestion = {
+  q: "Could any of these failing or unfinished CI checks catch a real problem in THIS change, so merging now risks breaking main or prod?",
+  fallback: () => 0.5,
+}
+
+type CiGateResult =
+  | { kind: "green" }
+  | { kind: "refuse"; message: string }
+  | { kind: "warn"; line: string }
+
+function cleanLine(s: string): string {
+  return s.replace(CTRL_OR_BIDI, " ").replace(/\s+/g, " ").trim()
+}
+
+function formatCheckNames(names: string[], max = CI_MAX_NAMES): string {
+  if (names.length <= max) return names.join(", ")
+  return `${names.slice(0, max).join(", ")}, +${names.length - max} more`
+}
+
+function safeRunGh(repo: string | null, args: string[], run: Gh): { code: number; stdout: string; stderr: string } {
+  try {
+    return repo ? runGhForRepo(repo, args, run).r : run(args)
+  } catch (e) {
+    return { code: 1, stdout: "", stderr: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+interface RawCheck {
+  name?: unknown
+  state?: unknown
+  bucket?: unknown
+  workflow?: unknown
+}
+
+function parseChecks(r: { code: number; stdout: string; stderr: string }): RawCheck[] | null {
+  const out = r.stdout.trim()
+  // gh pr checks exits 1 on failed checks and 8 on pending checks while still printing valid JSON.
+  if (out && (r.code === 0 || r.code === 1 || r.code === 8)) {
+    try {
+      const parsed = JSON.parse(out)
+      if (Array.isArray(parsed) && parsed.every((x) => x !== null && typeof x === "object" && !Array.isArray(x))) {
+        return parsed as RawCheck[]
+      }
+    } catch {}
+  }
+  if (!out && /no checks reported/i.test(r.stderr)) return []
+  return null
+}
+
+function parsePrMeta(r: { code: number; stdout: string; stderr: string }): { title: string; files: string[] } | null {
+  if (r.code !== 0) return null
+  try {
+    const v = JSON.parse(r.stdout) as { title?: unknown; files?: unknown }
+    if (!v || typeof v !== "object" || Array.isArray(v)) return null
+    if (typeof v.title !== "string" && !Array.isArray(v.files)) return null
+    const title = typeof v.title === "string" ? cleanLine(v.title).slice(0, 200) : ""
+    const files = Array.isArray(v.files)
+      ? v.files
+          .map((f) =>
+            typeof f === "string"
+              ? cleanLine(f)
+              : f && typeof f === "object" && typeof (f as { path?: unknown }).path === "string"
+                ? cleanLine((f as { path: string }).path)
+                : "",
+          )
+          .filter(Boolean)
+          .slice(0, CI_MAX_FILES)
+      : []
+    return { title, files }
+  } catch {
+    return null
+  }
+}
+
+async function checkMergeCi(
+  db: Database,
+  session: string,
+  repo: string | null,
+  prTarget: string,
+  run: Gh,
+  runJudge: typeof judge,
+): Promise<CiGateResult> {
+  const pr = Number.parseInt(prTarget, 10)
+  const repoFlags = repo ? ["-R", repo] : []
+  const checksRes = safeRunGh(repo, ["pr", "checks", prTarget, ...repoFlags, "--json", "name,state,bucket,workflow"], run)
+  const checks = parseChecks(checksRes)
+
+  const record = (
+    decision: "refuse" | "unrelated" | "unsure",
+    data: { failing: string[]; pending: string[]; none: boolean; p: number | null; unknown?: true },
+    reason?: string,
+  ) => {
+    upsertSession(db, { id: session, tool: "unknown" })
+    append(db, {
+      session_id: session,
+      event: "ci.gate",
+      outcome: decision === "refuse" ? "deny" : "allow",
+      ...(reason ? { reason } : {}),
+      data: { pr, repo, ...data, decision },
+    })
+  }
+
+  if (checks === null) {
+    record("unsure", { failing: [], pending: [], none: false, p: null, unknown: true })
+    return { kind: "warn", line: "CI: state unknown, Jev unsure (n/a): check before you tap Yes" }
+  }
+
+  if (checks.length > 0 && checks.every((c) => c.bucket === "pass" || c.bucket === "skipping")) {
+    return { kind: "green" }
+  }
+
+  const failing: string[] = []
+  const pending: string[] = []
+  const workflows = new Set<string>()
+  for (const c of checks) {
+    const bucket = typeof c.bucket === "string" ? c.bucket : ""
+    if (bucket === "pass" || bucket === "skipping") continue
+    const rawName = typeof c.name === "string" ? cleanLine(c.name) : ""
+    const rawWf = typeof c.workflow === "string" ? cleanLine(c.workflow) : ""
+    const name = rawName || rawWf || "unnamed"
+    if (rawWf) workflows.add(rawWf)
+    if (bucket === "fail" || bucket === "cancel") failing.push(name)
+    else pending.push(name)
+  }
+  const none = checks.length === 0
+  const allNames = [...failing, ...pending]
+  const ciSummary = allNames.length > 0 ? `${allNames.length} red/running (${formatCheckNames(allNames)})` : "no checks ran"
+
+  const viewRes = safeRunGh(repo, ["pr", "view", prTarget, ...repoFlags, "--json", "title,files"], run)
+  const meta = parsePrMeta(viewRes)
+  if (!meta) {
+    record("unsure", { failing, pending, none, p: null, unknown: true })
+    return { kind: "warn", line: `CI: ${ciSummary}, Jev unsure (n/a): check before you tap Yes` }
+  }
+
+  const state = JSON.stringify({
+    title: meta.title,
+    failing,
+    pending,
+    ...(workflows.size ? { workflows: [...workflows] } : {}),
+    no_checks_ran: none,
+    files: meta.files,
+  })
+  let p: number | null = null
+  try {
+    const ans = (await runJudge({ matters: CI_MATTERS_Q }, state, { timeoutMs: CI_JUDGE_TIMEOUT_MS, failFast: true })).matters
+    if (ans?.source === "jev" && typeof ans.value === "number" && Number.isFinite(ans.value)) {
+      p = ans.value
+    }
+  } catch {}
+
+  if (p !== null && p >= CI_REFUSE_P) {
+    const label = allNames.length > 0 ? formatCheckNames(allNames) : "no checks ran"
+    const msg = `Refused: CI ${label} covers this change (Jev ${p.toFixed(2)}). Fix it or wait for green, then ask again.`
+    record("refuse", { failing, pending, none, p }, msg)
+    return { kind: "refuse", message: msg }
+  }
+
+  if (p !== null && p <= CI_UNRELATED_P) {
+    record("unrelated", { failing, pending, none, p })
+    return { kind: "warn", line: `CI: ${ciSummary}, Jev: unrelated to this change (${p.toFixed(2)})` }
+  }
+
+  record("unsure", { failing, pending, none, p })
+  const score = p !== null ? p.toFixed(2) : "n/a"
+  return { kind: "warn", line: `CI: ${ciSummary}, Jev unsure (${score}): check before you tap Yes` }
+}
+
 export async function approveCommand(
   server: Server | undefined,
   db: Database,
   a: { session: string; command: string; reason?: string },
   run: Gh = spawnGh,
   runGit: Git = spawnGit,
+  runJudge: typeof judge = judge,
 ): Promise<{ ok: boolean; message: string; code?: number; output?: string; state?: string; needs_question?: boolean; questions?: OfferQuestion[] }> {
   const tok = tokenizeCommand(a.command)
   if (!tok.ok) return { ok: false, message: `Refused: ${tok.reason}.` }
@@ -650,6 +826,10 @@ export async function approveCommand(
     return { ok: false, message: "Refused: first word must be `gh` or `git`." }
   }
 
+  const mergePrNum = !isGit && args[0] === "pr" && gh?.prSubcmd === "merge" && gh.prTarget && /^\d+$/.test(gh.prTarget)
+    ? gh.prTarget
+    : null
+
   let approvedMessage = message
   let tokenId: string | undefined
   const clientName = server?.getClientVersion()?.name
@@ -657,6 +837,11 @@ export async function approveCommand(
     const target = `cmd ${trimmed}`
     const token = holds(db, { kind: "merge", session: a.session, target })
     if (!token || !consume(db, token)) {
+      if (mergePrNum) {
+        const ci = await checkMergeCi(db, a.session, repo, mergePrNum, run, runJudge)
+        if (ci.kind === "refuse") return { ok: false, message: ci.message }
+        if (ci.kind === "warn") message = `${ci.line}\n${message}`
+      }
       const claude = /^claude/i.test(clientName ?? "")
       return createQuestionOffer(db, {
         session: a.session,
@@ -676,6 +861,11 @@ export async function approveCommand(
     }
     tokenId = token
   } else {
+    if (mergePrNum) {
+      const ci = await checkMergeCi(db, a.session, repo, mergePrNum, run, runJudge)
+      if (ci.kind === "refuse") return { ok: false, message: ci.message }
+      if (ci.kind === "warn") message = `${ci.line}\n${message}`
+    }
     const res = await elicitConfirm(server, message, "Yes, run it")
     const manualFallback = `Could not ask Alex directly. He can run it himself: ! ${trimmed}`
 
