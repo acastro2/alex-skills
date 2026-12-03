@@ -1,7 +1,7 @@
 // Writes the harness hook entries (manifest.ts) into Claude Code settings and the OpenCode plugin dir.
 // Usage: bun src/install.ts [--dry-run] [--dev] [--uninstall] [--claude-settings <path>] [--opencode-plugins <dir>] [--bun <path>]
 //        [--root <dir>] [--no-mcp] [--mcp-project <dir>] [--opencode-config <path>]
-import { existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync, copyFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { HARNESS_ID_FLAG, MANIFEST, type ManifestEntry } from "./manifest.ts"
@@ -165,6 +165,16 @@ function readText(path: string): string {
   return existsSync(path) ? readFileSync(path, "utf8") : ""
 }
 
+function writeAtomic(file: string, text: string): boolean {
+  mkdirSync(dirname(file), { recursive: true })
+  const backedUp = existsSync(file)
+  if (backedUp) copyFileSync(file, `${file}.harness-bak`)
+  const tmp = `${file}.tmp-${process.pid}`
+  writeFileSync(tmp, text)
+  renameSync(tmp, file)
+  return backedUp
+}
+
 /** Same rule as src/ledger/db.ts. */
 function stateDir(): string {
   return process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness")
@@ -223,13 +233,7 @@ export function run(inOpts: Options): { report: string; changed: boolean } {
     const newText = JSON.stringify(next, null, 2) + "\n"
     if (opts.dryRun) lines.push(unifiedDiff(oldText === "" ? "" : JSON.stringify(current, null, 2) + "\n", newText, opts.claudeSettings))
     else {
-      mkdirSync(dirname(opts.claudeSettings), { recursive: true })
-      if (existsSync(opts.claudeSettings)) {
-        const bak = `${opts.claudeSettings}.harness-bak-${Date.now()}`
-        copyFileSync(opts.claudeSettings, bak)
-        lines.push(`backup: ${bak}`)
-      }
-      writeFileSync(opts.claudeSettings, newText)
+      if (writeAtomic(opts.claudeSettings, newText)) lines.push(`backup: ${opts.claudeSettings}.harness-bak`)
       lines.push(`wrote: ${opts.claudeSettings}`)
     }
   } else lines.push(`no change: ${opts.claudeSettings}`)
@@ -246,8 +250,7 @@ export function run(inOpts: Options): { report: string; changed: boolean } {
       rmSync(pluginPath, { force: true })
       lines.push(`removed: ${pluginPath}`)
     } else {
-      mkdirSync(opts.opencodePlugins, { recursive: true })
-      writeFileSync(pluginPath, newPlugin)
+      writeAtomic(pluginPath, newPlugin)
       lines.push(`wrote: ${pluginPath}`)
     }
   } else lines.push(`no change: ${pluginPath}`)
@@ -290,31 +293,135 @@ export function mcpCommands(opts: Options): { tool: string; check: string[]; add
   ]
 }
 
-/** Find the `[ … ]` span of the "command" array inside the "harness" entry of a JSONC text. Null when absent. */
+/** Find the `[ … ]` span of `mcp.harness.command` in JSONC. Null when absent, malformed, or ambiguous. */
 function findHarnessCommand(text: string): { start: number; end: number } | null {
-  const key = /"harness"\s*:\s*\{/.exec(text)
-  if (!key) return null
-  const objStart = key.index + key[0].length
-  // End of the harness object: walk braces, skipping strings and comments.
-  let depth = 1
-  let objEnd = text.length
-  for (let i = objStart; i < text.length; i++) {
-    const ch = text[i]
-    if (ch === '"') {
-      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === "\\") i++
-    } else if (ch === "/" && text[i + 1] === "/") i = text.indexOf("\n", i) === -1 ? text.length : text.indexOf("\n", i)
-    else if (ch === "/" && text[i + 1] === "*") i = text.indexOf("*/", i) === -1 ? text.length : text.indexOf("*/", i) + 1
-    else if (ch === "{") depth++
-    else if (ch === "}" && --depth === 0) {
-      objEnd = i
-      break
+  const n = text.length
+  let i = text[0] === "\uFEFF" ? 1 : 0
+
+  const skip = (): boolean => {
+    while (i < n) {
+      const ch = text[i]
+      if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") i++
+      else if (ch === "/" && text[i + 1] === "/") {
+        const nl = text.indexOf("\n", i + 2)
+        i = nl === -1 ? n : nl + 1
+      } else if (ch === "/" && text[i + 1] === "*") {
+        const end = text.indexOf("*/", i + 2)
+        if (end === -1) return false
+        i = end + 2
+      } else break
+    }
+    return true
+  }
+
+  const readString = (): string | null => {
+    if (text[i] !== '"') return null
+    const start = i
+    for (let j = i + 1; j < n; j++) {
+      if (text[j] === "\\") {
+        j++
+        continue
+      }
+      if (text[j] === '"') {
+        try {
+          const val = JSON.parse(text.slice(start, j + 1)) as string
+          i = j + 1
+          return val
+        } catch {
+          return null
+        }
+      }
+    }
+    return null
+  }
+
+  const walkObject = (onEntry: (key: string) => boolean): boolean => {
+    if (text[i] !== "{") return false
+    i++
+    let first = true
+    while (true) {
+      if (!skip() || i >= n) return false
+      if (text[i] === "}") {
+        i++
+        return true
+      }
+      if (!first) {
+        if (text[i] !== ",") return false
+        i++
+        if (!skip() || i >= n) return false
+        if (text[i] === "}") {
+          i++
+          return true
+        }
+      }
+      first = false
+      const key = readString()
+      if (key === null || !skip() || text[i] !== ":") return false
+      i++
+      if (!skip() || i >= n || !onEntry(key)) return false
     }
   }
-  const cmd = /"command"\s*:\s*\[/.exec(text.slice(objStart, objEnd))
-  if (!cmd) return null
-  const start = objStart + cmd.index + cmd[0].length - 1
-  const close = text.indexOf("]", start)
-  return close === -1 || close > objEnd ? null : { start, end: close + 1 }
+
+  const skipArray = (): boolean => {
+    if (text[i] !== "[") return false
+    i++
+    let first = true
+    while (true) {
+      if (!skip() || i >= n) return false
+      if (text[i] === "]") {
+        i++
+        return true
+      }
+      if (!first) {
+        if (text[i] !== ",") return false
+        i++
+        if (!skip() || i >= n) return false
+        if (text[i] === "]") {
+          i++
+          return true
+        }
+      }
+      first = false
+      if (!skipValue()) return false
+    }
+  }
+
+  const skipValue = (): boolean => {
+    if (!skip() || i >= n) return false
+    const ch = text[i]
+    if (ch === '"') return readString() !== null
+    if (ch === "{") return walkObject(() => skipValue())
+    if (ch === "[") return skipArray()
+    const start = i
+    while (i < n && /[A-Za-z0-9.+-]/.test(text[i])) i++
+    return i > start
+  }
+
+  if (!skip() || text[i] !== "{") return null
+  let seenMcp = false
+  let span: { start: number; end: number } | null = null
+  const ok = walkObject((k1) => {
+    if (k1 !== "mcp") return skipValue()
+    if (seenMcp || text[i] !== "{") return false
+    seenMcp = true
+    let seenHarness = false
+    return walkObject((k2) => {
+      if (k2 !== "harness") return skipValue()
+      if (seenHarness || text[i] !== "{") return false
+      seenHarness = true
+      let seenCmd = false
+      return walkObject((k3) => {
+        if (k3 !== "command") return skipValue()
+        if (seenCmd || text[i] !== "[") return false
+        seenCmd = true
+        const start = i
+        if (!skipArray()) return false
+        span = { start, end: i }
+        return true
+      })
+    })
+  })
+  return ok && skip() && i === n ? span : null
 }
 
 /** Compare the global OpenCode config's harness command with the wanted one; rewrite only that array when it differs. */
@@ -333,7 +440,7 @@ function opencodeConfigStep(opts: Options, server: string[]): "absent" | string 
   const lineStart = text.lastIndexOf("\n", span.start) + 1
   const indent = /^\s*/.exec(text.slice(lineStart))![0]
   const body = server.map((s) => `${indent}  ${JSON.stringify(s)}`).join(",\n")
-  writeFileSync(file, text.slice(0, span.start) + `[\n${body}\n${indent}]` + text.slice(span.end))
+  writeAtomic(file, text.slice(0, span.start) + `[\n${body}\n${indent}]` + text.slice(span.end))
   return `rewrote: ${file}`
 }
 

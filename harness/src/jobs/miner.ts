@@ -468,7 +468,7 @@ export async function runMiner(db: Database, o: MinerOpts = {}): Promise<string>
   for (const [rule, list] of byRule) {
     if (list.length < 2) continue
     try {
-      const r = await run({ prompt: proposalPrompt(rule, list, sourceFor(rule, SRC_ROOT)) })
+      const r = await run({ prompt: proposalPrompt(rule, list, sourceFor(rule, SRC_ROOT)), sandbox: true })
       const p = parseProposal(rule, r.text)
       if (p) plan.proposals.push(p)
       else plan.skipped.push({ rule_id: rule, reason: "the model reply was not a valid proposal" })

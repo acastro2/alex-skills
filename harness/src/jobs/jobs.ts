@@ -130,6 +130,9 @@ export function startJobs(
     "insert into jobs(name, schedule) values(?, ?) on conflict(name) do update set schedule = excluded.schedule",
   )
   for (const j of defs.values()) upsert.run(j.name, j.schedule)
+  const names = [...defs.keys()]
+  if (names.length) db.query(`delete from jobs where name not in (${names.map(() => "?").join(", ")})`).run(...names)
+  else db.exec("delete from jobs")
 
   async function runNow(name: string): Promise<string> {
     const j = defs.get(name)
