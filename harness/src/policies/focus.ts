@@ -1,16 +1,19 @@
-// Worker focus nudge: every 15th tool.after of a subagent (OpenCode child session or Claude agent_id)
+// Focus nudge: every 15th tool.after of a subagent (OpenCode child session or Claude agent_id)
 // appends a one-line stay-on-task reminder quoting its contract OBJECTIVE:, and journals a focus.nudge row.
-// Root sessions never get it.
+// Root sessions get a mid-turn nudge every 40th tool.after within the current turn, quoting the workstream objective.
 import type { Database } from "bun:sqlite"
 import { isOff } from "../ledger/authority.ts"
 import { append, scrub } from "../ledger/journal.ts"
 import type { HarnessEvent } from "../types.ts"
 import type { Injection } from "./inject.ts"
+import { NO_OBJECTIVE_LINE, objectiveLine } from "./objective.ts"
 import { agentOf } from "./staleworker.ts"
 import { q1, type Env } from "./util.ts"
 
 export const FOCUS_EVERY = 15
+export const ROOT_FOCUS_EVERY = 40
 const MAX_OBJECTIVE = 160
+const OBJ_PREFIX = "Workstream objective: "
 const TAIL = "Do only that, the smallest change that holds; no extras, no exploring past the files you need. Finish, run your ACCEPTANCE commands, report."
 
 export function extractObjective(text: string): string | null {
@@ -89,18 +92,61 @@ function objectiveOf(db: Database, ev: HarnessEvent, parent: string, agent: stri
   return null
 }
 
+function rootObjective(db: Database, session: string): string | null {
+  const line = objectiveLine(db, session)
+  if (!line || line === NO_OBJECTIVE_LINE || !line.startsWith(OBJ_PREFIX)) return null
+  const clean = scrub(line.slice(OBJ_PREFIX.length).trim().replace(/\s+/g, " ")).slice(0, MAX_OBJECTIVE).trim()
+  return clean || null
+}
+
+export function rootFocusText(count: number, objective: string | null): string {
+  return objective
+    ? `harness: you have used ${count} tools this turn on: "${objective}". Is the next step still on it? If the objective is met, verify and report now; if you are stuck, say what blocks you.`
+    : `harness: you have used ${count} tools this turn. Is the next step still on what Alex asked? If it is done, verify and report now; if you are stuck, say what blocks you.`
+}
+
 export function focusText(objective: string | null): string {
   return objective ? `harness: stay on your objective: "${objective}". ${TAIL}` : `harness: stay on your task. ${TAIL}`
 }
 
 export function focusInjections(env: Env): Injection[] {
   const { db, ev } = env
-  if (ev.event !== "tool.after" || !ev.session) return []
+  if (ev.event !== "tool.after" || !ev.session || isOff(db)) return []
   const agent = agentOf(ev)
   const parent = agent
     ? ev.session
     : ev.parentSession || q1<{ p: string | null }>(db, "select parent_session_id as p from sessions where id = ?", ev.session)?.p || null
-  if (!parent || isOff(db)) return []
+  if (!parent && !agent) {
+    const prior =
+      q1<{ n: number }>(
+        db,
+        "select count(*) as n from journal where session_id = ? and turn = ? and event = 'tool.after' and (json_extract(data_json, '$.agent_id') is null or json_extract(data_json, '$.workerSession') is not null)",
+        ev.session,
+        env.turn,
+      )?.n ?? 0
+    const count = prior + 1
+    if (count <= 0 || count % ROOT_FOCUS_EVERY !== 0) return []
+    const already = q1(
+      db,
+      "select 1 as x from journal where session_id = ? and turn = ? and event = 'focus.nudge' and json_extract(data_json, '$.root') = 1 and json_extract(data_json, '$.count') = ? limit 1",
+      ev.session,
+      env.turn,
+      count,
+    )
+    if (already) return []
+    const text = rootFocusText(count, rootObjective(db, ev.session))
+    append(db, {
+      session_id: ev.session,
+      turn: env.turn,
+      time: ev.time,
+      event: "focus.nudge",
+      outcome: "inject",
+      reason: text,
+      data: { count, root: true, turn: env.turn },
+    })
+    return [{ ruleId: null as unknown as string, text, advise: false }]
+  }
+  if (!parent) return []
 
   const prior = agent
     ? (q1<{ n: number }>(
