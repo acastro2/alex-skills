@@ -1,10 +1,12 @@
-// approve_command: show Alex one verbatim `gh` command (question-tool offer in Claude Code and OpenCode, MCP elicitation in other clients) and execute it as argv (no shell) on his Yes.
+// approve_command: show Alex one verbatim `gh` or allowed `git` command (question-tool offer in Claude Code and OpenCode, MCP elicitation in other clients) and execute it as argv (no shell) on his Yes.
 import type { Database } from "bun:sqlite"
+import { realpathSync } from "node:fs"
+import { resolve } from "node:path"
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { consume, holds } from "../ledger/authority.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { createQuestionOffer, elicitConfirm, questionToolClient, type OfferQuestion } from "../mcp/confirm.ts"
-import { REPO_RE, runGhForRepo, spawnGh, type Gh } from "./merge.ts"
+import { REPO_RE, runGhForRepo, spawnGh, spawnGit, type Gh, type Git } from "./merge.ts"
 
 const MAX_COMMAND_LEN = 1000
 // Reject shell metacharacters, backslashes, newlines, control chars (incl. ANSI ESC/BS), and Unicode bidi overrides before quote parsing.
@@ -14,12 +16,26 @@ const GH_BUILTINS = new Set([
   "api", "attestation", "browse", "cache", "gist", "gpg-key", "issue", "label", "org", "pr", "project",
   "release", "repo", "ruleset", "run", "search", "secret", "ssh-key", "status", "variable", "workflow",
 ])
+const PROTECTED_BRANCHES = new Set(["main", "master", "head"])
+const BAD_REF_CHAR = /[\x00-\x1f\x7f ~^:?*\[\\]/
+const CTRL_OR_BIDI = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g
+const MAX_COMMIT_LINES = 10
+const MAX_STATUS_LINES = 15
 
 export type ParseResult =
   | { ok: true; trimmed: string; argv: string[]; args: string[] }
   | { ok: false; reason: string }
 
-export function parseGhCommand(raw: string): ParseResult {
+export type GitParseResult =
+  | { ok: true; trimmed: string; argv: string[]; args: string[]; repo: string; action: "branch-delete"; branch: string }
+  | { ok: true; trimmed: string; argv: string[]; args: string[]; repo: string; action: "worktree-remove"; path: string }
+  | { ok: false; reason: string }
+
+type TokenizeResult =
+  | { ok: true; trimmed: string; argv: string[] }
+  | { ok: false; reason: string }
+
+function tokenizeCommand(raw: string): TokenizeResult {
   if (raw.length > MAX_COMMAND_LEN) return { ok: false, reason: `command is longer than ${MAX_COMMAND_LEN} characters` }
   if (FORBIDDEN_RAW.test(raw)) return { ok: false, reason: "command contains forbidden shell syntax or control characters" }
 
@@ -56,6 +72,14 @@ export function parseGhCommand(raw: string): ParseResult {
   if (quote !== null) return { ok: false, reason: "unclosed quote in command" }
   if (inToken) argv.push(cur)
 
+  return { ok: true, trimmed, argv }
+}
+
+export function parseGhCommand(raw: string): ParseResult {
+  const tok = tokenizeCommand(raw)
+  if (!tok.ok) return tok
+  const { trimmed, argv } = tok
+
   if (argv[0] !== "gh") return { ok: false, reason: "first word must be `gh`" }
   const args = argv.slice(1)
   if (args.length === 0 || args.every((x) => x === "")) return { ok: false, reason: "missing gh subcommand" }
@@ -65,6 +89,228 @@ export function parseGhCommand(raw: string): ParseResult {
   if (!GH_BUILTINS.has(args[0]!)) return { ok: false, reason: `gh ${args[0]} is not an allowed built-in gh command` }
 
   return { ok: true, trimmed, argv, args }
+}
+
+function validateAbsPath(p: string | undefined, label: string): string | null {
+  if (!p) return `missing ${label}`
+  if (!p.startsWith("/")) return `${label} must be an absolute path: ${p}`
+  if (p.includes("..")) return `${label} must not contain '..': ${p}`
+  return null
+}
+
+function validateBranchName(name: string | undefined): string | null {
+  if (!name) return "missing branch name"
+  if (name.startsWith("-")) return `branch name must not start with '-': ${name}`
+  if (PROTECTED_BRANCHES.has(name.toLowerCase())) return `refusing to delete protected branch: ${name}`
+  if (name === "@" || name.startsWith("/") || name.endsWith("/") || name.endsWith(".")) {
+    return `invalid branch name: ${name}`
+  }
+  if (name.includes("..") || name.includes("//") || name.includes("@{") || BAD_REF_CHAR.test(name)) {
+    return `invalid branch name: ${name}`
+  }
+  for (const part of name.split("/")) {
+    if (!part || part.startsWith(".") || part.endsWith(".lock")) {
+      return `invalid branch name: ${name}`
+    }
+  }
+  return null
+}
+
+export function parseGitCommand(raw: string): GitParseResult {
+  const tok = tokenizeCommand(raw)
+  if (!tok.ok) return tok
+  const { trimmed, argv } = tok
+
+  if (argv[0] !== "git") return { ok: false, reason: "first word must be `git`" }
+  const args = argv.slice(1)
+  // The MCP server cwd is not the agent's repo, so -C <abs-dir> is mandatory.
+  if (args[0] !== "-C") {
+    return { ok: false, reason: "`-C <abs-dir>` is required as the first git flag" }
+  }
+  const repoErr = validateAbsPath(args[1], "-C directory")
+  if (repoErr) return { ok: false, reason: repoErr }
+  const repo = args[1]!
+
+  const sub = args[2]
+  if (sub === "branch") {
+    const rest = args.slice(3)
+    let branch: string | undefined
+    if (rest.length === 2 && rest[0] === "-D") {
+      branch = rest[1]
+    } else if (
+      rest.length === 3 &&
+      ((rest[0] === "--delete" && rest[1] === "--force") || (rest[0] === "--force" && rest[1] === "--delete"))
+    ) {
+      branch = rest[2]
+    } else {
+      return {
+        ok: false,
+        reason: "only `git -C <abs-dir> branch -D <branch>` (or `--delete --force`) with one branch and no extra flags is allowed",
+      }
+    }
+    const brErr = validateBranchName(branch)
+    if (brErr) return { ok: false, reason: brErr }
+    return { ok: true, trimmed, argv, args, repo, action: "branch-delete", branch: branch! }
+  }
+
+  if (sub === "worktree") {
+    const rest = args.slice(3)
+    if (rest.length === 3 && rest[0] === "remove" && (rest[1] === "--force" || rest[1] === "-f")) {
+      const wtErr = validateAbsPath(rest[2], "worktree path")
+      if (wtErr) return { ok: false, reason: wtErr }
+      return { ok: true, trimmed, argv, args, repo, action: "worktree-remove", path: rest[2]! }
+    }
+    return {
+      ok: false,
+      reason: "only `git -C <abs-dir> worktree remove --force <abs-path>` (or `-f`) with one path and no extra flags is allowed",
+    }
+  }
+
+  return {
+    ok: false,
+    reason: `git ${sub ?? "(missing subcommand)"} is not allowed; only \`branch -D\` and \`worktree remove --force\` are permitted`,
+  }
+}
+
+function canonPath(p: string): string {
+  const abs = resolve(p)
+  try {
+    return realpathSync(abs)
+  } catch {
+    return abs
+  }
+}
+
+function parseWorktreeList(stdout: string): Array<{ path: string; branch: string | null }> {
+  const out: Array<{ path: string; branch: string | null }> = []
+  let cur: { path: string; branch: string | null } | null = null
+  for (const line of stdout.split(/\r?\n/)) {
+    if (line === "") {
+      if (cur) out.push(cur)
+      cur = null
+      continue
+    }
+    if (line.startsWith("worktree ")) {
+      if (cur) out.push(cur)
+      cur = { path: line.slice("worktree ".length), branch: null }
+    } else if (cur && line.startsWith("branch ")) {
+      cur.branch = line.slice("branch ".length)
+    }
+  }
+  if (cur) out.push(cur)
+  return out
+}
+
+function resolveDefaultBase(repo: string, run: Git): { ref: string; label: string } | null {
+  const prefix = "refs/remotes/origin/"
+  const head = run(["-C", repo, "symbolic-ref", "--quiet", `${prefix}HEAD`])
+  if (head.code === 0) {
+    const ref = head.stdout.trim()
+    if (ref.startsWith(prefix) && run(["-C", repo, "show-ref", "--verify", "--quiet", ref]).code === 0) {
+      return { ref, label: `origin/${ref.slice(prefix.length)}` }
+    }
+  }
+  for (const name of ["main", "master"]) {
+    const ref = `${prefix}${name}`
+    if (run(["-C", repo, "show-ref", "--verify", "--quiet", ref]).code === 0) {
+      return { ref, label: `origin/${name}` }
+    }
+  }
+  for (const name of ["main", "master"]) {
+    const ref = `refs/heads/${name}`
+    if (run(["-C", repo, "show-ref", "--verify", "--quiet", ref]).code === 0) {
+      return { ref, label: name }
+    }
+  }
+  return null
+}
+
+function prepareGitCommand(
+  parsed: Extract<GitParseResult, { ok: true }>,
+  run: Git,
+): { ok: true; reading: string; details: string[] } | { ok: false; reason: string } {
+  const inside = run(["-C", parsed.repo, "rev-parse", "--is-inside-work-tree"])
+  if (inside.code !== 0 || inside.stdout.trim() !== "true") {
+    return { ok: false, reason: `${parsed.repo} is not a git work tree` }
+  }
+
+  const wtList = run(["-C", parsed.repo, "worktree", "list", "--porcelain"])
+  if (wtList.code !== 0) {
+    return { ok: false, reason: `could not list worktrees in ${parsed.repo}: ${wtList.stderr.trim() || `exit ${wtList.code}`}` }
+  }
+  const worktrees = parseWorktreeList(wtList.stdout)
+
+  if (parsed.action === "branch-delete") {
+    const ref = `refs/heads/${parsed.branch}`
+    const exists = run(["-C", parsed.repo, "show-ref", "--verify", "--quiet", ref])
+    if (exists.code !== 0) {
+      return { ok: false, reason: `local branch '${parsed.branch}' does not exist in ${parsed.repo}` }
+    }
+
+    const checkedOut = worktrees.find((w) => w.branch === ref)
+    if (checkedOut) {
+      return { ok: false, reason: `branch '${parsed.branch}' is checked out in worktree ${checkedOut.path}` }
+    }
+
+    const base = resolveDefaultBase(parsed.repo, run)
+    const range = base ? `${base.ref}..${ref}` : ref
+    const cnt = run(["-C", parsed.repo, "rev-list", "--count", range, "--"])
+    if (cnt.code !== 0) {
+      return { ok: false, reason: `could not inspect commits for '${parsed.branch}': ${cnt.stderr.trim() || `exit ${cnt.code}`}` }
+    }
+    const count = Number.parseInt(cnt.stdout.trim(), 10)
+    if (!Number.isFinite(count) || count < 0) {
+      return { ok: false, reason: `could not count commits for '${parsed.branch}'` }
+    }
+    const noun = count === 1 ? "commit" : "commits"
+    const scope = base ? `not on ${base.label}` : "no origin default branch"
+    if (count === 0) {
+      return { ok: true, reading: `Delete branch ${parsed.branch} (0 unmerged commits ${scope})`, details: [] }
+    }
+    const log = run(["-C", parsed.repo, "log", "--no-color", "--oneline", "-n", String(MAX_COMMIT_LINES), range, "--"])
+    if (log.code !== 0) {
+      return { ok: false, reason: `could not inspect commits for '${parsed.branch}': ${log.stderr.trim() || `exit ${log.code}`}` }
+    }
+    const shown = log.stdout.split(/\r?\n/).filter((l) => l.length > 0).slice(0, MAX_COMMIT_LINES)
+    const shownNote = count > MAX_COMMIT_LINES ? `, showing ${MAX_COMMIT_LINES}` : ""
+    const details = shown.map((l) => `  ${l.replace(CTRL_OR_BIDI, " ")}`)
+    if (count > MAX_COMMIT_LINES) details.push(`  ... (+${count - MAX_COMMIT_LINES} more)`)
+    return {
+      ok: true,
+      reading: `Delete branch ${parsed.branch} (${count} unmerged ${noun} ${scope}${shownNote})`,
+      details,
+    }
+  }
+
+  const targetCanon = canonPath(parsed.path)
+  const idx = worktrees.findIndex((w) => canonPath(w.path) === targetCanon)
+  if (idx < 0) {
+    return { ok: false, reason: `${parsed.path} is not a worktree of ${parsed.repo}` }
+  }
+  // git worktree list --porcelain always lists the main worktree first.
+  if (idx === 0) {
+    return { ok: false, reason: `${parsed.path} is the main worktree and cannot be removed` }
+  }
+
+  const st = run(["-C", parsed.path, "-c", "color.status=never", "status", "--short"])
+  if (st.code !== 0) {
+    return { ok: false, reason: `could not inspect worktree ${parsed.path}: ${st.stderr.trim() || `exit ${st.code}`}` }
+  }
+  const lines = st.stdout.split(/\r?\n/).filter((l) => l.length > 0)
+  const count = lines.length
+  const noun = count === 1 ? "dirty/untracked path" : "dirty/untracked paths"
+  if (count === 0) {
+    return { ok: true, reading: `Force-remove worktree ${parsed.path} (0 dirty/untracked paths)`, details: [] }
+  }
+  const shown = lines.slice(0, MAX_STATUS_LINES)
+  const shownNote = count > MAX_STATUS_LINES ? `, showing ${MAX_STATUS_LINES}` : ""
+  const details = shown.map((l) => `  ${l.replace(CTRL_OR_BIDI, " ")}`)
+  if (count > MAX_STATUS_LINES) details.push(`  ... (+${count - MAX_STATUS_LINES} more)`)
+  return {
+    ok: true,
+    reading: `Force-remove worktree ${parsed.path} (${count} ${noun}${shownNote})`,
+    details,
+  }
 }
 
 const HOST_RE = /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*$/
@@ -357,20 +603,45 @@ export async function approveCommand(
   db: Database,
   a: { session: string; command: string; reason?: string },
   run: Gh = spawnGh,
+  runGit: Git = spawnGit,
 ): Promise<{ ok: boolean; message: string; code?: number; output?: string; state?: string; needs_question?: boolean; questions?: OfferQuestion[] }> {
-  const parsed = parseGhCommand(a.command)
-  if (!parsed.ok) return { ok: false, message: `Refused: ${parsed.reason}.` }
+  const tok = tokenizeCommand(a.command)
+  if (!tok.ok) return { ok: false, message: `Refused: ${tok.reason}.` }
 
-  const { trimmed, argv, args } = parsed
-  const gh = parseGhArgs(args)
-  const repo = gh.repo
-  const reading = formatGhCommand(args, gh, repo)
   const why = a.reason?.trim()
-  // Hosts fold long messages (Claude Code shows the first lines, then "+N more"), so the short reading of what
-  // will happen comes first and the verbatim command right under it.
-  // A command with no special reading falls back to "gh <subcommand>", which only repeats the command line: skip it.
-  const head = reading.startsWith("gh ") ? "" : `${reading}\n`
-  const message = `${head}${trimmed}` + (why ? `\nWhy: ${why}` : "")
+  let trimmed: string
+  let argv: string[]
+  let args: string[]
+  let message: string
+  let repo: string | null = null
+  let gh: ParsedGhArgs | null = null
+  let isGit = false
+
+  if (tok.argv[0] === "gh") {
+    const parsed = parseGhCommand(a.command)
+    if (!parsed.ok) return { ok: false, message: `Refused: ${parsed.reason}.` }
+    ;({ trimmed, argv, args } = parsed)
+    gh = parseGhArgs(args)
+    repo = gh.repo
+    const reading = formatGhCommand(args, gh, repo)
+    // Hosts fold long messages (Claude Code shows the first lines, then "+N more"), so the short reading of what
+    // will happen comes first and the verbatim command right under it.
+    // A command with no special reading falls back to "gh <subcommand>", which only repeats the command line: skip it.
+    const head = reading.startsWith("gh ") ? "" : `${reading}\n`
+    message = `${head}${trimmed}` + (why ? `\nWhy: ${why}` : "")
+  } else if (tok.argv[0] === "git") {
+    const parsed = parseGitCommand(a.command)
+    if (!parsed.ok) return { ok: false, message: `Refused: ${parsed.reason}.` }
+    const prep = prepareGitCommand(parsed, runGit)
+    if (!prep.ok) return { ok: false, message: `Refused: ${prep.reason}.` }
+    ;({ trimmed, argv, args } = parsed)
+    repo = parsed.repo
+    isGit = true
+    const detailBlock = prep.details.length ? `\n${prep.details.join("\n")}` : ""
+    message = `${prep.reading}\n${trimmed}${detailBlock}` + (why ? `\nWhy: ${why}` : "")
+  } else {
+    return { ok: false, message: "Refused: first word must be `gh` or `git`." }
+  }
 
   let approvedMessage = message
   let tokenId: string | undefined
@@ -443,19 +714,30 @@ export async function approveCommand(
     },
   })
 
-  const exec = repo ? runGhForRepo(repo, args, run) : { user: null, r: run(args) }
+  const exec = isGit
+    ? { user: null, r: runGit(args) }
+    : repo
+      ? runGhForRepo(repo, args, run)
+      : { user: null, r: run(args) }
   const { r, user } = exec
   const output = [r.stdout, r.stderr].filter((s) => s.trim() !== "").join("\n").trim().slice(-2000)
 
   if (r.code === 0) {
-    const mergeState = args[0] === "pr" && gh.prSubcmd === "merge"
+    const mergeState = !isGit && args[0] === "pr" && gh?.prSubcmd === "merge"
       ? postMergeState(repo, gh.prTarget, run)
       : undefined
     append(db, {
       session_id: a.session,
       event: "command.done",
       outcome: "allow",
-      data: { command: trimmed, argv, code: r.code, output, account: user ?? "default", ...(mergeState ? { state: mergeState } : {}) },
+      data: {
+        command: trimmed,
+        argv,
+        code: r.code,
+        output,
+        ...(isGit ? {} : { account: user ?? "default" }),
+        ...(mergeState ? { state: mergeState } : {}),
+      },
     })
     const head = `Ran \`${trimmed}\`${user ? ` as ${user}` : ""} (exit 0).${output ? `\n${output}` : ""}`
     return {
@@ -472,7 +754,7 @@ export async function approveCommand(
     event: "command.failed",
     outcome: "deny",
     reason: output || `exit ${r.code}`,
-    data: { command: trimmed, argv, code: r.code, output, account: user ?? "default" },
+    data: { command: trimmed, argv, code: r.code, output, ...(isGit ? {} : { account: user ?? "default" }) },
   })
   return {
     ok: false,

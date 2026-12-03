@@ -14,7 +14,7 @@ import { verifyChain } from "../ledger/journal.ts"
 import { RULES, mode, seed } from "../ledger/registry.ts"
 import { keepProcess, workstreamUpdate, worktreeNew } from "../worktree/lifecycle.ts"
 import { approveCommand } from "../worktree/command.ts"
-import type { Gh } from "../worktree/merge.ts"
+import type { Gh, Git } from "../worktree/merge.ts"
 import { elicitGrant, offerHarnessApply, questionToolClient } from "./confirm.ts"
 
 type Args = Record<string, unknown>
@@ -23,6 +23,7 @@ interface Ctx {
   session: string
   server?: Server
   run?: Gh
+  runGit?: Git
 }
 interface Tool {
   name: string
@@ -273,12 +274,12 @@ export const TOOLS: Tool[] = [
   {
     name: "approve_command",
     description:
-      "Run any `gh` write command that needs Alex (merges with any method, --admin, merge queue, PR or workflow approvals, reruns). Pass a single `gh` command with no shell syntax. In Claude Code and OpenCode the first call returns `questions` to pass verbatim to `AskUserQuestion` / `question`, then call `approve_command` again with the same command. Other clients use MCP elicitation and run on his Yes in the same call.",
+      "Run any `gh` write command that needs Alex (merges with any method, --admin, merge queue, PR or workflow approvals, reruns) or two local git deletes: `git -C <repo> branch -D <branch>` and `git -C <repo> worktree remove --force <path>`. Pass a single command with no shell syntax. In Claude Code and OpenCode the first call returns `questions` to pass verbatim to `AskUserQuestion` / `question`, then call `approve_command` again with the same command. Other clients use MCP elicitation and run on his Yes in the same call.",
     inputSchema: schema(
       {
         command: {
           type: "string",
-          description: "Single `gh` command with no shell syntax, e.g. `gh pr merge 940 -R owner/repo --merge --admin`",
+          description: "Single `gh` command or `git -C <abs-repo> branch -D <branch>` / `git -C <abs-repo> worktree remove --force <abs-path>` with no shell syntax, e.g. `gh pr merge 940 -R owner/repo --merge --admin`",
         },
         reason: {
           type: "string",
@@ -288,11 +289,11 @@ export const TOOLS: Tool[] = [
       ["command"],
     ),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-    run: (a, c) => approveCommand(c.server, c.db, { session: c.session, command: str(a, "command", true), reason: str(a, "reason") }, c.run),
+    run: (a, c) => approveCommand(c.server, c.db, { session: c.session, command: str(a, "command", true), reason: str(a, "reason") }, c.run, c.runGit),
   },
 ]
 
-export function createAgentServer(db: Database, opts?: { run?: Gh }): Server {
+export function createAgentServer(db: Database, opts?: { run?: Gh; runGit?: Git }): Server {
   const server = new Server({ name: "harness", version: "1.0.0" }, { capabilities: { tools: {} } })
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -306,7 +307,7 @@ export function createAgentServer(db: Database, opts?: { run?: Gh }): Server {
     try {
       // HARNESS_SESSION wins, so a model cannot name another session's id to borrow its token.
       const session = process.env.HARNESS_SESSION || str(args, "session") || server.getClientVersion()?.name || "unknown"
-      const result = await tool.run(args, { db, session, server, run: opts?.run })
+      const result = await tool.run(args, { db, session, server, run: opts?.run, runGit: opts?.runGit })
       const structured = (typeof result === "object" && result !== null ? result : { result }) as Record<string, unknown>
       return { content: [{ type: "text", text: JSON.stringify(structured, null, 2) }], structuredContent: structured }
     } catch (e) {

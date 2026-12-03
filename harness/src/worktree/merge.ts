@@ -1,8 +1,33 @@
 export type Gh = (args: string[], env?: Record<string, string>) => { code: number; stdout: string; stderr: string }
+export type Git = (args: string[], env?: Record<string, string>) => { code: number; stdout: string; stderr: string }
 
 export const spawnGh: Gh = (args, env) => {
   const r = Bun.spawnSync(["gh", ...args], { stdout: "pipe", stderr: "pipe", env: env ? { ...process.env, ...env } : undefined })
   return { code: r.exitCode ?? 1, stdout: r.stdout.toString(), stderr: r.stderr.toString() }
+}
+
+const GIT_PATH = "/usr/local/bin:/usr/bin:/bin:/home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:/usr/local/git/bin"
+const GIT_BIN = Bun.which("git") ?? Bun.which("git", { PATH: GIT_PATH }) ?? "git"
+const GIT_TIMEOUT_MS = 60_000
+
+export const spawnGit: Git = (args, env) => {
+  try {
+    const r = Bun.spawnSync([GIT_BIN, ...args], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: GIT_TIMEOUT_MS,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...(env ?? {}) },
+    })
+    const stderr = r.stderr.toString()
+    return {
+      code: r.exitCode ?? 1,
+      stdout: r.stdout.toString(),
+      stderr: stderr || (r.signalCode ? `killed by ${r.signalCode}` : ""),
+    }
+  } catch (e) {
+    return { code: 1, stdout: "", stderr: e instanceof Error ? e.message : String(e) }
+  }
 }
 
 // Alex has two GitHub identities. A personal repo (owner acastro2) must run as acastro2; on the work
