@@ -1,4 +1,4 @@
-// Direct client->server MCP elicitation (Claude Code / other clients) and journaled question-tool offers (OpenCode).
+// Journaled question-tool offers (Claude Code and OpenCode) and direct client->server MCP elicitation (other clients).
 import type { Database } from "bun:sqlite"
 import { existsSync } from "node:fs"
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
@@ -24,6 +24,7 @@ export interface OfferQuestion {
   header: string
   question: string
   options: [OfferOption, OfferOption]
+  multiSelect?: false
 }
 
 export interface QuestionOfferResponse {
@@ -33,15 +34,13 @@ export interface QuestionOfferResponse {
   message: string
 }
 
-// OpenCode 2.4.3 answers a form with no fields by itself: action "accept" ~50 ms after the request, with no form
-// shown (seen live 2026-12-01, ~30 gh writes). So only a client that shows a fieldless form gets one; every other
-// client must tick a required confirm field, and only accept + confirm === true counts.
-export const plainFormClient = (name: string | undefined): boolean => /^claude/i.test(name ?? "")
+const isClaudeClient = (name: string | undefined): boolean => /^claude/i.test(name ?? "")
 
-// OpenCode runs one harness MCP process per project folder shared across every chat in that folder and shows
-// server-initiated elicitation in all of them (verified live 2026-12-01). OpenCode clients use the in-chat
-// question tool instead, which runs inside the asking chat and carries its real session id to tool.after.
-export const questionToolClient = (name: string | undefined): boolean => /^opencode/i.test(name ?? "")
+// Claude Code remote/phone (iOS app) cannot render MCP elicitation forms and hangs until ELICIT_TIMEOUT_MS
+// (verified live 2026-12-02). OpenCode shares one MCP process across chats in a folder and broadcasts
+// elicitation to all of them (verified live 2026-12-01). Both use their in-chat question tool instead
+// (AskUserQuestion in Claude Code, question in OpenCode), carrying the real session id to tool.after.
+export const questionToolClient = (name: string | undefined): boolean => /^(opencode|claude)/i.test(name ?? "")
 
 export function createQuestionOffer(
   db: Database,
@@ -53,6 +52,7 @@ export function createQuestionOffer(
     header: string
     question: string
     options: [OfferOption, OfferOption]
+    multiSelect?: false
     message: string
     now?: number
   },
@@ -79,14 +79,22 @@ export function createQuestionOffer(
     },
     time: now,
   })
+  const q: OfferQuestion = {
+    header: o.header,
+    question: o.question,
+    options: o.options,
+    ...(o.multiSelect === false ? { multiSelect: false } : {}),
+  }
   return {
     ok: false,
     needs_question: true,
-    questions: [{ header: o.header, question: o.question, options: o.options }],
+    questions: [q],
     message: o.message,
   }
 }
 
+// Non-Claude/non-OpenCode MCP clients must tick a required confirm field, and only accept + confirm === true counts:
+// OpenCode 2.4.3 answered a fieldless form by itself (~50 ms, no form shown, seen live 2026-12-01).
 export async function elicitConfirm(
   server: Server | undefined,
   message: string,
@@ -94,16 +102,17 @@ export async function elicitConfirm(
 ): Promise<ElicitConfirmResult> {
   if (!server || !server.getClientCapabilities()?.elicitation?.form) return { status: "unsupported" }
 
-  const plain = plainFormClient(server.getClientVersion()?.name)
   const fullMessage = message
   let r: Awaited<ReturnType<Server["elicitInput"]>>
   try {
     r = await server.elicitInput(
       {
         message: fullMessage,
-        requestedSchema: plain
-          ? { type: "object", properties: {} }
-          : { type: "object", properties: { confirm: { type: "boolean", title: yesLabel } }, required: ["confirm"] },
+        requestedSchema: {
+          type: "object",
+          properties: { confirm: { type: "boolean", title: yesLabel } },
+          required: ["confirm"],
+        },
       },
       { timeout: ELICIT_TIMEOUT_MS },
     )
@@ -111,7 +120,7 @@ export async function elicitConfirm(
     return { status: "failed", error: e instanceof Error ? e.message : String(e), message: fullMessage }
   }
 
-  const confirmed = plain || (r?.content != null && typeof r.content === "object" && r.content.confirm === true)
+  const confirmed = r?.content != null && typeof r.content === "object" && r.content.confirm === true
   if (r && r.action === "accept" && confirmed) return { status: "accepted", message: fullMessage }
   if (r && (r.action === "decline" || r.action === "cancel" || r.action === "accept")) {
     return { status: "declined", reason: r.action, response: r.action, message: fullMessage }
@@ -177,9 +186,11 @@ export function offerHarnessApply(
   db: Database,
   session: string,
   a: ElicitGrantArgs,
+  clientName?: string,
 ): QuestionOfferResponse | { ok: false; message: string } {
   const spec = harnessApplySpec(db, a)
   if (!spec.ok) return spec
+  const claude = isClaudeClient(clientName)
   return createQuestionOffer(db, {
     session,
     kind: "harness",
@@ -191,7 +202,10 @@ export function offerHarnessApply(
       { label: "Yes, apply", description: "Applies this harness change once, now." },
       { label: "No", description: "Nothing runs." },
     ],
-    message: "Pass `questions` verbatim to the question tool, then call harness_apply again with the same request_id.",
+    ...(claude ? { multiSelect: false as const } : {}),
+    message: claude
+      ? "Pass `questions` verbatim to AskUserQuestion, then call harness_apply again with the same request_id."
+      : "Pass `questions` verbatim to the question tool, then call harness_apply again with the same request_id.",
   })
 }
 

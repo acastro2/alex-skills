@@ -1,4 +1,4 @@
-// approve_command: show Alex one verbatim `gh` command (MCP elicitation in Claude Code, question-tool offer in OpenCode) and execute it as argv (no shell) on his Yes.
+// approve_command: show Alex one verbatim `gh` command (question-tool offer in Claude Code and OpenCode, MCP elicitation in other clients) and execute it as argv (no shell) on his Yes.
 import type { Database } from "bun:sqlite"
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { consume, holds } from "../ledger/authority.ts"
@@ -374,10 +374,12 @@ export async function approveCommand(
 
   let approvedMessage = message
   let tokenId: string | undefined
-  if (questionToolClient(server?.getClientVersion()?.name)) {
+  const clientName = server?.getClientVersion()?.name
+  if (questionToolClient(clientName)) {
     const target = `cmd ${trimmed}`
     const token = holds(db, { kind: "merge", session: a.session, target })
     if (!token || !consume(db, token)) {
+      const claude = /^claude/i.test(clientName ?? "")
       return createQuestionOffer(db, {
         session: a.session,
         kind: "merge",
@@ -388,7 +390,10 @@ export async function approveCommand(
           { label: "Yes, run it", description: "Runs this exact command once, now." },
           { label: "No", description: "Nothing runs." },
         ],
-        message: "Pass `questions` verbatim to the question tool, then call approve_command again with the same command.",
+        ...(claude ? { multiSelect: false as const } : {}),
+        message: claude
+          ? "Pass `questions` verbatim to AskUserQuestion, then call approve_command again with the same command."
+          : "Pass `questions` verbatim to the question tool, then call approve_command again with the same command.",
       })
     }
     tokenId = token

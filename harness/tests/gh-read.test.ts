@@ -87,11 +87,11 @@ test("approve_command parses gh flags regardless of order, glued -R, host prefix
 
   let shown: string | null = null
   const fakeServer = {
-    getClientVersion: () => ({ name: "claude-code", version: "1.0.0" }),
+    getClientVersion: () => ({ name: "other-client", version: "1.0.0" }),
     getClientCapabilities: () => ({ elicitation: { form: {} } }),
     elicitInput: async (params: { message: string }) => {
       shown = params.message
-      return { action: "accept", content: {} }
+      return { action: "accept", content: { confirm: true } }
     },
   } as unknown as Server
 

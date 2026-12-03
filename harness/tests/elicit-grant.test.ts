@@ -1,4 +1,5 @@
-// MCP elicitation grants: direct client->server plain Accept / Decline confirmation for harness_apply and approve_command.
+// MCP elicitation grants: direct client->server confirm-field confirmation for harness_apply and approve_command
+// on non-Claude/non-OpenCode clients. Claude Code and OpenCode use the question-tool path (question-grant.test.ts).
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
@@ -43,7 +44,7 @@ interface ElicitParams {
 async function connect(
   run: Gh,
   onElicit?: (params: ElicitParams) => ElicitResult | Promise<ElicitResult>,
-  clientName = "claude-code",
+  clientName = "other-client",
 ) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
   const server = createAgentServer(db, { run })
@@ -64,14 +65,19 @@ async function connect(
   }
 }
 
-function toolJson(res: Awaited<ReturnType<Client["callTool"]>>): { ok: boolean; message?: string; reason?: string } {
+function toolJson(res: Awaited<ReturnType<Client["callTool"]>>): { ok: boolean; message?: string; reason?: string; needs_question?: boolean } {
   const text = ((res as { content?: { type: string; text?: string }[] }).content ?? []).find((c) => c.type === "text")?.text ?? "{}"
-  return ((res as { structuredContent?: unknown }).structuredContent ?? JSON.parse(text)) as { ok: boolean; message?: string; reason?: string }
+  return ((res as { structuredContent?: unknown }).structuredContent ?? JSON.parse(text)) as {
+    ok: boolean
+    message?: string
+    reason?: string
+    needs_question?: boolean
+  }
 }
 
 const noopGh: Gh = () => ({ code: 0, stdout: "", stderr: "" })
 
-test("(a) harness_apply: accept with empty content mints channel elicit grant; decline, cancel, and unsupported clients mint nothing", async () => {
+test("(a) harness_apply: accept with confirm=true mints channel elicit grant; decline, cancel, and unsupported clients mint nothing", async () => {
   const sha = "deadbeef".repeat(5)
   const digest = "12345678".repeat(8)
   const reqId = requestApply(db, { session: "s1", sha, digest, review: "test review" })
@@ -94,12 +100,12 @@ test("(a) harness_apply: accept with empty content mints channel elicit grant; d
     await noElicit.close()
   }
 
-  // 2. decline and cancel mint nothing; accept with empty content mints one channel:"elicit" grant.
+  // 2. decline and cancel mint nothing; accept with confirm=true mints one channel:"elicit" grant.
   const received: ElicitParams[] = []
   const responses: ElicitResult[] = [
     { action: "decline" },
     { action: "cancel" },
-    { action: "accept", content: {} },
+    { action: "accept", content: { confirm: true } },
   ]
   let idx = 0
   const { client, close } = await connect(noopGh, (params) => {
@@ -130,8 +136,7 @@ test("(a) harness_apply: accept with empty content mints channel elicit grant; d
     expect(accepted.reason).toContain("commit deadbeef is not readable")
 
     const shown = received[2]!
-    expect(Object.keys(shown.requestedSchema?.properties ?? {})).toEqual([])
-    expect(shown.requestedSchema?.required).toBeUndefined()
+    expect(shown.requestedSchema?.required).toEqual(["confirm"])
     expect(shown.message).toContain("deadbeef")
     expect(shown.message).toContain("12345678")
 
@@ -162,7 +167,7 @@ test("(a) harness_apply: accept with empty content mints channel elicit grant; d
   }
 })
 
-test("(b) approve_command accept with empty content shows verbatim command and ADMIN BYPASS, runs exact argv, and reports post-merge state", async () => {
+test("(b) approve_command accept with confirm=true shows verbatim command and ADMIN BYPASS, runs exact argv, and reports post-merge state", async () => {
   const calls: string[][] = []
   let received: ElicitParams | null = null
   const fakeGh: Gh = (args) => {
@@ -174,7 +179,7 @@ test("(b) approve_command accept with empty content shows verbatim command and A
   }
   const { client, close } = await connect(fakeGh, (params) => {
     received = params
-    return { action: "accept", content: {} }
+    return { action: "accept", content: { confirm: true } }
   })
   try {
     const cmd = "gh pr merge 5 -R o/r --merge --admin"
@@ -185,8 +190,7 @@ test("(b) approve_command accept with empty content shows verbatim command and A
       }),
     )
     expect(out.ok).toBe(true)
-    expect(Object.keys(received!.requestedSchema?.properties ?? {})).toEqual([])
-    expect(received!.requestedSchema?.required).toBeUndefined()
+    expect(received!.requestedSchema?.required).toEqual(["confirm"])
     expect(received!.message).toContain(cmd)
     expect(received!.message).toContain("ADMIN BYPASS")
     expect(received!.message).toContain("Why: hotfix")
@@ -230,6 +234,34 @@ test("(e) a client other than Claude Code or OpenCode gets a required confirm fi
     expect((await run()).ok).toBe(true)
     expect(calls).toHaveLength(1)
     expect(shown[0]!.requestedSchema?.required).toEqual(["confirm"])
+  } finally {
+    await close()
+  }
+})
+
+test("(f) claude-code no longer uses elicitation (intentionally inverted: remote/phone cannot render elicitation forms)", async () => {
+  let elicitCalls = 0
+  const { client, close } = await connect(
+    noopGh,
+    () => {
+      elicitCalls++
+      return { action: "accept", content: { confirm: true } }
+    },
+    "claude-code",
+  )
+  try {
+    const cmdOut = toolJson(
+      await client.callTool({ name: "approve_command", arguments: { session: "s1", command: "gh repo view o/r --json name" } }),
+    )
+    expect(cmdOut.ok).toBe(false)
+    expect(cmdOut.needs_question).toBe(true)
+
+    const reqId = requestApply(db, { session: "s1", sha: "deadbeef".repeat(5), digest: "12345678".repeat(8), review: "test review" })
+    setMeta(db, `request_repo:${reqId}`, join(dir, "no-repo"))
+    const applyOut = toolJson(await client.callTool({ name: "harness_apply", arguments: { session: "s1", request_id: reqId } }))
+    expect(applyOut.ok).toBe(false)
+    expect(applyOut.needs_question).toBe(true)
+    expect(elicitCalls).toBe(0)
   } finally {
     await close()
   }
@@ -301,7 +333,7 @@ test("(d) approve_command routes acastro2 repos through the acastro2 token and o
     seen.push({ args, token: env?.GH_TOKEN })
     return { code: 0, stdout: "", stderr: "" }
   }
-  const { client, close } = await connect(fakeGh, () => ({ action: "accept", content: {} }))
+  const { client, close } = await connect(fakeGh, () => ({ action: "accept", content: { confirm: true } }))
   try {
     const r1 = toolJson(
       await client.callTool({

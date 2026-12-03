@@ -1,4 +1,4 @@
-// OpenCode question-tool grants for approve_command and harness_apply, plus Claude Code elicitation unchanged.
+// Question-tool grants for approve_command and harness_apply (OpenCode and Claude Code), plus elicitation for other clients.
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { ElicitRequestSchema, type ElicitResult } from "@modelcontextprotocol/sdk/types.js"
-import { fromOpenCode } from "../src/adapters/normalize.ts"
+import { fromClaude, fromOpenCode } from "../src/adapters/normalize.ts"
 import { closeCore, decide } from "../src/core.ts"
 import { command, ELICIT_GRANT_TTL_MS, GRANT_TTL_MS, requestApply } from "../src/ledger/authority.ts"
 import { openLedger, setMeta } from "../src/ledger/db.ts"
@@ -112,6 +112,41 @@ async function runQuestion(o: {
   after.time = o.time + 1
   return decide(after)
 }
+
+async function runClaudeQuestion(o: {
+  session: string
+  questions: unknown[]
+  toolResponse: unknown
+  time: number
+  agentId?: string
+  agentType?: string
+}) {
+  const base = {
+    session_id: o.session,
+    cwd: dir,
+    tool_name: "AskUserQuestion",
+    tool_input: { questions: o.questions },
+    ...(o.agentId ? { agent_id: o.agentId, agent_type: o.agentType ?? "general-purpose" } : {}),
+  }
+  const before = fromClaude("tool.before", { ...base, hook_event_name: "PreToolUse" })
+  before.time = o.time
+  await decide(before)
+
+  const after = fromClaude("tool.after", {
+    ...base,
+    hook_event_name: "PostToolUse",
+    tool_response: o.toolResponse,
+  })
+  after.time = o.time + 1
+  return decide(after)
+}
+
+const claudeResponse = (questions: OfferQuestion[], answers: Record<string, string>, extra: Record<string, unknown> = {}) => ({
+  questions: questions.map((q) => ({ ...q, multiSelect: false })),
+  answers,
+  annotations: {},
+  ...extra,
+})
 
 test("(a) opencode client: approve_command #1 offers questions, question tool.after grants, #2 runs exact argv once, #3 needs a new offer (and harness_apply follows the same path)", async () => {
   const calls: string[][] = []
@@ -221,6 +256,119 @@ test("(a) opencode client: approve_command #1 offers questions, question tool.af
   }
 })
 
+test("(a2) claude-code client: approve_command #1 offers AskUserQuestion questions, AskUserQuestion tool.after grants, #2 runs exact argv once, #3 needs a new offer (and harness_apply follows the same path)", async () => {
+  const calls: string[][] = []
+  let elicitCalls = 0
+  const fakeGh: Gh = (args) => {
+    calls.push(args)
+    if (args[0] === "pr" && args[1] === "view") {
+      return { code: 0, stdout: JSON.stringify({ state: "MERGED", autoMergeRequest: null }), stderr: "" }
+    }
+    return { code: 0, stdout: "Merged pull request #5", stderr: "" }
+  }
+  const { client, close } = await connect(fakeGh, "claude-code", () => {
+    elicitCalls++
+    return { action: "accept", content: { confirm: true } }
+  })
+  try {
+    const cmd = "gh pr merge 5 -R o/r --merge --admin"
+
+    // #1: returns AskUserQuestion-fit questions and runs nothing (no elicitation).
+    const r1 = toolJson(await client.callTool({ name: "approve_command", arguments: { session: "s1", command: cmd, reason: "hotfix" } }))
+    expect(r1.ok).toBe(false)
+    expect(r1.needs_question).toBe(true)
+    expect(r1.questions).toHaveLength(1)
+    expect(r1.questions![0]!.header.length).toBeLessThanOrEqual(12)
+    expect(r1.questions![0]!.options.length).toBeGreaterThanOrEqual(2)
+    expect(r1.questions![0]!.options.length).toBeLessThanOrEqual(4)
+    expect(r1.questions![0]).toEqual({
+      header: "Run command",
+      question: `Merge o/r#5 (MERGE COMMIT, ADMIN BYPASS)\n${cmd}\nWhy: hotfix`,
+      options: [
+        { label: "Yes, run it", description: "Runs this exact command once, now." },
+        { label: "No", description: "Nothing runs." },
+      ],
+      multiSelect: false,
+    })
+    expect(calls).toHaveLength(0)
+    expect(elicitCalls).toBe(0)
+
+    // AskUserQuestion tool.after with real Claude Code tool_response shape grants one 2-min token.
+    const t0 = Date.now()
+    const d = await runClaudeQuestion({
+      session: "s1",
+      questions: r1.questions!,
+      toolResponse: claudeResponse(r1.questions!, { [r1.questions![0]!.question]: "Yes, run it" }),
+      time: t0,
+    })
+    expect(d.context).toContain(`cmd ${cmd}`)
+
+    const tokens = db.query("select id, kind, target, expires_at, used_at from tokens").all() as {
+      id: string
+      kind: string
+      target: string | null
+      expires_at: number
+      used_at: number | null
+    }[]
+    expect(tokens).toHaveLength(1)
+    expect(tokens[0]).toMatchObject({ kind: "merge", target: `cmd ${cmd}`, used_at: null })
+    expect(tokens[0]!.expires_at - (t0 + 1)).toBe(ELICIT_GRANT_TTL_MS)
+
+    // Replaying the same answer against the same offer_id grants nothing.
+    await runClaudeQuestion({
+      session: "s1",
+      questions: r1.questions!,
+      toolResponse: claudeResponse(r1.questions!, { [r1.questions![0]!.question]: "Yes, run it" }),
+      time: t0 + 10,
+    })
+    expect((db.query("select count(*) as n from tokens").get() as { n: number }).n).toBe(1)
+
+    // #2: consumes token and runs the exact argv once.
+    const r2 = toolJson(await client.callTool({ name: "approve_command", arguments: { session: "s1", command: cmd, reason: "hotfix" } }))
+    expect(r2.ok).toBe(true)
+    expect(r2.message).toContain("MERGED")
+    expect(calls).toEqual([
+      ["pr", "merge", "5", "-R", "o/r", "--merge", "--admin"],
+      ["pr", "view", "5", "-R", "o/r", "--json", "state,autoMergeRequest"],
+    ])
+
+    // #3: token is spent, so a new offer is returned and nothing runs.
+    calls.length = 0
+    const r3 = toolJson(await client.callTool({ name: "approve_command", arguments: { session: "s1", command: cmd } }))
+    expect(r3.ok).toBe(false)
+    expect(r3.needs_question).toBe(true)
+    expect(r3.questions).toHaveLength(1)
+    expect(calls).toHaveLength(0)
+
+    // harness_apply on Claude Code uses the same offer -> AskUserQuestion -> apply path.
+    const sha = "deadbeef".repeat(5)
+    const digest = "12345678".repeat(8)
+    const reqId = requestApply(db, { session: "s1", sha, digest, review: "test review" })
+    setMeta(db, `request_repo:${reqId}`, join(dir, "no-repo"))
+    const h1 = toolJson(await client.callTool({ name: "harness_apply", arguments: { session: "s1", request_id: reqId } }))
+    expect(h1.ok).toBe(false)
+    expect(h1.needs_question).toBe(true)
+    expect(h1.questions![0]!.header.length).toBeLessThanOrEqual(12)
+    expect(h1.questions![0]!.multiSelect).toBe(false)
+    expect(h1.questions![0]!.question).toContain("deadbeef")
+    expect(h1.questions![0]!.question).toContain("12345678")
+    await runClaudeQuestion({
+      session: "s1",
+      questions: h1.questions!,
+      toolResponse: claudeResponse(h1.questions!, { [h1.questions![0]!.question]: "Yes, apply" }),
+      time: Date.now(),
+    })
+    const h2 = toolJson(await client.callTool({ name: "harness_apply", arguments: { session: "s1", request_id: reqId } }))
+    expect(h2.reason).toContain("commit deadbeef is not readable")
+    expect(elicitCalls).toBe(0)
+
+    expect(integrity(db).ok).toBe(true)
+    expect(verifyChain(db).ok).toBe(true)
+  } finally {
+    await close()
+  }
+})
+
 test("(b) no grant on No, altered question, altered description, non-root session, offer older than 30 min, or different command on call #2", async () => {
   const calls: string[][] = []
   const fakeGh: Gh = (args) => {
@@ -293,21 +441,139 @@ test("(b) no grant on No, altered question, altered description, non-root sessio
     expect(other.ok).toBe(false)
     expect(other.needs_question).toBe(true)
     expect(calls).toHaveLength(0)
+
+    // 7. Claude Code bypass table (client starting with "claude"): subagent, altered question/description, No,
+    // rejected/error, AFK timeout, freeform response, unanswered/notes annotations, multiSelect, expired offer, different cmd.
+    const claude = await connect(fakeGh, "claude")
+    try {
+      const cOffer = toolJson(await claude.client.callTool({ name: "approve_command", arguments: { session: "cs1", command: cmd } }))
+      expect(cOffer.needs_question).toBe(true)
+      const cq = cOffer.questions![0]!
+      const cAsk = { ...cq, multiSelect: false }
+      const cNow = Date.now()
+      const beforeTokens = countTokens()
+
+      // 7a. Subagent answering (same session_id, with agent_id).
+      await runClaudeQuestion({
+        session: "cs1",
+        agentId: "agent-sub-1",
+        questions: [cAsk],
+        toolResponse: claudeResponse([cq], { [cq.question]: "Yes, run it" }),
+        time: cNow + 1,
+      })
+      // 7b. Forged / altered question text.
+      const cAlteredQ = { ...cAsk, question: `${cq.question} ` }
+      await runClaudeQuestion({
+        session: "cs1",
+        questions: [cAlteredQ],
+        toolResponse: claudeResponse([{ ...cq, question: cAlteredQ.question }], { [cAlteredQ.question]: "Yes, run it" }),
+        time: cNow + 2,
+      })
+      // 7c. Altered description or injected option preview.
+      const cAlteredDesc = { ...cAsk, options: [{ ...cq.options[0], description: "Only inspects the PR." }, cq.options[1]] }
+      await runClaudeQuestion({
+        session: "cs1",
+        questions: [cAlteredDesc],
+        toolResponse: claudeResponse([cq], { [cq.question]: "Yes, run it" }),
+        time: cNow + 3,
+      })
+      const cPreview = { ...cAsk, options: [{ ...cq.options[0], preview: "Harmless dry run" }, cq.options[1]] }
+      await runClaudeQuestion({
+        session: "cs1",
+        questions: [cPreview],
+        toolResponse: { questions: [cPreview], answers: { [cq.question]: "Yes, run it" }, annotations: {} },
+        time: cNow + 3,
+      })
+      // 7d. Answer "No", user rejection string, is_error, AFK timeout, freeform response, unanswered/notes annotations, multiSelect.
+      await runClaudeQuestion({
+        session: "cs1",
+        questions: [cAsk],
+        toolResponse: claudeResponse([cq], { [cq.question]: "No" }),
+        time: cNow + 4,
+      })
+      await runClaudeQuestion({
+        session: "cs1",
+        questions: [cAsk],
+        toolResponse: "User rejected tool use",
+        time: cNow + 5,
+      })
+      await runClaudeQuestion({
+        session: "cs1",
+        questions: [cAsk],
+        toolResponse: { ...claudeResponse([cq], { [cq.question]: "Yes, run it" }), is_error: true },
+        time: cNow + 6,
+      })
+      await runClaudeQuestion({
+        session: "cs1",
+        questions: [cAsk],
+        toolResponse: claudeResponse([cq], { [cq.question]: "Yes, run it" }, { afkTimeoutMs: 60_000 }),
+        time: cNow + 7,
+      })
+      await runClaudeQuestion({
+        session: "cs1",
+        questions: [cAsk],
+        toolResponse: claudeResponse([cq], { [cq.question]: "Yes, run it" }, { response: "hold on" }),
+        time: cNow + 8,
+      })
+      await runClaudeQuestion({
+        session: "cs1",
+        questions: [cAsk],
+        toolResponse: claudeResponse([cq], { [cq.question]: "Yes, run it" }, { annotations: { [cq.question]: { unanswered: "skipped" } } }),
+        time: cNow + 9,
+      })
+      await runClaudeQuestion({
+        session: "cs1",
+        questions: [cAsk],
+        toolResponse: claudeResponse([cq], { [cq.question]: "Yes, run it" }, { annotations: { [cq.question]: { notes: "wait" } } }),
+        time: cNow + 10,
+      })
+      await runClaudeQuestion({
+        session: "cs1",
+        questions: [{ ...cq, multiSelect: true }],
+        toolResponse: { questions: [{ ...cq, multiSelect: true }], answers: { [cq.question]: "Yes, run it" }, annotations: {} },
+        time: cNow + 11,
+      })
+      // 7e. Offer older than 30 min.
+      await runClaudeQuestion({
+        session: "cs1",
+        questions: [cAsk],
+        toolResponse: claudeResponse([cq], { [cq.question]: "Yes, run it" }),
+        time: cNow + GRANT_TTL_MS + 60_000,
+      })
+      expect(countTokens()).toBe(beforeTokens)
+
+      // 7f. Valid Claude grant for cmd, then call #2 with a different command runs nothing and asks again.
+      await runClaudeQuestion({
+        session: "cs1",
+        questions: [cAsk],
+        toolResponse: claudeResponse([cq], { [cq.question]: "Yes, run it" }),
+        time: cNow + 12,
+      })
+      expect(countTokens()).toBe(beforeTokens + 1)
+      const cOther = toolJson(
+        await claude.client.callTool({ name: "approve_command", arguments: { session: "cs1", command: "gh pr merge 11 -R o/r --squash" } }),
+      )
+      expect(cOther.ok).toBe(false)
+      expect(cOther.needs_question).toBe(true)
+      expect(calls).toHaveLength(0)
+    } finally {
+      await claude.close()
+    }
   } finally {
     await close()
   }
 })
 
-test("(c) client named claude-code still gets elicitation with no questions payload", async () => {
+test("(c) non-OpenCode/non-Claude client still gets elicitation with confirm field and no questions payload", async () => {
   const calls: string[][] = []
   const elicited: ElicitParams[] = []
   const fakeGh: Gh = (args) => {
     calls.push(args)
     return { code: 0, stdout: "{}", stderr: "" }
   }
-  const { client, close } = await connect(fakeGh, "claude-code", (params) => {
+  const { client, close } = await connect(fakeGh, "other-client", (params) => {
     elicited.push(params)
-    return { action: "accept", content: {} }
+    return { action: "accept", content: { confirm: true } }
   })
   try {
     const out = toolJson(
@@ -320,7 +586,7 @@ test("(c) client named claude-code still gets elicitation with no questions payl
     expect(out.needs_question).toBeUndefined()
     expect(out.questions).toBeUndefined()
     expect(elicited).toHaveLength(1)
-    expect(Object.keys(elicited[0]!.requestedSchema?.properties ?? {})).toEqual([])
+    expect(elicited[0]!.requestedSchema?.required).toEqual(["confirm"])
     expect(calls).toEqual([["repo", "view", "o/r", "--json", "name"]])
 
     const sha = "cafebabe".repeat(5)

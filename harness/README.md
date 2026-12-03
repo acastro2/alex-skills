@@ -14,4 +14,4 @@ Rules in code, not prose: hooks for Claude Code and a plugin for OpenCode that c
 
 Run the tests with `bun test` from this folder.
 
-Merges and other `gh` write commands land through the `approve_command` tool: it shows Alex the exact built-in `gh` command verbatim via MCP elicitation and runs it on his Accept. Harness changes apply through `harness_apply` (MCP elicitation, with typed `HARNESS-OK`, the dashboard page passkey, and `harness approve <sha8>` as terminal/page fallbacks).
+Merges and other `gh` write commands land through the `approve_command` tool: it shows Alex the exact built-in `gh` command verbatim through the host's question tool in both Claude Code and OpenCode (`AskUserQuestion` / `question`, or MCP elicitation in other clients) and runs it on his Yes. Harness changes apply through `harness_apply` (the question tool in both Claude Code and OpenCode, MCP elicitation in other clients, with typed `HARNESS-OK`, the dashboard page passkey, and `harness approve <sha8>` as terminal/page fallbacks).

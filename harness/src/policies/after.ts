@@ -1,4 +1,4 @@
-// tool.after: the PR watch hook, the question journal, and OpenCode question-tool grant binding.
+// tool.after: the PR watch hook, the question journal, and question-tool grant binding (OpenCode and Claude Code).
 import { GRANT_TTL_MS, grant } from "../ledger/authority.ts"
 import { addWatch } from "../waker/waker.ts"
 import { toolKind } from "../turn.ts"
@@ -56,8 +56,77 @@ function parseOpenCodeText(text: string, qTexts: string[]): Map<string, string> 
   return out
 }
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v)
+}
+
+function sameQuestion(a: unknown, b: unknown): boolean {
+  if (!isPlainObject(a) || !isPlainObject(b)) return false
+  if (a.header !== b.header || a.question !== b.question) return false
+  if (a.multiSelect === true || b.multiSelect === true) return false
+  if (!Array.isArray(a.options) || !Array.isArray(b.options) || a.options.length !== b.options.length) return false
+  for (let i = 0; i < a.options.length; i++) {
+    const ao = a.options[i]
+    const bo = b.options[i]
+    if (!isPlainObject(ao) || !isPlainObject(bo)) return false
+    if (ao.label !== bo.label || ao.description !== bo.description) return false
+  }
+  return true
+}
+
+// Extract { question -> answer } from Claude Code AskUserQuestion PostToolUse tool_response
+// ({ questions, answers, annotations?, response?, afkTimeoutMs?, is_error? }). Any parse doubt returns null.
+function parseClaudeAnswers(output: string | undefined, rawQs: unknown[], qTexts: string[]): Map<string, string> | null {
+  if (!output) return null
+  const trimmed = output.trim()
+  if (!trimmed.startsWith("{")) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return null
+  }
+  if (!isPlainObject(parsed)) return null
+  if (parsed.is_error === true) return null
+  // Auto-resolved timeout or freeform reply instead of picking an option: never grant.
+  if (parsed.afkTimeoutMs != null) return null
+  if (parsed.response != null) return null
+
+  if (!Array.isArray(parsed.questions) || parsed.questions.length !== rawQs.length) return null
+  for (let i = 0; i < rawQs.length; i++) {
+    if (!sameQuestion(rawQs[i], parsed.questions[i])) return null
+  }
+
+  if (!isPlainObject(parsed.answers)) return null
+  const qSet = new Set(qTexts)
+  for (const k of Object.keys(parsed.answers)) {
+    if (!qSet.has(k)) return null
+  }
+
+  let annotations: Record<string, unknown> | undefined
+  if (parsed.annotations !== undefined) {
+    if (!isPlainObject(parsed.annotations)) return null
+    annotations = parsed.annotations
+  }
+
+  const out = new Map<string, string>()
+  for (const qText of qTexts) {
+    const ann = annotations && Object.hasOwn(annotations, qText) ? annotations[qText] : undefined
+    if (ann !== undefined) {
+      if (!isPlainObject(ann)) return null
+      if (ann.unanswered != null && ann.unanswered !== false && ann.unanswered !== "") continue
+      if (ann.notes != null && ann.notes !== "") continue
+    }
+    if (Object.hasOwn(parsed.answers, qText)) {
+      const ans = parsed.answers[qText]
+      if (typeof ans === "string") out.set(qText, ans)
+    }
+  }
+  return out
+}
+
 // Extract { question -> answer } from ev.output for OpenCode. Any parse doubt returns null (no grant).
-function parseAnswers(output: string | undefined, qTexts: string[]): Map<string, string> | null {
+function parseOpenCodeAnswers(output: string | undefined, qTexts: string[]): Map<string, string> | null {
   if (!output) return null
   const trimmed = output.trim()
   if (trimmed.startsWith("{")) {
@@ -144,6 +213,9 @@ function parseOffer(raw: string | null): OfferData | null {
 function grantFromQuestion(env: Env): { token_id: string; target: string; offer_id: string }[] {
   const { db, ev } = env
   if (ev.failed) return []
+  if (ev.tool === "claude" && ev.toolName !== "askuserquestion") return []
+  if (ev.tool === "opencode" && ev.toolName !== "question") return []
+  if (ev.tool !== "claude" && ev.tool !== "opencode") return []
 
   // Only a root session may mint grants (never a worker or Claude subagent).
   const isRoot =
@@ -161,7 +233,7 @@ function grantFromQuestion(env: Env): { token_id: string; target: string; offer_
   }
   if (new Set(qTexts).size !== qTexts.length) return []
 
-  const answers = parseAnswers(ev.output, qTexts)
+  const answers = ev.tool === "claude" ? parseClaudeAnswers(ev.output, rawQs, qTexts) : parseOpenCodeAnswers(ev.output, qTexts)
   if (!answers) return []
 
   const cutoff = ev.time - GRANT_TTL_MS
@@ -184,7 +256,13 @@ function grantFromQuestion(env: Env): { token_id: string; target: string; offer_
     const descs: string[] = []
     let badOpt = false
     for (const o of q.options) {
-      if (!o || typeof o !== "object" || typeof (o as any).label !== "string" || typeof (o as any).description !== "string") {
+      if (
+        !o ||
+        typeof o !== "object" ||
+        typeof (o as any).label !== "string" ||
+        typeof (o as any).description !== "string" ||
+        (o as any).preview !== undefined
+      ) {
         badOpt = true
         break
       }

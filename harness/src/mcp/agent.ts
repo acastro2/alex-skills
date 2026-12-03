@@ -202,7 +202,7 @@ export const TOOLS: Tool[] = [
   {
     name: "harness_request",
     description:
-      "Prepare a review for a change to the harness itself. Returns the request id and the rendered review. Show Alex the review, then call `harness_apply` directly (it asks Alex itself through MCP elicitation; if elicitation is unavailable, Alex can approve on the harness page or with `harness approve <sha8>` in a terminal). Never ask Alex to type HARNESS-OK.",
+      "Prepare a review for a change to the harness itself. Returns the request id and the rendered review. Show Alex the review, then call `harness_apply` directly (in Claude Code and OpenCode it returns `questions` for AskUserQuestion / question; other clients use MCP elicitation; if neither works, Alex can approve on the harness page or with `harness approve <sha8>` in a terminal). Never ask Alex to type HARNESS-OK.",
     inputSchema: schema(
       {
         sha: { type: "string", description: "Full 40-character commit sha to apply" },
@@ -216,7 +216,7 @@ export const TOOLS: Tool[] = [
   {
     name: "harness_apply",
     description:
-      "Apply an approved harness change. Call this tool directly after `harness_request`. In Claude Code it asks Alex directly through MCP elicitation and acts on his Yes. In OpenCode the first call returns `questions` to pass verbatim to the `question` tool, then call `harness_apply` again with the same `request_id`. If elicitation is unavailable, Alex can approve on the harness page or with `harness approve <sha8>` in a terminal, then call this again.",
+      "Apply an approved harness change. Call this tool directly after `harness_request`. In Claude Code and OpenCode the first call returns `questions` to pass verbatim to `AskUserQuestion` / `question`, then call `harness_apply` again with the same `request_id`. Other clients use MCP elicitation, or Alex can approve on the harness page or with `harness approve <sha8>` in a terminal, then call this again.",
     inputSchema: schema(
       {
         request_id: { type: "string", description: "Id from harness_request" },
@@ -238,8 +238,9 @@ export const TOOLS: Tool[] = [
       if (req.state !== "open") return { ok: false, reason: `request is ${req.state}` }
 
       if (!holds(c.db, { kind: "harness", session: req.session_id ?? "", requestId: req.id })) {
-        if (questionToolClient(c.server?.getClientVersion()?.name)) {
-          return offerHarnessApply(c.db, c.session, { request_id: requestId, cwd })
+        const clientName = c.server?.getClientVersion()?.name
+        if (questionToolClient(clientName)) {
+          return offerHarnessApply(c.db, c.session, { request_id: requestId, cwd }, clientName)
         }
         const res = await elicitGrant(c.server, c.db, c.session, { request_id: requestId, cwd })
         if (res.status === "declined") return { ok: false, message: "Alex said No. Nothing was done." }
@@ -272,7 +273,7 @@ export const TOOLS: Tool[] = [
   {
     name: "approve_command",
     description:
-      "Run any `gh` write command that needs Alex (merges with any method, --admin, merge queue, PR or workflow approvals, reruns). Pass a single `gh` command with no shell syntax. In Claude Code it asks Alex directly in an elicitation form and runs on his Yes in the same call. In OpenCode the first call returns `questions` to pass verbatim to the `question` tool, then call `approve_command` again with the same command.",
+      "Run any `gh` write command that needs Alex (merges with any method, --admin, merge queue, PR or workflow approvals, reruns). Pass a single `gh` command with no shell syntax. In Claude Code and OpenCode the first call returns `questions` to pass verbatim to `AskUserQuestion` / `question`, then call `approve_command` again with the same command. Other clients use MCP elicitation and run on his Yes in the same call.",
     inputSchema: schema(
       {
         command: {
