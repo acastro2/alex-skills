@@ -60,7 +60,7 @@ function ghMergedPrMatches(repoRoot: string, branchName: string, tipOid: string)
   try {
     const r = Bun.spawnSync(
       ["gh", "pr", "list", "--head", branchName, "--state", "merged", "--json", "headRefOid", "--limit", "5"],
-      { cwd: repoRoot, env: process.env, stdout: "pipe", stderr: "ignore", timeout: 3000 },
+      { cwd: repoRoot, env: process.env, stdout: "pipe", stderr: "ignore", timeout: 1500 }, // inside the 2.5 s hook budget; a timeout means not proven
     )
     if (r.exitCode !== 0) return false
     const prs = JSON.parse(r.stdout?.toString() ?? "")
