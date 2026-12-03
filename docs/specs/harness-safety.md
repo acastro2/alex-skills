@@ -2,7 +2,9 @@
 
 One file for what the harness is judged against and what is still open. It replaces five older specs (SLO, fault matrix, FMEA, guard fixes, office). The design record stays in [harness-evolution.md](harness-evolution.md). Incidents stay in `docs/postmortems/`.
 
-The harness keeps few rules on purpose. Two stop rules remain: `stop-proof` (a done claim needs shown output) and `stop-finish` (a turn that hands back without a question to Alex is nudged, up to 3 times, to finish what it can do unattended). Every other stop rule and nudge was deleted: they cost more send-backs than they saved.
+The harness keeps few rules on purpose. Two stop rules remain: `stop-proof` (a done claim needs shown output) and `stop-finish` (up to 3 nudges per turn on root sessions). Every other stop rule and nudge was deleted: they cost more send-backs than they saved.
+
+- **Smart stop (`src/policies/stop.ts`):** `stop-finish` classifies the last ~1500 chars of a root reply in one Jev call (1500 ms timeout, `failFast`, deterministic fallback) into `announced`, `wait_own`, `ask_go`, `needs_alex`, or `done`, plus a speculative `self_do` check in the same call when `needs_alex` (>= 0.8 sends back for runnable commands or `approve_command`/`harness_apply` steps with no human-only blocker), and drops `approv\w*` from `ALEX_ONLY` so approval mentions no longer skip the check. Why: in 24 h of live traffic (2026-12-02), 50 of 593 user messages were a bare `"continue"`; Jev labelled 40 preceding replies as 15 announced-next-step, 8 waiting on own running work, 6 asking Alex to "say go", 10 truly needing Alex, and 1 done.
 
 ## Targets
 

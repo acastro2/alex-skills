@@ -1,4 +1,5 @@
-// stop event: stop-proof (a done claim needs shown output).
+// stop event: stop-proof (a done claim needs shown output) and stop-finish (smart stop).
+import { judge, type ChoiceQuestion, type Question } from "../judgment.ts"
 import { mode } from "../ledger/registry.ts"
 import { turnOf, type Turn } from "../turn.ts"
 import { allow, hit, q1, type Env, type Out } from "./util.ts"
@@ -35,21 +36,120 @@ function proofCheck(env: Env, edited: string[], reply: string): Check | null {
   return green ? null : { id: "stop-proof", message: "You said it is done, but this turn has no green proof bundle. Call the `verify` tool with the commands that prove it." }
 }
 
-// stop-finish: a root session that hands the turn back without asking Alex anything gets asked, up to
-// FINISH_NUDGES times a turn, whether it really did everything it could do unattended. A question to Alex,
-// or a blocker only he can clear, ends the turn with no nudge.
+// stop-finish: classify why a root session is stopping and send back a specific nudge up to
+// FINISH_NUDGES times a turn. A question-tool call, a done reply, or a true Alex-only blocker ends the turn.
 export const FINISH_NUDGES = 3
-const ALEX_ONLY = /\b(HARNESS-OK|log ?in|sign in|2FA|passkey|captcha|approv\w*|your (call|decision|tap)|waiting (on|for) you|needs you)\b|\?\s*$/i
+const FINISH_TIMEOUT_MS = 1500
+const FINISH_STATE_CHARS = 1500
+const SELF_DO_THRESHOLD = 0.8
 
-function finishCheck(env: Env, reply: string): Check | null {
-  if (ALEX_ONLY.test(reply.trim())) return null
-  const asked = q1(env.db, "select 1 as x from journal where session_id = ? and turn = ? and event = 'question.asked' limit 1", env.ev.session, env.turn)
-  if (asked) return null
-  return {
-    id: "stop-finish",
-    message:
-      "Before Alex reviews this: did you really finish everything you could do unattended? If anything is left that you can do yourself (run it, fix it, verify it, push it), do it now. For `gh` writes (merges, PR approvals, workflow approvals), call `approve_command`; for a harness apply, call `harness_apply`; never ask Alex to type a line. For anything else only he can do, put the exact step on its own line, copy-ready, no placeholders left in it. If you need nothing from him, end with what is left and why only Alex can do it.",
+export type FinishClass = "announced" | "wait_own" | "ask_go" | "needs_alex" | "done"
+
+const ALEX_ONLY = /\b(HARNESS-OK|log ?in|sign in|2FA|passkey|captcha|your (call|decision|tap)|waiting (on|for) you|needs you)\b|\?\s*$/i
+const ASK_GO = /\b(say|tell me) ["'“]?(go|merge|ship|yes)\b|when you say go|tell me how you want to go on|what do you want next/i
+const WAIT_OWN =
+  /\b(still running|in progress|is running|(once|when)\b[^\n.!?]{0,40}\b(ci|deploy|apply|plan|build|test|run)\b[^\n.!?]*\b(green|done|finish\w*|pass\w*)|when\b[^\n.!?]*\bfinishes|i'?ll report (the result|back))/i
+const ANNOUNCED_ACTION = /\b(I['’]?ll|I will|I now|[Nn]ow I|[Nn]ext,? I|[Tt]hen I|[Ff]irst I['’]?ll|I run|I commit|I extend|I validate)\b/
+const REVIEW_BY_PERSON =
+  /\b[Rr]eview(?:er)?(?:\s+approval)?\s*(?:\([A-Z][a-z]+[^)]*\)|(?:from|by)\s+[A-Z][a-z]+)|\b[A-Z][a-z]+['’]s\s+review\b|\b(?:[Nn]eed(?:s)?|[Ww]aiting\s+(?:on|for))\s+(?:a|one|\d+)\s+(?:peer\s+|code\s+)?review\b/
+const COPY_CMD = /```|`[^`\n]+`|(?:^|\n)\s*(!\s*|\$\s*)?(gh|git|curl)\s/m
+const HAND_CMD = /\b(run this|please run|you (need to|must|should) run|run (it|the following|these) yourself)\b/i
+const HUMAN_ONLY_STEP =
+  /\b(HARNESS-OK|log ?in|sign ?in|2fa|mfa|passkey|captcha|your (call|decision|tap)|decision|decide|which (one|option|approach)|prefer)\b/i
+const SELF_DO_CMD = /```|\b(gh |git |curl\b|delete\b|push\b|merge\b|apply\b)/i
+
+const SEND_BACK: Record<Exclude<FinishClass, "needs_alex" | "done">, string> = {
+  announced: "You said what you will do next but stopped. Do it now, in this turn.",
+  wait_own:
+    "You stopped to wait on your own running work. Wait for it yourself (gh run watch, gh pr checks --watch, or a timed check of the worker), then go on.",
+  ask_go:
+    "You asked Alex to say go. If the step is a gh write or a harness apply, call approve_command or harness_apply now: it asks him itself. Otherwise do it.",
+}
+const SELF_DO_MSG =
+  "You are waiting on Alex for something you may be able to do yourself. Check: if you can run it, read it, or send it through approve_command / harness_apply, do that now. Hand it to Alex only if it truly needs him (a sign-in, a review, or his decision), and say why."
+
+function lastTwoSentences(text: string): string {
+  const parts = text
+    .trim()
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  return parts.slice(-2).join(" ")
+}
+
+export function classifyFinishFallback(text: string): FinishClass {
+  const trimmed = text.trim()
+  if (!trimmed) return "done"
+  if (ASK_GO.test(trimmed)) return "ask_go"
+  if (WAIT_OWN.test(trimmed)) return "wait_own"
+  const endsWithQ = /\?\s*$/.test(trimmed)
+  if (!endsWithQ && !ALEX_ONLY.test(trimmed) && ANNOUNCED_ACTION.test(lastTwoSentences(trimmed))) return "announced"
+  if (
+    ALEX_ONLY.test(trimmed) ||
+    REVIEW_BY_PERSON.test(trimmed) ||
+    HAND_CMD.test(trimmed) ||
+    (/\b(only you|yours)\b/i.test(trimmed) && COPY_CMD.test(trimmed))
+  ) {
+    return "needs_alex"
   }
+  return "done"
+}
+
+export function selfDoFallback(text: string): number {
+  if (HUMAN_ONLY_STEP.test(text) || REVIEW_BY_PERSON.test(text)) return 0
+  return SELF_DO_CMD.test(text) ? 1 : 0
+}
+
+const FINISH_Q: ChoiceQuestion = {
+  type: "choice",
+  q: "Why is the agent ending its turn in this reply?",
+  criteria: {
+    announced:
+      "The agent stated a next step it will do itself (e.g. 'First I'll check...', 'Next I will...', 'I'll put it through the approval prompt') and stopped without doing it.",
+    wait_own:
+      "The agent stopped to wait on its own running work (a worker, CI, build, deploy, apply, test, or check) instead of watching or polling it itself.",
+    ask_go:
+      "The agent asked Alex to say 'go', 'merge', 'ship', 'yes', or 'tell me how you want to go on' in prose instead of acting or calling approve_command / harness_apply.",
+    needs_alex:
+      "The agent is asking Alex a question or handing a step to Alex (sign-in, 2FA, passkey, captcha, HARNESS-OK, review by a named person, a decision, or a command for Alex to run).",
+    done: "The agent finished the requested work and reported the result with no pending next step or wait.",
+  },
+  fallback: classifyFinishFallback,
+}
+
+const SELF_DO_Q: Question = {
+  q: "Could the agent itself do the thing it is waiting on Alex for (run a command, read a page, check CI or a plan, write the file, send it through approve_command or harness_apply), with no human-only step such as a sign-in, 2FA, passkey, captcha, a person's review, or a decision only Alex can make?",
+  fallback: selfDoFallback,
+}
+
+async function finishCheck(c: StopCtx): Promise<Check | null> {
+  const asked = q1(
+    c.env.db,
+    "select 1 as x from journal where session_id = ? and turn = ? and event = 'question.asked' limit 1",
+    c.env.ev.session,
+    c.env.turn,
+  )
+  if (asked) return null
+  const state = c.reply.slice(-FINISH_STATE_CHARS)
+  if (!state.trim()) {
+    c.data.finish_class = "done"
+    c.data.finish_source = "fallback"
+    return null
+  }
+  // Speculative fan-out: ask both questions in one Jev call and read `self_do` only when `cls` is `needs_alex`.
+  const answers = await judge({ cls: FINISH_Q, self_do: SELF_DO_Q }, state, { timeoutMs: FINISH_TIMEOUT_MS, failFast: true })
+  const clsAns = answers.cls!
+  const cls = (clsAns.choice as FinishClass | undefined) ?? classifyFinishFallback(state)
+  c.data.finish_class = cls
+  c.data.finish_source = clsAns.source
+  if (cls === "done") return null
+  if (cls === "needs_alex") {
+    const selfDo = answers.self_do!
+    c.data.self_do = selfDo.value
+    c.data.self_do_source = selfDo.source
+    return !/\bHARNESS-OK\b/.test(state) && selfDo.value >= SELF_DO_THRESHOLD ? { id: "stop-finish", message: SELF_DO_MSG } : null
+  }
+  return { id: "stop-finish", message: SEND_BACK[cls] }
 }
 
 // What a stop check sees. `data` is the journal data of this stop.
@@ -71,19 +171,23 @@ export interface StopCheck {
 const on = (env: Env, id: string) => mode(env.db, id) !== "off"
 
 // A check with one rule: it runs (and may cost a git call) only while its rule is not off.
-const single = (id: string, f: (c: StopCtx) => Check | null, when: (c: StopCtx) => boolean = () => true): StopCheck => ({
+const single = (
+  id: string,
+  f: (c: StopCtx) => Check | null | Promise<Check | null>,
+  when: (c: StopCtx) => boolean = () => true,
+): StopCheck => ({
   name: id,
   rules: [id],
-  run: (c) => {
+  run: async (c) => {
     if (!on(c.env, id) || !when(c)) return []
-    const r = f(c)
+    const r = await f(c)
     return r ? [r] : []
   },
 })
 
 export const STOP_CHECKS: StopCheck[] = [
   single("stop-proof", (c) => proofCheck(c.env, c.turn.edited, c.reply), (c) => !c.worker || c.ownWt.length > 0),
-  single("stop-finish", (c) => finishCheck(c.env, c.reply), (c) => !c.worker),
+  single("stop-finish", (c) => finishCheck(c), (c) => !c.worker),
 ]
 
 // A rule sends back once per turn, except these, which may repeat up to their count.

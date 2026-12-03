@@ -5,13 +5,22 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 export interface Answer {
-  value: number // noul: probability of yes
+  value: number // noul: probability of yes; choice: confidence
+  choice?: string // choice: selected key
   source: "jev" | "fallback"
 }
-export interface Question {
+export interface NoulQuestion {
+  type?: "noul"
   q: string
   fallback: (summary: string) => number
 }
+export interface ChoiceQuestion {
+  type: "choice"
+  q: string
+  criteria: Record<string, string>
+  fallback: (summary: string) => string
+}
+export type Question = NoulQuestion | ChoiceQuestion
 
 const DEFAULT_TIMEOUT_MS = 3000
 const STATE_MAX = 1500
@@ -21,7 +30,11 @@ function jevPath(): string {
 }
 
 // Minimal stdio MCP client: newline-delimited JSON-RPC, matched by id.
-async function callJev(questions: Record<string, string>, state: string, deadline: number): Promise<Record<string, number>> {
+async function callJev(
+  questions: Record<string, Question>,
+  state: string,
+  deadline: number,
+): Promise<Record<string, { value: number; choice?: string }>> {
   const child = Bun.spawn([jevPath()], { stdin: "pipe", stdout: "pipe", stderr: "ignore" })
   const left = () => Math.max(1, deadline - Date.now())
   const pending = new Map<number, (m: any) => void>()
@@ -74,14 +87,27 @@ async function callJev(questions: Record<string, string>, state: string, deadlin
     const tool = tools.find((t) => t.name === "ask_jev") ?? tools.find((t) => t.name.includes("ask_jev"))
     if (!tool) throw new Error("ask_jev not offered")
     const qs: Record<string, object> = {}
-    for (const [id, q] of Object.entries(questions)) qs[id] = { type: "noul", instructions: `Judging \`state\`: ${q}` }
+    for (const [id, q] of Object.entries(questions)) {
+      qs[id] =
+        q.type === "choice"
+          ? { type: "choice", instructions: `Judging \`state\`: ${q.q}`, criteria: q.criteria }
+          : { type: "noul", instructions: `Judging \`state\`: ${q.q}` }
+    }
     const res = await rpc("tools/call", { name: tool.name, arguments: { state: state.slice(0, STATE_MAX), questions: qs } })
     if (res.isError) throw new Error(String(res.content?.[0]?.text ?? "jev failed").slice(0, 200))
-    const answers = JSON.parse(res.content[0].text).answers as Record<string, { noul?: number }>
-    const out: Record<string, number> = {}
-    for (const id of Object.keys(questions)) {
-      const v = answers?.[id]?.noul
-      if (typeof v === "number" && v >= 0 && v <= 1) out[id] = v
+    const answers = JSON.parse(res.content[0].text).answers as Record<string, { noul?: number; choice?: string; confidence?: number }>
+    const out: Record<string, { value: number; choice?: string }> = {}
+    for (const [id, q] of Object.entries(questions)) {
+      const a = answers?.[id]
+      if (q.type === "choice") {
+        if (typeof a?.choice === "string" && Object.prototype.hasOwnProperty.call(q.criteria, a.choice)) {
+          const c = a.confidence
+          out[id] = { value: typeof c === "number" && c >= 0 && c <= 1 ? c : 1, choice: a.choice }
+        }
+      } else {
+        const v = a?.noul
+        if (typeof v === "number" && v >= 0 && v <= 1) out[id] = { value: v }
+      }
     }
     return out
   } finally {
@@ -122,15 +148,21 @@ export async function judge(
   for (const [id, v] of Object.entries(qs)) specs[id] = typeof v === "string" ? { q: v, fallback: () => 0 } : v
   const ids = Object.keys(specs)
   const result: Record<string, Answer> = {}
-  const fallback = (id: string) => (result[id] = { value: specs[id].fallback(summary), source: "fallback" })
+  const fallback = (id: string) => {
+    const spec = specs[id]!
+    result[id] =
+      spec.type === "choice"
+        ? { value: 1, choice: spec.fallback(summary), source: "fallback" }
+        : { value: spec.fallback(summary), source: "fallback" }
+  }
 
-  let jev: Record<string, number> = {}
+  let jev: Record<string, { value: number; choice?: string }> = {}
   if (ids.length && process.env.HARNESS_JUDGE !== "fallback" && !(opts.failFast && breakerOpen())) {
     const deadline = Date.now() + (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       jev = await Promise.race([
-        callJev(Object.fromEntries(ids.map((id) => [id, specs[id].q])), summary, deadline),
+        callJev(specs, summary, deadline),
         new Promise<never>((_, rej) => (timer = setTimeout(() => rej(new Error("jev timed out")), Math.max(1, deadline - Date.now())))),
       ])
       if (opts.failFast) clearBreaker()
@@ -142,7 +174,7 @@ export async function judge(
     }
   }
   for (const id of ids) {
-    if (id in jev) result[id] = { value: jev[id], source: "jev" }
+    if (id in jev) result[id] = { ...jev[id]!, source: "jev" }
     else fallback(id)
   }
   return result
