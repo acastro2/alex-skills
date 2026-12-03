@@ -166,6 +166,8 @@ export function startJobs(
       const prev = lastFire(j.schedule, fire - 60_000)
       if (prev !== null && fire - prev <= HOUR) continue
       const row = lastRun.get(j.name) as { last_run_at: number | null } | null
+      // A job that never ran waits for its schedule: catch-up must not start a job's first run (correction-miner).
+      if (row?.last_run_at == null) continue
       // 5 min slack: a cron run can be stamped just before its fire minute (prune at 02:59:26 for 03:00, 2026-12-01).
       if (fire > (row?.last_run_at ?? 0) + 5 * 60_000) void runNow(j.name)
     }
