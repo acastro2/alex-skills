@@ -7,9 +7,6 @@ export const GRANT_TTL_MS = 30 * 60 * 1000
 // An elicited or question-tool Yes is spent by the next tool call, so its token lives 2 min.
 // GRANT_TTL_MS stays the typed-line, CLI and page window.
 export const ELICIT_GRANT_TTL_MS = 2 * 60 * 1000
-// How long a grant.offer (a question shown to Alex) can still be answered. The grant then runs ELICIT_GRANT_TTL_MS from the tap.
-// Why 24 h: on 2026-12-03 Alex tapped Yes on a merge 7 h after it was asked (phone, overnight); the old 30 min window dropped it.
-export const OFFER_TTL_MS = 24 * 60 * 60 * 1000
 
 export type Command =
   | { kind: "none" }
