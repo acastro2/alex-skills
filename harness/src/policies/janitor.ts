@@ -18,7 +18,7 @@ import { getMeta } from "../ledger/db.ts"
 import { append } from "../ledger/journal.ts"
 import { PARENT_GROUP } from "./cgroup.ts"
 import { descendants, keptPids, sampleProcesses, selfAndAncestors, type Sample } from "./resources.ts"
-import { startTimeMs } from "./processes.ts"
+import { START_TOL_MS, startTimeMs } from "./processes.ts"
 
 export const MAX_CPU_S = 60 // a test or build run in a live session tree that uses this much tree CPU is killed
 export const MAX_WALL_S = 10 * 60 // a hung test or build run in a live session tree, older than this wall time, is killed
@@ -316,6 +316,7 @@ export interface JanitorOpts {
   all?: Sample[]
   ageS?: (pid: number) => number | null
   cpuS?: (pid: number) => number | null
+  startMs?: (pid: number) => number | null
   cmd?: (pid: number) => string
   cgroup?: (pid: number) => string
   signal?: (pid: number, sig: NodeJS.Signals) => void
@@ -330,6 +331,7 @@ export interface Victim {
   trigger?: "cpu" | "wall"
   sessions: string[]
   reason: "session" | "orphan"
+  startMs: number | null
   kind?: "generator" // an orphan caught by the generator-name rule
 }
 
@@ -346,12 +348,7 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
         process.kill(pid, sig)
       } catch {}
     })
-  const ageS =
-    opts.ageS ??
-    ((pid: number) => {
-      const start = startTimeMs(pid)
-      return start === null ? null : (now - start) / 1000
-    })
+  const getStart = opts.startMs ?? startTimeMs
   const cpuS = opts.cpuS ?? ((pid: number) => treeCpuS(pid, all))
   const escalateMs = opts.escalateMs ?? ESCALATE_MS
 
@@ -396,12 +393,13 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
       if (pid <= 1 || skip.has(pid) || seen.has(pid)) continue
       const c = cmd(pid)
       if (!lineIsRunner(c) || HARNESS_OWNED.test(c)) continue // a replay or verify is long on purpose
+      const start = getStart(pid)
       const cpu = cpuS(pid)
-      const age = ageS(pid)
+      const age = opts.ageS ? opts.ageS(pid) : start === null ? null : (now - start) / 1000
       const trigger = cpu !== null && cpu >= MAX_CPU_S ? "cpu" : age !== null && age >= MAX_WALL_S ? "wall" : null
       if (!trigger) continue
       seen.add(pid)
-      victims.push({ pid, cmd: c.replace(/\s+/g, " ").slice(0, CMD_CAP), age, cpu, trigger, sessions, reason: "session" })
+      victims.push({ pid, cmd: c.replace(/\s+/g, " ").slice(0, CMD_CAP), age, cpu, trigger, sessions, reason: "session", startMs: start })
     }
   }
 
@@ -426,6 +424,7 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
       age: s.ageS,
       sessions: [],
       reason: "orphan",
+      startMs: getStart(pid),
       ...(orphanGen ? { kind: "generator" as const } : {}),
     })
   }
@@ -433,6 +432,21 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
 
   const sent: Victim[] = []
   for (const v of victims) {
+    if (v.startMs !== null) {
+      const curStart = getStart(v.pid)
+      if (curStart === null) continue
+      if (Math.abs(curStart - v.startMs) > START_TOL_MS) {
+        try {
+          append(db, {
+            session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
+            time: Date.now(),
+            event: "heavy.skipped",
+            data: { pid: v.pid, reason: "pid reused before SIGTERM" },
+          })
+        } catch {}
+        continue
+      }
+    }
     const row = {
       session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
       time: now,
@@ -458,10 +472,27 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
     sent.push(v)
   }
 
+  const stillSame = (v: Victim): boolean => {
+    if (!opts.startMs && !alive(v.pid)) return false
+    const cur = getStart(v.pid)
+    return cur !== null && v.startMs !== null && Math.abs(cur - v.startMs) <= START_TOL_MS
+  }
   const deadline = Date.now() + escalateMs
-  while (sent.some((v) => alive(v.pid)) && Date.now() < deadline) await Bun.sleep(50)
+  while (Date.now() < deadline && sent.some(stillSame)) await Bun.sleep(50)
   for (const v of sent) {
-    if (!alive(v.pid)) continue
+    if (!opts.startMs && !alive(v.pid)) continue
+    const curStart = getStart(v.pid)
+    if (curStart === null || v.startMs === null || Math.abs(curStart - v.startMs) > START_TOL_MS) {
+      try {
+        append(db, {
+          session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
+          time: Date.now(),
+          event: "heavy.skipped",
+          data: { pid: v.pid, reason: "pid reused before SIGKILL" },
+        })
+      } catch {}
+      continue
+    }
     try {
       append(db, {
         session_id: v.sessions.length === 1 ? v.sessions[0]! : null,

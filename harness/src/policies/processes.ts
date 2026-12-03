@@ -34,6 +34,19 @@ export interface Proc {
   startMs: number
 }
 
+const sameProc = (a: Proc, b: Proc): boolean => Math.abs(a.startMs - b.startMs) <= START_TOL_MS && hash(a.cmd) === hash(b.cmd)
+
+function sameStart(db: Database, session: string, pid: number, startedAt: number | null, startMs: number): boolean {
+  if (startedAt != null && Math.abs(startMs - startedAt) <= START_TOL_MS) return true
+  const rec = q1<{ s: number | null }>(
+    db,
+    "select json_extract(data_json, '$.startMs') as s from journal where session_id = ? and event = 'process.registered' and json_extract(data_json, '$.pid') = ? order by seq desc limit 1",
+    session,
+    pid,
+  )
+  return rec?.s != null && Math.abs(startMs - rec.s) <= START_TOL_MS
+}
+
 const isLinux = process.platform === "linux"
 
 // When the process started, in epoch ms, or null. Linux: /proc/<pid>/stat field 22 (ticks since boot, 100 per
@@ -212,6 +225,20 @@ export function registerShellProcesses(env: Env): void {
     const info = procInfo(pid)
     if (!info || info.startMs < ev.time - RECENT_MS) continue
     if (q1(db, "select 1 as x from processes where session_id = ? and pid = ? and ended_at is null", ev.session, pid)) continue
+    const others = db
+      .query("select session_id, started_at from processes where pid = ? and ended_at is null and session_id is not null and session_id != ? order by id")
+      .all(pid, ev.session) as { session_id: string; started_at: number | null }[]
+    const owner = others.find((o) => sameStart(db, o.session_id, pid, o.started_at, info.startMs))?.session_id
+    if (owner) {
+      append(db, {
+        session_id: ev.session,
+        turn: env.turn,
+        time: ev.time,
+        event: "process.skipped",
+        data: { pid, reason: "registered by another session", owner },
+      })
+      continue
+    }
     db.query("insert into processes(session_id, pid, command, port, keep, started_at) values(?, ?, ?, ?, 0, ?)").run(
       ev.session,
       pid,
@@ -315,8 +342,23 @@ interface Victim {
   extra?: Record<string, unknown>
 }
 
+export interface EndSessionOpts {
+  probe?: (pid: number) => Proc | null
+  graceMs?: number
+}
+
 // SIGTERM each victim, SIGKILL what is left after the grace time. Each signal is journaled first. Returns the victims signalled.
-async function terminate(db: Database, session: string, time: number, all: Sample[], agent: number, via: string, grace: number, victims: Victim[]): Promise<Victim[]> {
+async function terminate(
+  db: Database,
+  session: string,
+  time: number,
+  all: Sample[],
+  agent: number,
+  via: string,
+  grace: number,
+  victims: Victim[],
+  probe: (pid: number) => Proc | null = procInfo,
+): Promise<Victim[]> {
   const sent: Victim[] = []
   for (const v of victims) {
     if (!journalKill(db, { session, time, all, agent, via, pid: v.pid, cur: v.cur, signal: "SIGTERM", extra: v.extra })) continue
@@ -326,10 +368,25 @@ async function terminate(db: Database, session: string, time: number, all: Sampl
     } catch {}
   }
   const deadline = Date.now() + grace
-  while (sent.some((v) => procInfo(v.pid)) && Date.now() < deadline) await Bun.sleep(50)
+  while (
+    Date.now() < deadline &&
+    sent.some((v) => {
+      const p = probe(v.pid)
+      return p !== null && sameProc(p, v.cur)
+    })
+  ) {
+    await Bun.sleep(50)
+  }
   for (const v of sent) {
-    const left = procInfo(v.pid)
-    if (!left || !journalKill(db, { session, time, all, agent, via, pid: v.pid, cur: left, signal: "SIGKILL", extra: v.extra })) continue
+    const left = probe(v.pid)
+    if (!left) continue
+    if (!sameProc(left, v.cur)) {
+      try {
+        append(db, { session_id: session, time, event: "process.skipped", data: { pid: v.pid, reason: "pid reused before SIGKILL" } })
+      } catch {}
+      continue
+    }
+    if (!journalKill(db, { session, time, all, agent, via, pid: v.pid, cur: left, signal: "SIGKILL", extra: v.extra })) continue
     try {
       process.kill(v.pid, "SIGKILL")
     } catch {}
@@ -339,7 +396,14 @@ async function terminate(db: Database, session: string, time: number, all: Sampl
 
 // session.end: SIGTERM each unkept process of the session, SIGKILL what is left after the grace time. Then sweep the
 // agent's leftover children; a caller that ends a session from outside its agent (the waker) passes sweep = false.
-export async function endSessionProcesses(db: Database, session: string, time: number, sweep = true, via = "session.end"): Promise<number[]> {
+export async function endSessionProcesses(
+  db: Database,
+  session: string,
+  time: number,
+  sweep = true,
+  via = "session.end",
+  opts: EndSessionOpts = {},
+): Promise<number[]> {
   const todo = liveRows(db, session, time)
   const kill: Victim[] = []
   for (const { row, mine, cur } of todo) {
@@ -348,10 +412,21 @@ export async function endSessionProcesses(db: Database, session: string, time: n
       append(db, { session_id: session, time, event: "process.skipped", data: { pid: row.pid, reason: "pid now runs another command" } })
       continue
     }
+    const earlier = db
+      .query(
+        `select p.session_id, p.started_at from processes p join sessions s on s.id = p.session_id
+         where p.pid = ? and p.id < ? and p.ended_at is null and p.session_id != ? and s.ended_at is null order by p.id`,
+      )
+      .all(row.pid, row.id, session) as { session_id: string; started_at: number | null }[]
+    const owner = earlier.find((o) => sameStart(db, o.session_id, row.pid, o.started_at, cur.startMs))?.session_id
+    if (owner) {
+      append(db, { session_id: session, time, event: "process.skipped", data: { pid: row.pid, reason: "registered by another session", owner } })
+      continue
+    }
     kill.push({ pid: row.pid, cur, id: row.id, extra: { port: row.port } })
   }
   const all = kill.length ? sampleProcesses() : []
-  const sent = await terminate(db, session, time, all, kill.length ? agentPid(all) : 0, via, KILL_GRACE_MS, kill)
+  const sent = await terminate(db, session, time, all, kill.length ? agentPid(all) : 0, via, opts.graceMs ?? KILL_GRACE_MS, kill, opts.probe)
   for (const v of sent) db.query("update processes set ended_at = ? where id = ?").run(time, v.id)
   const killed = sent.map((v) => v.pid)
   if (sweep) killed.push(...(await sweepAgentChildren(db, session, time)))
