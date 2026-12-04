@@ -83,8 +83,11 @@ is waiting. On the Mac, open it as a draft with `render_email.open_draft(<path>,
 
 ## Templates
 
-`assets/weekly/email/light.html` is the designer's template (v1.3), cut into named blocks, with two
-local changes the swatch tests forced (both pinned by `tests/weekly/test_email.py`):
+`assets/weekly/email/light.html` is the Ops Console template (the `ops-console-design` skill, paper
+rules): Chamberlain signal `#00539B` (dark `#5CA2F0`), fixed status colours with a symbol and a word,
+mono (JetBrains Mono, then Consolas) for headings, labels and numbers, sans (Inter, then Aptos or
+Segoe UI) for prose. Fonts are named, never loaded. It is cut into named blocks, and keeps two
+changes the swatch tests forced (both pinned by `tests/weekly/test_email.py`):
 
 1. Card and panel are `#050505` in dark, not transparent.
 2. Rules inside `@media (prefers-color-scheme: dark)` use `[class~="bt-x"]`, not `.bt-x`.
@@ -92,7 +95,7 @@ local changes the swatch tests forced (both pinned by `tests/weekly/test_email.p
 Inline styles carry the light palette; every colored element has a `bt-*` class. White is
 `#FFFFFE`, never `#FFFFFF` (Apple Mail). Colors live in the template, not the script, so
 another template with the same blocks drops in with `--template <name>`.
-`assets/weekly/email/theme-briefing.json` holds both palettes and their contrast checks.
+The light palette is in the inline styles, the dark palette in the `dark_style` block.
 
 What each Outlook does in dark mode (swatch emails, 2026-11-13, Outlook 16.115 and the web):
 

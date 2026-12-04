@@ -74,14 +74,14 @@ def test_dark_surfaces_are_transparent_or_near_black() -> None:
 
 
 def test_day_bars_scale_to_the_busiest_day() -> None:
-    assert day_bars(render()) == [(24, "#3F9C84"), (36, "#3F9C84"), (24, "#3F9C84"),
-                                  (72, "#0B6E5A"), (12, "#3F9C84")]
+    assert day_bars(render()) == [(24, "#3A7FCB"), (36, "#3A7FCB"), (24, "#3A7FCB"),
+                                  (72, "#00539B"), (12, "#3A7FCB")]
 
 
 def test_a_day_with_no_merges_keeps_the_outlook_minimum_bar() -> None:
     facts = copy.deepcopy(FACTS)
     facts["team"]["prs"]["merged"] = [p for p in facts["team"]["prs"]["merged"] if p["closed"] != "2026-11-13"]
-    assert day_bars(render(facts=facts))[4] == (2, "#3F9C84")
+    assert day_bars(render(facts=facts))[4] == (2, "#3A7FCB")
     assert "Thursday carried the week: 6 of 13 merges." in text(render(facts=facts))
 
 
@@ -89,7 +89,7 @@ def test_a_week_with_no_merges_has_flat_bars_and_says_so() -> None:
     facts = copy.deepcopy(FACTS)
     facts["team"]["prs"]["merged"] = []
     out = render(facts=facts)
-    assert day_bars(out) == [(2, "#3F9C84")] * 5
+    assert day_bars(out) == [(2, "#3A7FCB")] * 5
     assert "No merges this week." in text(out)
 
 
@@ -136,7 +136,7 @@ def test_nothing_blocked_hides_the_section() -> None:
 def test_stale_bard_data_turns_the_footer_amber() -> None:
     facts = {**FACTS, "bard_fresh": False}
     out = render(facts=facts)
-    assert "#F2B84B" in out
+    assert "#D29922" in out
     assert "Stale data, last run Nov 13, 10:00 AM CT" in text(out)
     assert "Fresh data" not in text(out)
 
