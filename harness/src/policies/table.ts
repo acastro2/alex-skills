@@ -8,6 +8,7 @@ import { guardEgress } from "./egress.ts"
 import { guardExecute, guardPath, guardShell } from "./guard.ts"
 import { guardMcp } from "./mcp.ts"
 import { guardPagePort } from "./pageport.ts"
+import { guardPrBody } from "./prbody.ts"
 import { guardSpawn } from "./spawn.ts"
 import type { Env, Out } from "./util.ts"
 import { guardPush, recordWorker } from "./worker.ts"
@@ -38,12 +39,13 @@ export const GUARDS: Guard[] = [
   { name: "mcp", kinds: ["harness"], rules: ["mcp-session"], run: guardMcp },
   { name: "page-port", kinds: ["shell", "browse", "fetch"], rules: ["page-port"], run: guardPagePort },
   { name: "push", kinds: ["shell"], rules: ["push-gate"], run: guardPush },
+  { name: "pr-body", kinds: ["shell"], rules: ["pr-body"], run: guardPrBody },
   { name: "worktree", kinds: ["shell", "edit"], rules: ["main-checkout-write"], run: guardWorktree },
   { name: "egress", kinds: ["shell", "fetch", "mcp", "external-write"], rules: ["egress"], run: guardEgress },
   {
     name: "execute",
     kinds: ["other"],
-    rules: ["recursive-delete", "merge-in-shell", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "opaque-exec", "push-gate", "main-checkout-write", "page-port"],
+    rules: ["recursive-delete", "merge-in-shell", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "opaque-exec", "push-gate", "pr-body", "main-checkout-write", "page-port"],
     run: guardExecute,
   },
 ]

@@ -29,7 +29,8 @@ export const RULES: Rule[] = [
   rule("merge-in-shell", "tool.before", "destructive", "1"),
   rule("destructive-git", "tool.before", "destructive", "1"),
   rule("opaque-exec", "tool.before", "destructive", "1"),
-  rule("push-gate", "tool.before", "worker", "3"), // enforce by default (review 2026-11-27, D44)
+  rule("push-gate", "tool.before", "worker", "3"),
+  rule("pr-body", "tool.before", "prbody", "9"), // Alex 2026-12-04: no PR body before the standards are read // enforce by default (review 2026-11-27, D44)
   rule("ledger-write", "tool.before", "authority", "1"),
   rule("harness-self", "tool.before", "authority", "1"),
   rule("harness-config-write", "tool.before", "authority", "1"),

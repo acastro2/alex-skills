@@ -4,6 +4,7 @@ import { checkShell } from "../shell/rules.ts"
 import { checkPath } from "../shell/paths.ts"
 import { shellCtx } from "../shell/ctx.ts"
 import { guardPagePort } from "./pageport.ts"
+import { guardPrBody } from "./prbody.ts"
 import { hit, allow, type Env, type Out } from "./util.ts"
 import { guardPush } from "./worker.ts"
 import { guardWorktree } from "./worktree.ts"
@@ -543,7 +544,7 @@ export function guardExecute(env: Env): Out | null {
   const { commands, forceWorktree } = inspectExecute(code)
   for (const command of commands) {
     const shellEnv: Env = { ...env, ev: { ...env.ev, toolName: "shell", input: { command, cwd: env.ev.cwd } } }
-    for (const guard of [guardShell, guardPagePort, guardPush, guardWorktree]) {
+    for (const guard of [guardShell, guardPagePort, guardPush, guardPrBody, guardWorktree]) {
       const denied = note(guard(shellEnv))
       if (denied) return denied
     }
