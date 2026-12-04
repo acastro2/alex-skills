@@ -127,6 +127,7 @@ def record_run(
     seen: list[str] | tuple[str, ...] = (),
     now: str | None = None,
     gather_seen: list[str] | tuple[str, ...] = (),
+    shipped_seq: int | None = None,
 ) -> dict:
     """Record one sweep. Returns the state that was written and verified."""
     path = Path(path)
@@ -135,6 +136,12 @@ def record_run(
     stored_gather = state.get("gather_seen", [])
     if not isinstance(stored_gather, list) or not all(isinstance(item, str) for item in stored_gather):
         raise StateError(f"{path} has a gather_seen that is not a list of strings; fix it by hand")
+
+    # shipped_seq is the harness journal seq of the newest wrap_up row read (harness_query report shipped).
+    # Like the watermark, it never moves back: an older value re-reads rows and re-proposes their board items.
+    stored_seq = state.get("shipped_seq", 0)
+    if shipped_seq is not None and shipped_seq < stored_seq:
+        raise StateError(f"shipped_seq {shipped_seq} is older than the stored {stored_seq}")
 
     merged = list(state["scribe_seen"])
     for note in seen:
@@ -153,6 +160,8 @@ def record_run(
                 grown.append(item)
                 known.add(item)
         updated["gather_seen"] = grown
+    if shipped_seq is not None:
+        updated["shipped_seq"] = shipped_seq
 
     _write_atomic(path, updated)
 
@@ -180,13 +189,15 @@ def main(argv: list[str] | None = None) -> int:
     record.add_argument("--now", default=None, help="override last_run, for a re-run")
     record.add_argument("--gather-seen", action="append", default=[],
                         help="repeat per ~/.gather raw file swept")
+    record.add_argument("--shipped-seq", type=int, default=None,
+                        help="seq of the newest harness wrap_up row read this sweep")
 
     args = parser.parse_args(argv)
     try:
         if args.command == "show":
             print(json.dumps(load(args.path), indent=2))
             return 0
-        state = record_run(args.path, args.watermark, args.seen, args.now, args.gather_seen)
+        state = record_run(args.path, args.watermark, args.seen, args.now, args.gather_seen, args.shipped_seq)
     except StateError as error:
         print(f"STATE FAILED: {error}", file=sys.stderr)
         return 1

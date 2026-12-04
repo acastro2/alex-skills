@@ -181,3 +181,15 @@ def test_a_non_list_gather_seen_is_refused_not_split_into_characters(tmp_path: P
     with pytest.raises(StateError, match="gather_seen"):
         state_module.record_run(path, "2026-11-13T15:00:00Z", gather_seen=["raw/x.json"])
     assert path.read_text() == before
+
+
+def test_shipped_seq_is_kept_and_cannot_move_backwards(tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    state_module.record_run(path, "2026-12-04T15:00:00Z", shipped_seq=410000)
+    assert json.loads(path.read_text())["shipped_seq"] == 410000
+    state_module.record_run(path, "2026-12-04T16:00:00Z")  # a sweep that read no rows keeps the cursor
+    assert json.loads(path.read_text())["shipped_seq"] == 410000
+    before = path.read_text()
+    with pytest.raises(StateError, match="shipped_seq"):
+        state_module.record_run(path, "2026-12-04T17:00:00Z", shipped_seq=409000)
+    assert path.read_text() == before, "a refused run must not touch the file"

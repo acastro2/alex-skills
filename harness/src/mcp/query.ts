@@ -61,10 +61,11 @@ export function query(db: Database, a: QueryArgs, now = Date.now()): Record<stri
   if (report === "shipped") {
     // One row per wrap_up: what a session said it shipped, with links and proof, newest first. Bard and
     // projects-curator read it first; `seq` is their cursor (after_seq), `tool` says which store holds the transcript.
+    // With after_seq the rows come oldest first, so a reader pages by raising the floor and never skips a row.
     const rows = db
       .query(
         `select j.seq, j.time, j.session_id, s.tool, s.repo, s.cwd, j.data_json from journal j left join sessions s on s.id = j.session_id
-          where j.event = 'session.wrapup' and j.time >= ? and j.seq > ? order by j.seq desc limit ?`,
+          where j.event = 'session.wrapup' and j.time >= ? and j.seq > ? order by j.seq ${a.after_seq === undefined ? "desc" : "asc"} limit ?`,
       )
       .all(since, Math.max(0, Math.floor(a.after_seq ?? 0)), limit) as {
       seq: number

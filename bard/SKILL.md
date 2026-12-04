@@ -142,6 +142,26 @@ so it is derived from real work and ratified by Alex.
    because the quote rule (see **PROVENANCE**) needs VERBATIM content, and the
    archeologist returns a *summarized* briefing (distilling a distillation would break
    the quote rule).
+   - **Harness shipped lane (first, since 2026-12-04).** In the main thread (subagents such as
+     `explore` and the archeologist have no MCP tools), call `harness_query` with
+     `{"report": "shipped", "after_seq": <state shipped_seq, or 0>, "days": 90, "limit": 200}`.
+     Each row is one `wrap_up`: `seq`, `time`, `session`, `tool` (`claude` or `opencode`),
+     `repo`, `summary`, `shipped` (items with `link` or `no_link_reason`), `proof`, `open`, `later`.
+     With `after_seq` the rows come oldest first. A page of 200 means more: call again with
+     `after_seq` set to the last `seq` you got, until a page has fewer rows. Then:
+     - **Candidates.** Add every row's session to the candidate set with its exact locator (`tool`
+       picks the store: Claude Code transcript or `opencode.db`). Still read it raw: a row says what
+       shipped, not what was decided or learned.
+     - **Quotes.** `summary` is the first line of that session's final reply (wrap_up's overview),
+       so it may be quoted as the agent's own words once the raw read shows it. It is a claim, never
+       a fact: a `resource` URL still needs its STEP 2b check (`gh pr view`, `gh api` for a commit).
+     - **Board.** Every `later` and `open` item is a board candidate: run Set R and Set T and the
+       intake gate (step 6) like any other; failures go to the backlog. Source line: the session id
+       and the row date. Never write one straight onto the board.
+     - **Coverage.** Report `shipped: N rows covering N sessions of M root sessions in the window`
+       (M from the time-index scan below). Zero rows is normal and never a failure; an error from the
+       tool is a missing store. Every session without a row is mined as below, and so is anything
+       before 2026-12-04, when the first row was written.
    - **Gather lane (comms, since 2026-11-13).** Run
      `python3 ~/.agents/skills/bard/scripts/gather_inbox.py list --state <vault>/Bard/.bard-state.json`
      (bard never runs gather; `/gather` does):
@@ -284,10 +304,12 @@ so it is derived from real work and ratified by Alex.
    python3 ~/.agents/skills/bard/scripts/state.py record <vault>/Bard/.bard-state.json \
      --watermark <newest real session-start swept> \
      --seen <scribe note path> [--seen ...] \
-     --gather-seen <raw path> [--gather-seen ...]
+     --gather-seen <raw path> [--gather-seen ...] \
+     --shipped-seq <highest seq read in the shipped lane>
    ```
 
-   Pass every gather file read or superseded this sweep as `--gather-seen`.
+   Pass every gather file read or superseded this sweep as `--gather-seen`. Pass
+   `--shipped-seq` only when the shipped lane read rows; the script refuses a smaller value.
 
    It sets `last_run` to now, adds the notes to `scribe_seen`, and refuses the two values
    that silently re-sweep: a watermark older than the stored one, and a rounded day
@@ -475,7 +497,8 @@ must equal the canonical `title`. Sanitize illegal chars (`/`, `:`, `#`, `^`, `|
 {
   "last_run": "2026-06-29T14:30:00Z",
   "watermark": "2026-06-28T09:12:00Z",
-  "scribe_seen": ["Scribe/Meetings/Transcripts/2026-06-28 0900 Weekly Design Review.md"]
+  "scribe_seen": ["Scribe/Meetings/Transcripts/2026-06-28 0900 Weekly Design Review.md"],
+  "shipped_seq": 410112
 }
 ```
 

@@ -201,7 +201,7 @@ export const TOOLS: Tool[] = [
         rule: { type: "string", description: "rule_hits: only this rule id" },
         target_session: { type: "string", description: "session: the session id to read" },
         limit: { type: "integer", minimum: 1, maximum: 200, description: "Most rows. Default 50." },
-        after_seq: { type: "integer", minimum: 0, description: "shipped: only rows with seq above this (a reader's cursor)." },
+        after_seq: { type: "integer", minimum: 0, description: "shipped: only rows with seq above this, oldest first (a reader's cursor; page by raising it to the last seq). Without it, newest first." },
       },
       ["report"],
     ),
