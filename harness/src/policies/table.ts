@@ -35,7 +35,7 @@ function spawn(env: Env): Out | null {
 export const GUARDS: Guard[] = [
   { name: "shell", kinds: ["shell"], rules: ["recursive-delete", "merge-in-shell", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "long-wait", "opaque-exec"], run: guardShell },
   { name: "path", kinds: ["edit"], rules: ["ledger-write", "harness-config-write"], run: guardPath },
-  { name: "spawn", kinds: ["subagent"], rules: ["spawn-model", "spawn-acceptance"], run: spawn },
+  { name: "spawn", kinds: ["subagent"], rules: ["spawn-model", "spawn-lane", "spawn-acceptance"], run: spawn },
   { name: "mcp", kinds: ["harness"], rules: ["mcp-session"], run: guardMcp },
   { name: "page-port", kinds: ["shell", "browse", "fetch"], rules: ["page-port"], run: guardPagePort },
   { name: "push", kinds: ["shell"], rules: ["push-gate"], run: guardPush },

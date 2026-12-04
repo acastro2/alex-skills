@@ -1,6 +1,6 @@
 // tool.before on subagent calls: the spawn rules and the worker contract (D17, Phase 3 "Spawn").
 import { mode } from "../ledger/registry.ts"
-import { hit, type Env, type Out } from "./util.ts"
+import { hit, q1, type Env, type Out } from "./util.ts"
 
 export const CONTRACT_MARKER = "HARNESS-CONTRACT v1"
 
@@ -27,6 +27,14 @@ export const isReadOnly = (prompt: string) => {
   return /\bread[- ]only\b|\bchange nothing\b|\bdo not (?:edit|change|write)\b|\bno (?:file )?(?:edits|writes|changes)\b/i.test(task)
 }
 
+// A worker may start workers only on the cheap lane (Alex 2026-12-04): Hydrogen, or the DeepSeek fallback at #high.
+export const CHEAP_LANE = /^(?:cursor\/gemini-4-hydrogen(?:#.*)?|opencode-go\/deepseek-v4\.1-flash#high)$/
+export const LANE_MSG =
+  "A worker may start workers only on the cheap lane: `cursor/gemini-4-hydrogen#Gemini 4 Hydrogen High`, or `opencode-go/deepseek-v4.1-flash#high` when Cursor is down. Only for files in your own allowlist. Anything that needs a stronger model goes back to your parent under NEEDS PARENT."
+
+const isWorker = (env: Env): boolean =>
+  !!(env.ev.parentSession || q1<{ p: string | null }>(env.db, "select parent_session_id as p from sessions where id = ?", env.ev.session ?? "")?.p)
+
 export const isGeneral = (agent: unknown) => agent === "general" || agent === "general-purpose"
 
 export function guardSpawn(env: Env): Out | null {
@@ -38,6 +46,10 @@ export function guardSpawn(env: Env): Out | null {
 
   if (typeof model !== "string" || !model.trim()) {
     const o = hit(env, "spawn-model", "Set `model`, see AGENTS.md Execution.")
+    if (o) return o
+  }
+  if (typeof model === "string" && !CHEAP_LANE.test(model.trim()) && isWorker(env)) {
+    const o = hit(env, "spawn-lane", LANE_MSG)
     if (o) return o
   }
   if (!isGeneral(i.agent)) return null

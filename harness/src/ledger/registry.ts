@@ -41,6 +41,7 @@ export const RULES: Rule[] = [
   rule("stop-finish", "stop", "stop", "9"), // Alex 2026-11-30: up to 3 nudges before a session hands back
   rule("spawn-model", "tool.before", "worker", "3"),
   rule("spawn-acceptance", "tool.before", "worker", "3"),
+  rule("spawn-lane", "tool.before", "worker", "9"), // Alex 2026-12-04: a worker spawns only on the cheap lane
   rule("egress", "tool.before", "egress", "9", "advise"), // advisory only (D62)
   rule("page-port", "tool.before", "pageport", "9"), // agents never reach the page (D61)
   rule("compact-state", "session.start", "compact", "9", "inject"), // D65
