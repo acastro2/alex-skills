@@ -1,0 +1,53 @@
+# Intake: sources, calls, cursors
+
+Read this before every `/desk` run. Each source has one cursor in `state.json`, set with
+`desk.py cursor <source> <value>` after the source was read in full. A cursor is the newest item read,
+never the run time: an item that lands while the run reads must still be read next run.
+
+Phase 1 reads the TODO sources below. Phase 2 and 3 add Jira-for-PM, wiki, transcripts and harness `shipped`.
+
+| Source | Kind | How | Cursor |
+|---|---|---|---|
+| Slack DMs and group DMs | window | `slack_search_public_and_private`, `channel_types: im,mpim`, `filters: after:<day before cursor>`, then `slack_read_channel` per DM with a hit | `slack`, newest message ts as ISO time |
+| Slack mentions and threads | window | `slack_search_public_and_private`, `keywords: ["<@U…>"]` (Alex's id from `slack_search_users`), then `slack_read_thread` per hit | `slack` (same cursor) |
+| Teams chats and mail | window | One `ask-claude` subagent per run (brief below). OpenCode has no M365 tools on this host | `m365`, newest `createdDateTime` returned |
+| Jira | snapshot | `searchJiraIssuesUsingJql`: `assignee = currentUser() AND statusCategory != Done AND (updated >= "<cursor yyyy-MM-dd HH:mm>" OR duedate <= 14d)`, then `getJiraIssue` `expand: changelog` per hit; keep a hit only when someone other than Alex changed it after the cursor, or it is due | `jira`, run start as ISO time |
+| GitHub review requests | snapshot | `gh search prs --review-requested=@me --state=open --owner <org>` per work org (`gh api user/orgs --jq '.[].login'`) | none (snapshot) |
+| Meeting notes | window | scribe notes in `<vault>/Scribe/Meetings/Transcripts/` newer than the cursor: action items that name Alex | `scribe`, newest note's meeting time |
+
+**Slack facts (verified 2026-11-11):** `after:` excludes the day you type, so search from the day before
+and drop older messages by timestamp in code. There is no `to:` modifier. Read the whole thread before
+judging: the answer to an ask is often a later reply. Most hits are Alex's own commitments ("will do"):
+read his posts, not only theirs. Keep each hit's permalink: it is the promise's `source_url`.
+
+**Jira facts (verified 2026-11-12):** never use `updatedBy` (returned 0, unproven). Alex's account id comes
+from `atlassianUserInfo`; never write it in a file. Skip items titled `[CANARY] … DO NOT APPROVE`.
+
+## The M365 brief for `ask-claude`
+
+Claude starts fresh, so send every fact. Fill the window from the `m365` cursor (first run: 7 days back).
+
+```text
+Read-only. Change nothing, send nothing. Use the Microsoft 365 connector.
+Window: <cursor ISO time> to now.
+1. get_me for my mail address.
+2. chat_message_search query "*", recipient = me, afterDateTime = window start. Page with nextOffset to the end.
+3. chat_message_search query "*", sender = me, same window, all pages.
+4. For my 1:1 chats with my manager and my skip-level, and any group chat with both: read_resource
+   teams:///chats/<id>/messages for full bodies (search summaries are cut at ~250 chars).
+5. outlook_email_search recipient = me, afterDateTime = window start, all pages; skip mail from outside
+   the company domain and automated alerts.
+6. outlook_email_search sender = me, same window.
+Return ONLY a JSON array, one object per message: {"source": "teams"|"mail", "thread": chatId or
+conversationId, "time": createdDateTime, "from": display name, "from_me": bool, "text": full body,
+verbatim, "url": webUrl or webLink}. No summary, no commentary.
+```
+
+If the reply is not a JSON array, or says the connector is not signed in, write
+`m365: unavailable — <reason>` in the coverage report and leave the cursor where it is.
+
+## Code filters, before any Jev call
+
+Rules, not judgments. Drop: Alex's own messages as asks (keep them for "did he answer" and for his own
+promises), mail from outside the company, monitoring cards (`[FIRING:`) with no person asking, approval-queue
+notices (CAB, SailPoint), meeting invites, and duplicate notices for the same item id.

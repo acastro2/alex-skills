@@ -1,0 +1,60 @@
+# TODO pillar: promises
+
+Why this shape: `Todo.md` failed on every count (Alex, 2026-12-04): 70 open items, stale or wrong ones, in
+a place he does not look, with no reminder. So: only promises, closed on evidence, a short list, delivered
+in Slack.
+
+## The pass, in order
+
+1. **Intake** the TODO sources ([intake.md](intake.md)) from their cursors. Apply the code filters.
+2. **Is it an ask or a promise?** One `ask_jev` call per 10 messages, each a redacted line:
+
+   ```json
+   {"state": "{\"m1\": \"<one redacted line>\", \"m2\": \"...\"}",
+    "questions": {
+      "p_1": {"type": "choice", "instructions": "What is `m1` for the user?",
+        "criteria": {"ask": "someone asks the user to do, answer, decide or provide something",
+                     "promise": "the user commits to do something for someone",
+                     "none": "chatter, an offer, an FYI, an idea, or an invite"}}}}
+   ```
+
+   Choice probability ≥ 0.80 decides. Below that, read the whole thread yourself and decide; say so in the
+   report as `Jev unsure (0.xx) → model: <answer>`.
+3. **Already answered?** For an ask, take Alex's later posts in the same thread or chat. None → open. One
+   or more → one call:
+
+   ```json
+   {"state": "{\"ask\": \"<redacted ask>\", \"reply\": \"<redacted later post by the user>\"}",
+    "questions": {"answered": {"type": "noul", "instructions": "Does `reply` answer or close what `ask` asks for?"}}}
+   ```
+
+   ≥ 0.80 answered: drop. ≤ 0.20: keep. Between: read and decide, and report it.
+4. **File it.** `desk.py add --who "<name>" --what "<one imperative step>" --source-url <permalink>
+   --kind slack|teams|mail|jira|github|meeting [--due YYYY-MM-DD]`. `who` is the person waiting (for a
+   promise, the person promised). Set `--due` only from words in the source ("by Friday", a meeting date);
+   never invent one. A repeat of the same link returns the existing promise: that is the dedupe.
+5. **Close pass.** For each open promise (`desk.py list`), look for evidence since it was filed: Alex's
+   reply in the same thread (Set R above), the PR merged (`gh pr view --json state`), the Jira item in a
+   done status. Found → `desk.py close <id> --evidence "<what and where>"`. Not found → leave it.
+6. **Rewrite the canvas.** `desk.py canvas` prints the content. First run: `slack_create_canvas` with title
+   `Desk — promises`, then `desk.py canvas-id <id>`. Every later run: `slack_read_canvas` for fresh section
+   ids, then one `slack_update_canvas` call that deletes every body section and appends the new content.
+   Never create a second canvas: the list lives in one place and never piles up.
+7. **Due DM, at most one a day.** `desk.py due --mark` lists open promises due today or overdue that were not
+   DMed today. If any: one `slack_send_message` to Alex's own DM (`channel_id` = his user id) with one line
+   each and the canvas link. Slack tools cannot edit or delete a message, so never send more than this one.
+8. **Set the cursors** for every source read in full. Report: coverage lines, promises added, closed, the
+   Now count, and every `Jev unsure` line.
+
+## Open risk
+
+A DM sent through the Slack tools is sent as Alex. Slack may not notify a user about their own message.
+A ping test is pending (2026-12-04, rate-limited). If it does not ping, the DM is a record, not a reminder,
+and the fix is a bot app (not available now) or a phone push.
+
+## One-time migration from `Todo.md`
+
+Run only when Alex asks. Read the open lines of `<vault>/Todo.md`. Keep a line only when it names a person
+waiting or promised, and carries a source link (the board's breadcrumb). For each kept line, check the source
+for an answer (step 3 and step 5). Show Alex the kept list and the dropped count in one review message, file
+what he approves, then rename `Todo.md` to `Todo (archived 2026-12).md`. Never delete it.
