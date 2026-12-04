@@ -1,6 +1,6 @@
 # Spec: desk, one skill for Alex's three outcomes
 
-Status: phase 1 and phase 2 built 2026-12-04. Owner: Alex.
+Status: phases 1–4 built 2026-12-04. Owner: Alex.
 
 ## Why
 
@@ -42,9 +42,9 @@ flowchart TB
    and sends at most one DM.
 2. **Project management** (built 2026-12-04): moved `projects-curator` (daily pass, weekly maintenance, newsletter, wiki pass)
    and `weekly-report` in as `references/pm-*.md`, reading harness `shipped` first. Review gate unchanged.
-3. **Lessons:** move bard's distill (half-life filter, OKF notes, hubs, provenance) in as
-   `references/lessons.md`; teach `archeologist` the Bard notes folder.
-4. **Retire** `gather`, `bard`, `weekly-report`, `projects-curator`: README table, links, AGENTS.md mentions.
+3. **Lessons** (built 2026-12-04): moved bard's distill (half-life filter, OKF notes, hubs, provenance) in as
+   `references/lessons.md`; dropped the retired `Todo.md` board and task-lane parts; updated `archeologist` to point at `desk` (lessons pillar) for `Bard/` notes.
+4. **Retire** (built 2026-12-04): retired `gather`, `bard`, `weekly-report`, `projects-curator`; updated README table, links, and skill references.
    Old data stays where it is (`~/.gather`, `Bard/`, `curated.json`).
 
 ## Open

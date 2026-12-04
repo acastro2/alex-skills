@@ -1,3 +1,5 @@
+Retired 2026-12-04: desk's intake replaced gather.
+
 # Spec: Slack moves from bard into gather
 
 Status: plan, 2026-11-20. Owner: Alex.

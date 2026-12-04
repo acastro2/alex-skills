@@ -4,11 +4,11 @@ Read this on every `--daily` run in Team mode. A daily run keeps the tracker clo
 
 ## 1. Purpose and chain
 
-Alex runs `scribe → gather → bard → desk --daily` every working day. Weekly runs (`--maintain`, the default) run `desk weekly`, then the full pass.
+Alex runs `scribe → desk lessons → desk --daily` every working day. Weekly runs (`--maintain`, the default) run `desk weekly`, then the full pass.
 
 ```mermaid
 flowchart LR
-  S[scribe] --> G[gather] --> B[bard] --> D[daily pass]
+  S[scribe] --> L["desk lessons"] --> D[daily pass]
   D --> R[review, cap daily_max_lines]
   R --> W[write and read back]
   W --> N[daily report note]
@@ -20,8 +20,8 @@ Never run `desk weekly` during a daily run. Never draft or send the roll-up or a
 ## 2. Inputs and window
 
 - **Harness `shipped`:** the `wrap_up` rows in the window, read and checked live per [pm-retrieval.md](pm-retrieval.md). Their checked links feed checks 1 and 2 (a keyed PR to its state, an unkeyed PR to a home) with the session as a source.
-- **Gather store** (`~/.gather/raw/*`): use its ledger lines. GitHub, GitHub activity, Jira, Slack, team Slack, Teams, and mail are read-only evidence.
-- **Bard notes:** read notes bard wrote since the last daily run.
+- **Desk intake** ([intake.md](intake.md)): read-only evidence from GitHub, Jira, Slack (including team channels via native Slack tools), Teams, and mail. Use its coverage lines.
+- **Bard notes:** read notes written by desk's lessons pillar since the last daily run.
 - **Live Jira:** read each key with `getJiraIssue` and `view: full`.
 - **Live wiki pages:** read pages listed in `config.wiki.pages`.
 
@@ -68,7 +68,7 @@ Overflow rolls to `open_items`, as today. Mark each entry either `rolled` (never
 
 Store the daily log as a note in the Obsidian vault, not a ledger list, so one source of truth prevents two copies from drifting apart.
 
-**Path:** use `reports.daily`, defaulting to `$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.md`. Resolve the vault from `$OBSIDIAN_VAULT` as bard does, and never write a literal path.
+**Path:** use `reports.daily`, defaulting to `$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.md`. Resolve the vault from `$OBSIDIAN_VAULT` as desk lessons does, and never write a literal path.
 
 **Write the note on every run, even when the review writes nothing.** Update that day's note in place on a same-day rerun by appending a `Rerun HH:MM` block; never create a second file.
 
@@ -84,7 +84,7 @@ mode: daily
 ---
 
 ## Sources read
-- <store> · <gather ledger line> · read | gap | unreachable
+- <store> · <intake coverage line> · read | gap | unreachable
 
 ## Written
 - <line id> · <item> · <change> · read-back: <result>

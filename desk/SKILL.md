@@ -1,6 +1,6 @@
 ---
 name: desk
-description: Alex's daily desk, one run for his three outcomes. TODO (built) keeps every promise someone made to him or he made to someone, with who, what, due and a source link, in one Slack canvas plus a daily DM when something is due. Project management (built) keeps the initiative board, Jira epics and tickets, wiki pages, Ops Console executive view, engineering newsletter, and weekly manager report email true from verified evidence. Lessons (knowledge notes for blog posts and agents) are next; until then they stay in bard. Use when Alex runs /desk, asks for his TODOs or what he owes, says a promise is done, asks to move Todo.md over, or asks for his weekly report, project board maintenance, daily truth-up, wiki pass, portfolio view, or engineering newsletter.
+description: Alex's daily desk, one run for his three outcomes. TODO (built) keeps every promise someone made to him or he made to someone, with who, what, due and a source link, in one Slack canvas plus a daily DM when something is due. Project management (built) keeps the initiative board, Jira epics and tickets, wiki pages, Ops Console executive view, engineering newsletter, and weekly manager report email true from verified evidence. Lessons (built) distills sessions, scribe notes, and comms into Obsidian Bard/ notes, copies authored deliverables to Evidence/, and manages Bard/Ideas and Bard/Specs. Use when Alex runs /desk, asks for his TODOs or what he owes, says a promise is done, asks to move Todo.md over, asks for his weekly report, project board maintenance, daily truth-up, wiki pass, portfolio view, or engineering newsletter, or asks to run /desk lessons or /bard, capture lessons, sweep sessions into notes, save an idea, or write a spec.
 ---
 
 # desk
@@ -21,14 +21,14 @@ personal promises and org-visible writes never share a prompt.
 flowchart LR
   I[intake<br/>one cursor per source] --> T[TODO: promises<br/>built]
   I --> P[project management<br/>built]
-  I -.-> L[lessons<br/>phase 3]
+  I --> L[lessons<br/>built]
 ```
 
 | Pillar | Status | Reference |
 |---|---|---|
 | TODO: promises, a Slack canvas, a due DM | built (phase 1) | [todo.md](references/todo.md) |
 | Project management: Jira, wiki, weekly email, newsletter | built (phase 2) | [pm-board.md](references/pm-board.md) (board, Jira, wiki, newsletter, daily pass), [pm-weekly.md](references/pm-weekly.md) (weekly email) |
-| Lessons: knowledge notes, blog material | phase 3; use `bard` | — |
+| Lessons: knowledge notes, blog material | built (phase 3) | [lessons.md](references/lessons.md) |
 
 Every source, its call, and its cursor: [intake.md](references/intake.md).
 
@@ -42,6 +42,9 @@ Every source, its call, and its cursor: [intake.md](references/intake.md).
 | "move Todo.md over" | The one-time migration in [todo.md](references/todo.md) |
 | `/desk weekly`, "weekly report" | Follow [pm-weekly.md](references/pm-weekly.md) |
 | `/desk daily` board pass, `--maintain`, `--newsletter`, `--audit`, `--view` | Follow [pm-board.md](references/pm-board.md) with that mode |
+| `/desk lessons`, `/bard`, "capture lessons", "sweep sessions into notes" | Follow [lessons.md](references/lessons.md) |
+| `/desk idea <text>`, "save this idea" | Follow [lessons.md](references/lessons.md) Ideas mode |
+| `/desk spec <idea>`, "spec this idea" | Follow [lessons.md](references/lessons.md) Specs mode |
 
 ## Paths
 

@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts" / "lessons"
 sys.path.insert(0, str(SCRIPTS))
 
 import evidence_dates

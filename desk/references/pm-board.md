@@ -30,7 +30,7 @@ Why two cadences: a daily run keeps the tracker and wiki close to true. The week
 
 ```mermaid
 flowchart LR
-  S[scribe] --> G[gather] --> B[bard] --> D["desk --daily"]
+  S[scribe] --> L["desk lessons"] --> D["desk --daily"]
   D -->|daily report note| W["desk --maintain"]
   WR["desk weekly"] --> W
 ```
@@ -55,7 +55,7 @@ Org names, URLs, and vocabulary must never land in this repo, so this skill hold
 | `wiki.pages` | Pages the wiki pass keeps true: id, title, bucket (portfolio, status, mirror, check, retire), scope. IDs live only in the ledger |
 | `review.max_lines` | Line cap per review, default 15 |
 | `review.daily_max_lines` | Line cap per daily review, default 8 |
-| `reports.daily` | Path pattern of the daily report note, default `$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.md`. Resolve the vault from `$OBSIDIAN_VAULT` as bard does, never a literal path |
+| `reports.daily` | Path pattern of the daily report note, default `$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.md`. Resolve the vault from `$OBSIDIAN_VAULT` as desk lessons does, never a literal path |
 | `reports.view` | Path pattern for the generated executive HTML view, default `$OBSIDIAN_VAULT/Reports/Portfolio/<YYYY-Www>.html` (companion summary email uses `.email.html`) |
 | `reports.newsletter` | Output directory pattern for newsletter JSON and rendered files. Default `$OBSIDIAN_VAULT/Reports/Newsletter/<YYYY-MM>` for a monthly cadence, `<YYYY-WNN>` for weekly |
 | `artifacts` | Web artifact store settings for `--view` and `--newsletter` real runs (`create_tool`, `update_tool`, `visibility_preview`, `visibility_publish`, `retention`, `content_type`). Org IDs and URLs live only in the ledger |

@@ -13,9 +13,9 @@ report to judge Alex; the team's progress is context. Alex's own PRs and tickets
 
 ```mermaid
 graph LR
-  F{bard ran today?} -->|no| B[run /bard first]
+  F{lessons ran today?} -->|no| B[run /desk lessons first]
   F -->|yes| J
-  B --> J[Jira search pages, gather slack_team]
+  B --> J[Jira search pages, team Slack]
   J --> C[collect.py: facts for Mon-Fri, me + team]
   C --> D[draft: Decisions · Shipped · In flight · Next · Blocked · Ideas · Team]
   D --> E[vault Reports/Weekly/YYYY-Www.md + chat copy]
@@ -39,12 +39,12 @@ graph LR
      back inline, and a skipped page silently skews the bulk flags. Run the second query
      for status moves too, and pass it with `--jira-moved`. A week with 7 moves and 1 close
      read as "1 done".
-   - **Slack.** Team Slack comes from gather's `slack_team` source. Run
-     `gather.py run --sources slack_team` before the collector. Its channels come from
-     `slack_team_channels` in `~/.config/gather.json`. The hand paste in
-     [pm-weekly-team-slack-prompt.md](pm-weekly-team-slack-prompt.md) is only the fallback
-     when gather has no files for the week. Then give Alex that prompt, filled in, and pass
-     his file to `--slack`. If he has no file either, go on; the gap is named in the facts.
+   - **Slack.** Read the team Slack channels (`team.slack_channels` in `~/.config/weekly-report.json`)
+     with desk's intake ([intake.md](intake.md), native Slack tools: `slack_read_channel` and
+     `slack_read_thread`), save the reads as JSON (`{"calls": [{"tool", "args", "content"}]}`),
+     and pass the file to `--slack`. When native Slack tools are unavailable on this host, use
+     the hand-paste fallback in [pm-weekly-team-slack-prompt.md](pm-weekly-team-slack-prompt.md)
+     and pass Alex's file to `--slack`. If neither is available, go on; the gap is named in the facts.
      No `slack_channels` in config → ask Alex for the channel names first.
 3. **Fresh data.** Run the collector:
 
@@ -58,8 +58,8 @@ graph LR
    and a file in `/tmp` is readable by every user on the machine.
 
    The vault is `$OBSIDIAN_VAULT`, or the vault the `obsidian` CLI reports. If `bard_fresh` is
-   false, run the `bard` skill's normal sweep now (Alex's rule: a report from a stale sweep
-   silently misses the latest Slack asks and PRs), then run the collector again. If bard
+   false, run desk's lessons sweep ([lessons.md](lessons.md)) now (Alex's rule: a report from a stale sweep
+   silently misses the latest notes and PRs), then run the collector again. If the lessons sweep
    cannot run, write the report anyway and put the gap at the top in one line.
 4. **Read the facts.** `window` is Mon-Fri in America/Chicago; a weekend run covers the week
    that just ended. `board.done` is what closed this week, `board.open` is what is open with its
@@ -190,10 +190,10 @@ graph LR
 
 ## Limits
 
-- Meetings show up only through bard's notes; the calendar is not read. Mail is read only
+- Meetings show up only through desk's lessons notes; the calendar is not read. Mail is read only
   for asks from the manager (step 4).
-- Team Slack comes from gather's `slack_team` files. The hand paste is only the fallback when
-  gather has no files for the week (admin block on headless Slack). Datadog is not read yet.
-- The report only knows what bard, GitHub, Jira, and the Slack paste know. Work done off the record (a hallway call,
+- Team Slack comes from native Slack channel reads (desk intake) saved to `--slack`, with the
+  hand paste as fallback when native Slack tools are unavailable. Datadog is not read yet.
+- The report only knows what desk's lessons notes, GitHub, Jira, and the Slack reads know. Work done off the record (a hallway call,
   a whiteboard) is missing unless Alex adds it; ask once in the chat summary whether anything
   is missing.

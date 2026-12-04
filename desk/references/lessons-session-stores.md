@@ -1,6 +1,6 @@
 # Session stores — per-store index mechanics
 
-Reference for sweep step 3 in `SKILL.md` ("Also scan the time indexes"). Read it before you
+Reference for sweep step 3 in [lessons.md](lessons.md) ("Also scan the time indexes"). Read it before you
 scan the stores. Each entry gives the path, the session-start field, and the pitfalls that
 already cost a sweep.
 
@@ -32,9 +32,8 @@ already cost a sweep.
   `time_created, ordinal`, and read `data.text`. Drop `reasoning` and `tool` parts. On
   2026-11-24 the assistant rows of `claude-agent` sessions had `content: []`, so a lane
   that read only `session_message` saw Alex's side of 14 sessions and none of the replies. Skip subagent sessions unless
-  the parent points at them, and skip `*-smoke`/`cctest` scratch directories. Skip sessions
-  whose directory is under `~/.gather/`: those are gather's Slack runner sessions. Gather
-  deletes them, so a leftover is mechanics, not work. The
+  the parent points at them, and skip `*-smoke`/`cctest` scratch directories. Skip leftover
+  runner sessions whose directory sits under the retired `~/.gather` folder: mechanics, not work. The
   legacy `session` table is stale (last row 2026-08); never use it as the cursor.
   Verified 2026-09-25: 139 sessions (51 main) in one week, the second-largest store
   after Claude Code, and the first opencode-free sweep missed all of it.
@@ -48,7 +47,7 @@ already cost a sweep.
 - **Shell pitfall in the vault:** `grep` is aliased to `ugrep` in Alex's shell, and an
   `ls | grep` inside the vault hung until the tool timeout (2026-10-14). List or match
   vault files with Python (`glob`, `os.listdir`) instead.
-- **Read and write the state through `scripts/state.py`** (`show`, `record`). It owns the
+- **Read and write the state through `scripts/lessons/state.py`** (`show`, `record`). It owns the
   merge rules, refuses a watermark that moves backwards or names a whole day, and writes
   atomically. Do not hand-edit `.bard-state.json`.
 - **scribe meeting notes** (since 2026-09-03): `<vault>/Scribe/Meetings/Transcripts/*.md`,
@@ -72,7 +71,7 @@ already cost a sweep.
   text in `provenance.speaker_hints`. Treat a hedged name as likely, not certain: when
   you attribute a quote or a commitment, keep the hedge or say the speaker is inferred.
   A plain `speaker N` is unattributed — never guess who it was. `## Actions` lines owned
-  by Alex are board candidates for `Todo.md`; the others are context, not tasks. scribe
+  by Alex belong to desk's TODO pillar ([todo.md](todo.md)), not lessons; the others are context. scribe
   writes everything, including standups and 1:1s: the half-life filter in STEP 1 is
   where the noise dies, so expect to drop most of them. People and HR material inside a
   note is distilled like any other durable knowledge, into the `People` hub — the

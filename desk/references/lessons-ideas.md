@@ -10,29 +10,29 @@ by note name in any folder, so links to and from ideas work the same as for othe
 
 ## When a candidate is an idea
 
-Set K `kind` returns `idea` (see [Typed gates](jev-gates.md)). Its criterion asks for both of
+Set K `kind` returns `idea` (see [Typed gates](lessons-jev-gates.md)). Its criterion asks for both of
 these; a candidate with only one of them is a drop:
 
 - It names a **problem** that is real today (a cost, a delay, a failure, a gap).
 - It names a **mechanism**: what would change, and where.
 
 "We should make it better" fails both, so drop it. Once a choice is made, write a `decision`
-note. When Alex asks to build it, write a spec in `Bard/Specs/` (see [Specs](specs.md)). Once
+note. When Alex asks to build it, write a spec in `Bard/Specs/` (see [Specs](lessons-specs.md)). Once
 the thing is built, write an `artifact` or `impact` note.
 
 ## Two entry points
 
-1. **On demand: `/bard idea <text>`**, or Alex says "save this idea" or "add an idea to bard".
+1. **On demand: `/desk idea <text>`** (or `/bard idea <text>`), or Alex says "save this idea".
    Write the note straight away, skipping the sweep's watermark and lanes. When Alex asks for
    research, use the `search` skill (Context7 for library docs, Exa for the web), and read the
    repos he names. Cite only sources you read in this run.
 2. **In a sweep.** A swept session, meeting, or thread that proposes something new gets Set K.
-   On `idea`, write it to `Bard/Ideas/`. Never turn it into a board item: an idea has no next
-   action yet. When Alex says to start it, the board item links the idea note.
+   On `idea`, write it to `Bard/Ideas/`. Never turn it into a TODO promise: an idea is not a
+   commitment.
 
 ## Format
 
-The same OKF envelope as every note (SKILL.md STEP 3), plus `status`:
+The same OKF envelope as every note ([lessons.md](lessons.md) STEP 3), plus `status`:
 
 ```yaml
 type: idea
@@ -42,7 +42,7 @@ title: <claim: what the idea gets you, in one line>
 description: <one line>
 up: "[[Topic Hub]]"
 tags: [idea/<area>, topic/x, bard/new]
-timestamp: <ISO 8601: session start, or now for /bard idea>
+timestamp: <ISO 8601: session start, or now for /desk idea>
 source: <session_id>
 repo: <repo>              # when known
 resource: ""              # a real verified URL, or omit
@@ -51,10 +51,10 @@ resource: ""              # a real verified URL, or omit
 - `seed`: captured, not researched.
 - `shaping`: researched, with open questions.
 - `ready`: Alex could start it tomorrow.
-- `specced`: a spec exists in `Bard/Specs/`. Set it, with the `spec` link, when bard writes the
-  spec Alex asked for. This is the one status change bard makes on its own. It can follow
+- `specced`: a spec exists in `Bard/Specs/`. Set it, with the `spec` link, when writing the
+  spec Alex asked for. This is the one status change made automatically. It can follow
   `shaping` directly: the statuses are not a strict sequence.
-- `adopted`: work started. Link the decision or board item.
+- `adopted`: work started. Link the decision or spec.
 - `dropped`: Alex said no. Keep the note and the reason: a dropped idea stops the same idea
   from coming back.
 
@@ -69,11 +69,11 @@ limit) is cited or verified. The proposal itself is the only part that is not a 
 
 ## Editing an idea
 
-Ideas change, so bard edits them in place (specs too, see [Specs](specs.md)), but only when Alex asks:
-"move it to shaping", "add this to the idea", "drop it". Never change `status` on bard's own
+Ideas change, so edit them in place (specs too, see [Specs](lessons-specs.md)), but only when Alex asks:
+"move it to shaping", "add this to the idea", "drop it". Never change `status` on your own
 judgment, and never in a sweep, except `specced` when Alex asks for the spec (see
-[Specs](specs.md)). Why: the status is Alex's call, like the board's priority.
+[Specs](lessons-specs.md)). Why: the status is Alex's call.
 
 ## Filename
 
-`Bard/Ideas/<Title>.md`, with the same title rules as every note (SKILL.md, Filename convention).
+`Bard/Ideas/<Title>.md`, with the same title rules as every note ([lessons.md](lessons.md), Filename convention).

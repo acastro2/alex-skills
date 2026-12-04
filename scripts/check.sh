@@ -34,9 +34,9 @@ run "$UV" run --with pyyaml python -m skillcheck
 # --- tests ---------------------------------------------------------------------
 run "$UV" run --with pytest --with pyyaml --with requests python -m pytest scripts/tests -q
 run "$UV" run --with pytest --with requests python -m pytest browser-cookie-auth/tests -q
-run "$UV" run --with pytest python -m pytest bard/tests -q
-run "$UV" run --with pytest python -m pytest gather/tests -q
+run "$UV" run --with pytest python -m pytest desk/tests/lessons -q
 run "$UV" run --with pytest python -m pytest desk/tests/weekly -q
+run "$UV" run --with pytest python -m pytest desk/tests/test_desk.py -q
 run "$UV" run --with pytest --with pyusb python -m pytest scribe/tests -q
 run python3 -m unittest discover -s coding/tests -p 'test_*.py'
 run python3 -m unittest discover -s desk/tests/curator -p 'test_*.py'

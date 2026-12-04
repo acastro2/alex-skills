@@ -4,7 +4,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "evidence_catalog.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "lessons" / "evidence_catalog.py"
 spec = importlib.util.spec_from_file_location("evidence_catalog", SCRIPT)
 catalog = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(catalog)

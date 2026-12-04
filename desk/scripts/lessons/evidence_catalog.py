@@ -483,7 +483,7 @@ def render_catalog(rows: list[dict[str, Any]]) -> str:
         "",
         "# Evidence catalog",
         "",
-        f"{len(rows)} documents. Generated from note frontmatter by `~/.agents/skills/bard/scripts/evidence_catalog.py`.",
+        f"{len(rows)} documents. Generated from note frontmatter by `~/.agents/skills/desk/scripts/lessons/evidence_catalog.py`.",
         "Machine-readable copy: `catalog.jsonl` (same rows, one JSON object per line).",
         "",
         "Flags: \U0001f512 confidential \u00b7 \U0001f4e6 from a raw mirror under `Sources/` \u00b7 \u2754 Jev was unsure, tag is a best guess \u00b7 \u2205 no extractable text (image-only original) \u00b7 \u2605 canonical copy \u00b7 \u21b3 duplicate of a curated copy",

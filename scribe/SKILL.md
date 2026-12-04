@@ -9,8 +9,8 @@ description: >-
   locally with Hex and speaker-diarized locally with mlx-audio. Use when the user
   runs /scribe, asks to fetch, pull, clean, transcribe or save meeting transcripts,
   call recordings, voice memos or one recording, to add speaker labels or diarize a call,
-  to sync the HiDock, or to prepare meeting notes for bard. Not for writing notes into
-  Obsidian, that is bard, or searching past sessions, that is archeologist.
+  to sync the HiDock, or to prepare meeting notes for desk. Not for writing notes into
+  Obsidian, that is desk (lessons pillar), or searching past sessions, that is archeologist.
   On-demand only. Read-only on the device, Voice Memos, and Microsoft 365.
   Never commits, never runs a server.
 allowed-tools: Read, Write, Edit, Grep, Glob, Bash, Task, ToolSearch, mcp__claude_ai_Microsoft_365__outlook_calendar_search, mcp__claude_ai_Microsoft_365__read_resource
@@ -27,9 +27,9 @@ plausible answer is not a question, so decide it and say why. Where this skill d
 own review or answer format, that format wins. If the host has no question tool, use
 `❓ **Q1 - <title>**: ...` and `➡️ <answer and why>` in the same place.
 
-scribe is the intake step of Alex's knowledge pipeline: **scribe → bard**.
+scribe is the intake step of Alex's knowledge pipeline: **scribe → desk (lessons)**.
 It fetches raw transcripts, cleans them, adds a short summary, and writes one note per meeting
-into the vault. It does not distill knowledge (bard does) and does not publish anything.
+into the vault. It does not distill knowledge (desk's lessons pillar does) and does not publish anything.
 
 ```mermaid
 graph TD
@@ -47,7 +47,7 @@ graph TD
   P1 --> C
   C --> W[write_note.py: glossary, filler, note]
   W --> O[vault Scribe/Meetings/Transcripts/]
-  O --> B[bard sweep later]
+  O --> B[desk lessons sweep later]
 ```
 
 ## Paths (verified 2026-09-03)
@@ -108,13 +108,13 @@ zipped with `ditto -c -k --keepParent` to keep the snapshot symlinks.
   vault**), so this content is intended to leave this Mac.
 - **scribe does not curate.** Every work recording and every Teams transcript becomes a note,
   including standups, 1:1s, and calls that turn out to be personal. Deciding what matters is
-  bard's job, not scribe's. The Teams-wins dedup in Source B drops a HiDock copy that carries
+  desk's lessons job, not scribe's. The Teams-wins dedup in Source B drops a HiDock copy that carries
   strictly less information (anonymous labels instead of names) than the Teams note of the same meeting; it is
   not a judgment about relevance. The sync date and minimum-duration filters still apply.
 - **Write only** inside `<vault>/Scribe/`, `~/.scribe/`, and the state file. Never touch
-  `Bard/`, `Evidence/`, `Todo.md`, or any other vault folder. Never edit an existing transcript
+  `Bard/`, `Evidence/`, `Desk/`, or any other vault folder. Never edit an existing transcript
   note; re-run with `--force` only when Alex asks for a rewrite.
-- **Never invent.** No guessed names, owners, dates, or decisions in the summary: bard and any
+- **Never invent.** No guessed names, owners, dates, or decisions in the summary: desk and any
   meeting recap build on these notes as the record of what was said, so one invented owner becomes a
   wrong commitment downstream. A garbled proper noun you cannot confirm stays described, not
   named. A transcript that ends mid-sentence gets a footer line saying so.
@@ -182,7 +182,7 @@ recording with reason `teams-covers` ONLY when a scribe Teams note already exist
 and the match is unambiguous (one event, same start within 10 min, similar length). Teams has
 speaker names; the HiDock copy carries only anonymous labels, so it adds nothing then. In every other case,
 including concurrent meetings, a Teams note with almost no cues, or Source A not yet run, write
-the HiDock note; a duplicate is bard's problem, a missing meeting is not recoverable.
+the HiDock note; a duplicate is desk's problem, a missing meeting is not recoverable.
 `meetingTranscriptUrl` on the event is NOT proof of a transcript: every Teams meeting carries
 it. Expect `no-transcript` for most standups and 1:1s and `FORBIDDEN 3003` for meetings
 organized by someone whose transcript you may not look up; both mean the HiDock copy is the
@@ -232,7 +232,7 @@ One meeting, or no subagents on this host: run all eight steps serially.
 2. **Keep the full meeting** (see **Hard constraints**): nothing is withheld. Summarize
    every topic. Apply the normal transcript cleaning below.
 3. **Write the summary file** to `~/.scribe/transcripts/<id>.summary.md`. Voice: neutral
-   reference, terse, factual, like a bard note. Shape:
+   reference, terse, factual, like a Bard note. Shape:
 
    ```markdown
    ## Summary
@@ -316,7 +316,7 @@ Keys are the Teams event id, the device filename, and the memo's `ZUNIQUEID`, so
 recognises every source without
 re-fetching. `skipped` values start with the reason, then a short why.
 
-## Note shape (what bard reads)
+## Note shape (what desk lessons reads)
 
 ```markdown
 ---

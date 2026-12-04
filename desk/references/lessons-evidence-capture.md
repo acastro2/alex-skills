@@ -1,7 +1,7 @@
 # Evidence capture mechanics
 
 Apply the eligibility and confidentiality rules in
-[Evidence capture](../SKILL.md#evidence-capture) before copying.
+[Evidence capture](lessons.md#evidence-capture) before copying.
 `Evidence/` and `Bard/` are relative to the vault root, not this reference directory.
 
 ## Folder layout
@@ -38,8 +38,8 @@ the row count and generation time. `catalog.schema.json` is the JSON Schema.
 After adding or updating documents, rebuild and check:
 
 ```
-python3 ~/.agents/skills/bard/scripts/evidence_catalog.py build --vault <vault>
-python3 ~/.agents/skills/bard/scripts/evidence_catalog.py check --vault <vault>
+python3 ~/.agents/skills/desk/scripts/lessons/evidence_catalog.py build --vault <vault>
+python3 ~/.agents/skills/desk/scripts/lessons/evidence_catalog.py check --vault <vault>
 ```
 
 Never edit `catalog.jsonl`, `catalog.meta.json` or `CATALOG.md` by hand.
@@ -61,6 +61,5 @@ Rules:
 
 ## README
 
-Keep `Evidence/README.md` current in place (it is updated alongside `Todo.md` and
-`Bard/Done Archive.md`): list each category, note the PII boundary, and flag the
+Keep `Evidence/README.md` current in place: list each category, note the PII boundary, and flag the
 Confidential folder with a do-not-share warning.

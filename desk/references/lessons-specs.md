@@ -16,8 +16,8 @@ flowchart LR
 
 ## When to write a spec
 
-Only when Alex asks: `/bard spec <idea>`, "build this idea as a spec", "spec it". Never in a
-sweep, and never on bard's own judgment. A spec commits work, and that is Alex's call.
+Only when Alex asks: `/desk spec <idea>` (or `/bard spec <idea>`), "build this idea as a spec", "spec it". Never in a
+sweep, and never on your own judgment. A spec commits work, and that is Alex's call.
 
 A spec usually starts from an idea note. It can start from a conversation when Alex asks for it
 directly. Then write the idea note too, so every spec has an idea with the problem and the
@@ -37,7 +37,7 @@ directly. Then write the idea note too, so every spec has an idea with the probl
 
 ## Format
 
-The OKF envelope (SKILL.md STEP 3) plus `status` and `idea`:
+The OKF envelope ([lessons.md](lessons.md) STEP 3) plus `status` and `idea`:
 
 ```yaml
 type: spec
@@ -110,12 +110,12 @@ Specs change in place, only when Alex asks ("add this", "D1 changed", "mark it r
 ## Where specs show up
 
 `Bard.base` has a **Specs** view (`type == "spec"`, grouped by `status`), next to the Ideas
-view. See [Obsidian setup](obsidian-setup.md).
+view. See [Obsidian setup](lessons-obsidian-setup.md).
 
 ## Filename
 
 `Bard/Specs/<SERVICE-NAME> <outcome>.md`, sanitized with the same rules as every note
-(SKILL.md, Filename convention). The frontmatter `title` keeps the `[SERVICE-NAME]` form; the
+([lessons.md](lessons.md), Filename convention). The frontmatter `title` keeps the `[SERVICE-NAME]` form; the
 filename drops the brackets.
 
 ## Not this skill

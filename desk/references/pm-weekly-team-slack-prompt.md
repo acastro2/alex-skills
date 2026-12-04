@@ -1,15 +1,12 @@
 # Team Slack channels: the prompt Alex pastes into Cursor
 
-This is the fallback. Team Slack now comes from gather's `slack_team` files; use this only when gather has none for the week.
+This is the fallback when native Slack tools are unavailable on this host. Normally desk's intake ([intake.md](intake.md)) reads team Slack channels directly with native Slack tools and passes the saved JSON to `collect.py --slack`.
 
-Slack is reached only by hand: the admin blocked headless cursor-agent, so never automate
-it. Alex opens interactive Cursor (it has the Slack tools), pastes the prompt below, and
-gives the file to `collect.py --slack`. This reads the team's channels, which gather's own
-Slack prompt does not: gather reads only Alex's DMs and mentions.
+When native Slack tools are not connected here, Alex opens interactive Cursor (which has the Slack tools), pastes the prompt below, and gives the file to `collect.py --slack`.
 
 Fill `<channels>` from `team.slack_channels` in `~/.config/weekly-report.json`, `<mon>` and
 `<fri>` from the report window, and `<out>` as `~/.desk/weekly/team-slack-<fri>.json`.
-That path is desk's weekly scratch folder, not gather's store, so the two never mix.
+That path is desk's weekly scratch folder.
 
 ```text
 You are in Cursor with the Slack tools. Read only. Write nothing to Slack.

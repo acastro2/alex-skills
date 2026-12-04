@@ -5,8 +5,8 @@ Read this on every Team-mode run where `scope: team`. This is the tracker half o
 Every area in `config.tracker.areas` is Alex's project regardless of assignee under `pm-board.md` hard rule 3. Each write below is still its own review line, so nothing lands without his yes.
 
 ```
-gather ─┐
-scribe ─┴─> bard ─> desk weekly (facts file) ─> project pass ─> review as questions ─> write ─> read back
+intake ─┐
+scribe ─┴─> desk lessons ─> desk weekly (facts file) ─> project pass ─> review as questions ─> write ─> read back
 ```
 
 ## 0. Inputs

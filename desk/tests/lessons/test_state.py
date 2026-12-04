@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "state.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "lessons" / "state.py"
 spec = importlib.util.spec_from_file_location("bard_state", SCRIPT)
 state_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(state_module)
