@@ -1,6 +1,7 @@
 // stop event: stop-proof (a done claim needs shown output) and stop-finish (smart stop).
 import { judge, type ChoiceQuestion, type Question } from "../judgment.ts"
 import { mode } from "../ledger/registry.ts"
+import { parse } from "../shell/parse.ts"
 import { turnOf, type Turn } from "../turn.ts"
 import { allow, hit, q1, type Env, type Out } from "./util.ts"
 import { hasRealWorkThisTurn, ownLiveWork, wrappedThisTurn } from "./wrapup.ts"
@@ -37,6 +38,36 @@ function proofCheck(env: Env, edited: string[], reply: string): Check | null {
       return cmds.some((c) => !TRIVIAL.test(c))
     })
   return green ? null : { id: "stop-proof", message: "You said it is done, but this turn has no green proof bundle. Call the `verify` tool with the commands that prove it." }
+}
+
+// stop-links (Alex 2026-12-04): an outward change this turn needs its URL in the reply. AGENTS.md cited this rule
+// for weeks before it existed. A push, a PR or issue write, a ticket or page write, a Slack send: each has a URL.
+const GH_WRITES: Record<string, RegExp> = { pr: /^(?:create|edit|comment|merge|close|ready)$/, issue: /^(?:create|edit|comment|close)$/, release: /^create$/ }
+// Real commands only (the shell parser drops heredocs and quoted text): `echo 'gh pr create'` changes nothing.
+const outwardShell = (line: string): boolean =>
+  parse(line).commands.some((c) => {
+    const pos = c.slice(1).filter((x, i, all) => !x.startsWith("-") && !["-R", "--repo", "-C"].includes(all[i - 1] ?? ""))
+    if (c[0] === "git") return pos[0] === "push"
+    return c[0] === "gh" && !!GH_WRITES[pos[0] ?? ""]?.test(pos[1] ?? "")
+  })
+const OUTWARD_TOOL = /^mcp:.*(?:createJiraIssue|editJiraIssue|transitionJiraIssue|JiraIssueComment|ConfluenceContent|slack_send_message|slack_create_canvas|slack_update_canvas|approve_command)$/
+export const LINKS_MSG =
+  "You made an outward change this turn (a push, a PR, a ticket, a page, a message) and your reply has no URL. Put the direct link to each change in the reply; for a local commit with no URL, say so."
+
+function linksCheck(env: Env, reply: string): Check | null {
+  if (/https?:\/\/\S+/.test(reply)) return null
+  const rows = env.db
+    .query(
+      `select data_json from journal where session_id = ? and event = 'tool.after' and data_json is not null
+         and seq > coalesce((select min(seq) from journal where session_id = ? and turn = ?), 0)`,
+    )
+    .all(env.ev.session, env.ev.session, env.turn) as { data_json: string }[]
+  const outward = rows.some((r) => {
+    const d = JSON.parse(r.data_json)
+    if (d.failed) return false
+    return d.tool === "shell" ? outwardShell(String(d.arg ?? "")) : OUTWARD_TOOL.test(String(d.tool ?? ""))
+  })
+  return outward ? { id: "stop-links", message: LINKS_MSG } : null
 }
 
 // stop-finish: classify why a root session is stopping and send back a specific nudge up to
@@ -219,6 +250,7 @@ const single = (
 
 export const STOP_CHECKS: StopCheck[] = [
   single("stop-proof", (c) => proofCheck(c.env, c.turn.edited, c.reply), (c) => !c.worker || c.ownWt.length > 0),
+  single("stop-links", (c) => linksCheck(c.env, c.reply)),
   single("stop-finish", (c) => finishCheck(c), (c) => !c.worker && !wrappedThisTurn(c.env.db, c.env.ev.session, c.env.turn)),
 ]
 
