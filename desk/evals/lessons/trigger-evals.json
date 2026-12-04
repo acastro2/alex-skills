@@ -36,7 +36,7 @@
     "should_trigger": true
   },
   {
-    "query": "read the new gather files and update the board",
+    "query": "read my new messages and update my todo canvas",
     "should_trigger": true
   },
   {
