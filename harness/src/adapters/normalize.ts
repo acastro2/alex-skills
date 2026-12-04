@@ -66,6 +66,8 @@ function normalizeInput(tool: ToolName, raw: Obj, cwd: string, opencode: boolean
         cwd: str(raw.cwd) ?? str(raw.workdir) ?? cwd,
         // A backgrounded process must be registered so session.end can kill it (Phase 5).
         run_in_background: raw.run_in_background === true || raw.background === true ? true : undefined,
+        background: raw.background === true ? true : undefined,
+        timeout: typeof raw.timeout === "number" && Number.isFinite(raw.timeout) ? raw.timeout : undefined,
       })
     case "edit":
     case "write":

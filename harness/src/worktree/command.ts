@@ -801,8 +801,13 @@ export async function approveCommand(
     if (!parsed.ok) return { ok: false, message: `Refused: ${parsed.reason}.` }
     ;({ trimmed, argv, args } = parsed)
     // A gh command the shell guard allows (pr create, issue, comment, rerun) needs no Yes from Alex: send it back.
-    if (!checkShell(trimmed, shellCtx(tmpdir()))) {
+    // A long-wait gh command (gh run watch, gh pr checks --watch) is never approval-eligible: refuse with its reason.
+    const shellHit = checkShell(trimmed, shellCtx(tmpdir()))
+    if (!shellHit) {
       return { ok: false, message: "Not needed: the shell guard allows this command. Run it in your shell; do not ask Alex." }
+    }
+    if (shellHit.ruleId === "long-wait") {
+      return { ok: false, message: `Refused: ${shellHit.message}` }
     }
     gh = parseGhArgs(args)
     repo = gh.repo

@@ -197,9 +197,13 @@ export default {
       const command: unknown = typeof input.command === "string" ? input.command : input.cmd
       if (typeof command !== "string") return // nothing to read: the evaluate check still sees the pieces
       const dir = typeof input.workdir === "string" && input.workdir ? resolve(cwd, input.workdir) : cwd
+      const shellInput: Record<string, unknown> = { command, workdir: dir }
+      if (typeof input.timeout === "number" && Number.isFinite(input.timeout)) shellInput.timeout = input.timeout
+      if (input.background === true) shellInput.background = true
+      if (input.run_in_background === true) shellInput.run_in_background = true
       let d: Decision
       try {
-        d = await ask("tool.before", { sessionID: e.sessionID, tool: "shell", input: { command, workdir: dir } })
+        d = await ask("tool.before", { sessionID: e.sessionID, tool: "shell", input: shellInput })
       } catch {
         const msg = await failureCheck({ tool: "shell", command, cwd: dir })
         if (msg !== null) throw new Error(msg)
