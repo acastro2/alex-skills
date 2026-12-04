@@ -30,7 +30,7 @@ export const isReadOnly = (prompt: string) => {
 // A worker may start workers only on the cheap lane (Alex 2026-12-04): Hydrogen, or the DeepSeek fallback at #high.
 export const CHEAP_LANE = /^(?:cursor\/gemini-4-hydrogen(?:#.*)?|opencode-go\/deepseek-v4\.1-flash#high)$/
 export const LANE_MSG =
-  "A worker may start workers only on the cheap lane: `cursor/gemini-4-hydrogen#Gemini 4 Hydrogen High`, or `opencode-go/deepseek-v4.1-flash#high` when Cursor is down. Only for files in your own allowlist. Anything that needs a stronger model goes back to your parent under NEEDS PARENT."
+  "A worker may start workers only on the cheap lane: `cursor/gemini-4-hydrogen#High`, or `opencode-go/deepseek-v4.1-flash#high` when Cursor is down. Only for files in your own allowlist. Anything that needs a stronger model goes back to your parent under NEEDS PARENT."
 
 const isWorker = (env: Env): boolean =>
   !!(env.ev.parentSession || q1<{ p: string | null }>(env.db, "select parent_session_id as p from sessions where id = ?", env.ev.session ?? "")?.p)

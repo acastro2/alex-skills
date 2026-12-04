@@ -201,12 +201,13 @@ export const TOOLS: Tool[] = [
         rule: { type: "string", description: "rule_hits: only this rule id" },
         target_session: { type: "string", description: "session: the session id to read" },
         limit: { type: "integer", minimum: 1, maximum: 200, description: "Most rows. Default 50." },
+        after_seq: { type: "integer", minimum: 0, description: "shipped: only rows with seq above this (a reader's cursor)." },
       },
       ["report"],
     ),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     run: (a, c) =>
-      query(c.db, { report: str(a, "report") ?? "", days: int(a, "days"), rule: str(a, "rule"), target_session: str(a, "target_session"), limit: int(a, "limit") }),
+      query(c.db, { report: str(a, "report") ?? "", days: int(a, "days"), rule: str(a, "rule"), target_session: str(a, "target_session"), limit: int(a, "limit"), after_seq: int(a, "after_seq") }),
   },
   {
     name: "verify",
@@ -370,12 +371,21 @@ const SELF = (() => {
 
 let cachedLive: { path: string; tools: Tool[] } | null = null
 
-// Resolve <state>/current on every request so a harness apply is live in running sessions
-// without /reload or reconnecting MCP. Bun caches dynamic imports per resolved path.
-async function liveTools(): Promise<Tool[]> {
+// Resolve <state>/current on every request so a call runs the applied code in running sessions. Clients cache
+// the tool schemas, so createAgentServer also sends tools/list_changed when current moves. Bun caches imports per path.
+function livePath(): string | null {
   try {
     const dir = process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness")
-    const live = realpathSync(join(dir, "current", "harness", "src", "mcp", "agent.ts"))
+    return realpathSync(join(dir, "current", "harness", "src", "mcp", "agent.ts"))
+  } catch {
+    return null
+  }
+}
+
+async function liveTools(): Promise<Tool[]> {
+  try {
+    const live = livePath()
+    if (!live) return TOOLS
     if (live === SELF) return TOOLS
     if (cachedLive?.path === live) return cachedLive.tools
     const mod = (await import(live)) as { TOOLS?: Tool[] }
@@ -387,8 +397,20 @@ async function liveTools(): Promise<Tool[]> {
   return TOOLS
 }
 
-export function createAgentServer(db: Database, opts?: { run?: Gh; runGit?: Git }): Server {
-  const server = new Server({ name: "harness", version: "1.0.0" }, { capabilities: { tools: {} } })
+export function createAgentServer(db: Database, opts?: { run?: Gh; runGit?: Git; pollMs?: number }): Server {
+  const server = new Server({ name: "harness", version: "1.0.0" }, { capabilities: { tools: { listChanged: true } } })
+
+  // An apply moves <state>/current. Calls pick it up (liveTools), but clients cache the tool schemas: OpenCode
+  // rejected report "shipped" after fbaddec (2026-12-04). Tell them to re-list when current moves.
+  let seen = livePath()
+  const poll = setInterval(() => {
+    const now = livePath()
+    if (!now || now === seen) return
+    seen = now
+    server.sendToolListChanged().catch(() => {})
+  }, opts?.pollMs ?? 5000)
+  poll.unref?.()
+  server.onclose = () => clearInterval(poll)
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: (await liveTools()).map(({ run: _run, ...t }) => ({ ...t, title: t.name })),
