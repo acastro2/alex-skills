@@ -193,11 +193,11 @@ export const TOOLS: Tool[] = [
   {
     name: "harness_query",
     description:
-      "Read the ledger through fixed reports; never raw SQL, never grant tokens, text scrubbed. verdicts: worker verify verdicts per model and effort. rule_hits: guard hits per rule and outcome. session: the newest journal rows of one session.",
+      "Read the ledger through fixed reports; never raw SQL, never grant tokens, text scrubbed. verdicts: worker verify verdicts per model and effort. rule_hits: guard hits per rule and outcome. session: the newest journal rows of one session. shipped: every wrap_up (summary, shipped items with links, proof, open, later), newest first.",
     inputSchema: schema(
       {
         report: { type: "string", enum: [...REPORTS] },
-        days: { type: "integer", minimum: 1, maximum: 90, description: "Look-back window for verdicts and rule_hits. Default 14." },
+        days: { type: "integer", minimum: 1, maximum: 90, description: "Look-back window for verdicts, rule_hits and shipped. Default 14." },
         rule: { type: "string", description: "rule_hits: only this rule id" },
         target_session: { type: "string", description: "session: the session id to read" },
         limit: { type: "integer", minimum: 1, maximum: 200, description: "Most rows. Default 50." },

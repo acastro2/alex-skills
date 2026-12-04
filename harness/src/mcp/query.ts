@@ -4,7 +4,7 @@
 import type { Database } from "bun:sqlite"
 import { scrub } from "../ledger/journal.ts"
 
-export const REPORTS = ["verdicts", "rule_hits", "session"] as const
+export const REPORTS = ["verdicts", "rule_hits", "session", "shipped"] as const
 export type Report = (typeof REPORTS)[number]
 
 const DAY = 86_400_000
@@ -12,6 +12,9 @@ const MAX_ROWS = 200
 const TEXT_CAP = 600
 
 const clip = (v: unknown) => (typeof v === "string" ? scrub(v).slice(0, TEXT_CAP) : v)
+// Scrub every string inside a parsed value (the shipped report's arrays of objects).
+const deep = (v: unknown): unknown =>
+  typeof v === "string" ? clip(v) : Array.isArray(v) ? v.map(deep) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : v
 const clean = (rows: Record<string, unknown>[]) => rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, clip(v)])))
 
 export interface QueryArgs {
@@ -52,6 +55,25 @@ export function query(db: Database, a: QueryArgs, now = Date.now()): Record<stri
       )
       .all(since, a.rule ?? null, a.rule ?? null, limit) as Record<string, unknown>[]
     return { report, days, rows: clean(rows) }
+  }
+
+  if (report === "shipped") {
+    // One row per wrap_up: what a session said it shipped, with links and proof, newest first. Bard and
+    // projects-curator read this instead of mining transcripts for "what got done".
+    const rows = db
+      .query(
+        `select j.time, j.session_id, s.repo, s.cwd, j.data_json from journal j left join sessions s on s.id = j.session_id
+          where j.event = 'session.wrapup' and j.time >= ? order by j.seq desc limit ?`,
+      )
+      .all(since, limit) as { time: number; session_id: string; repo: string | null; cwd: string | null; data_json: string | null }[]
+    return {
+      report,
+      days,
+      rows: rows.map((r) => {
+        const d = r.data_json ? JSON.parse(r.data_json) : {}
+        return deep({ time: r.time, session: r.session_id, repo: r.repo, cwd: r.cwd, summary: d.summary, shipped: d.shipped ?? [], proof: d.proof, open: d.open ?? [], later: d.later ?? [] })
+      }),
+    }
   }
 
   // session: the newest journal rows of one session, oldest first.
