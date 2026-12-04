@@ -12,7 +12,7 @@ Phase 1 reads the TODO sources below. Phase 2 and 3 add Jira-for-PM, wiki, trans
 | Slack mentions and threads | window | `slack_search_public_and_private`, `keywords: ["<@U…>"]` (Alex's id from `slack_search_users`), then `slack_read_thread` per hit | `slack` (same cursor) |
 | Teams chats and mail | window | One `ask-claude` subagent per run (brief below). OpenCode has no M365 tools on this host | `m365`, newest `createdDateTime` returned |
 | Jira | snapshot | `searchJiraIssuesUsingJql`: `assignee = currentUser() AND statusCategory != Done AND (updated >= "<cursor yyyy-MM-dd HH:mm>" OR duedate <= 14d)`, then `getJiraIssue` `expand: changelog` per hit; keep a hit only when someone other than Alex changed it after the cursor, or it is due | `jira`, run start as ISO time |
-| GitHub review requests | snapshot | `gh search prs --review-requested=@me --state=open --owner <org>` per work org (`gh api user/orgs --jq '.[].login'`) | none (snapshot) |
+| GitHub review requests | snapshot | `gh api -X GET search/issues -f q="is:pr is:open user-review-requested:@me org:<org>"` per work org (`gh api user/orgs --jq '.[].login'`), bot authors dropped. Personal requests only: `--review-requested=@me` also returns team (CODEOWNERS) requests, 60+ on 2026-12-04 against 0 personal | none (snapshot) |
 | Meeting notes | window | scribe notes in `<vault>/Scribe/Meetings/Transcripts/` newer than the cursor: action items that name Alex | `scribe`, newest note's meeting time |
 
 **Slack facts (verified 2026-11-11):** `after:` excludes the day you type, so search from the day before
@@ -22,6 +22,10 @@ read his posts, not only theirs. Keep each hit's permalink: it is the promise's 
 
 **Jira facts (verified 2026-11-12):** never use `updatedBy` (returned 0, unproven). Alex's account id comes
 from `atlassianUserInfo`; never write it in a file. Skip items titled `[CANARY] … DO NOT APPROVE`.
+A ticket Alex reported, changed only by him or a bot (the "Enhancer Plugin for Jira" sets dates), is his own
+work: it belongs to the PM pillar, not the TODO list. Read `reporter` in the JQL `fields` first; pull a
+changelog only for tickets someone else reported. `expand: changelog` returns full description diffs (about
+60 KB for one ticket on 2026-12-04), so never fetch it for every hit.
 
 ## The M365 brief for `ask-claude`
 

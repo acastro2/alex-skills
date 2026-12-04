@@ -7,19 +7,18 @@ in Slack.
 ## The pass, in order
 
 1. **Intake** the TODO sources ([intake.md](intake.md)) from their cursors. Apply the code filters.
-2. **Is it an ask or a promise?** One `ask_jev` call per 10 messages, each a redacted line:
+2. **Is it a TODO?** One `ask_jev` call per 10 threads, each a redacted line that covers the ask and what
+   Alex said after it:
 
    ```json
    {"state": "{\"m1\": \"<one redacted line>\", \"m2\": \"...\"}",
     "questions": {
-      "p_1": {"type": "choice", "instructions": "What is `m1` for the user?",
-        "criteria": {"ask": "someone asks the user to do, answer, decide or provide something",
-                     "promise": "the user commits to do something for someone",
-                     "none": "chatter, an offer, an FYI, an idea, or an invite"}}}}
+      "t_1": {"type": "noul", "instructions": "Does `m1` leave the user owing someone an action: someone asked the user to do, answer, decide or provide something, or the user committed to do something for someone? Chatter, an offer, an FYI, an idea or an invite is no."}}}
    ```
 
-   Choice probability ≥ 0.80 decides. Below that, read the whole thread yourself and decide; say so in the
-   report as `Jev unsure (0.xx) → model: <answer>`.
+   ≥ 0.80 files it, ≤ 0.20 drops it. Between: read the thread yourself and decide; report it as
+   `Jev unsure (0.xx) → model: <answer>`. Do not ask "ask or promise": both file the same way, and on
+   2026-12-04 that split left 4 of 7 calls unsure while `none` was ≤ 0.01 on every one.
 3. **Already answered?** For an ask, take Alex's later posts in the same thread or chat. None → open. One
    or more → one call:
 
@@ -49,8 +48,11 @@ in Slack.
 ## Open risk
 
 A DM sent through the Slack tools is sent as Alex. Slack may not notify a user about their own message.
-A ping test is pending (2026-12-04, rate-limited). If it does not ping, the DM is a record, not a reminder,
-and the fix is a bot app (not available now) or a phone push.
+Not yet confirmed with Alex (test DM sent 2026-12-04 15:22 CST). If it does not ping, the DM is a record,
+not a reminder, and the fix is a bot app (not available now) or a phone push.
+
+A `slack_send_message` that returns HTTP 429 may still have posted (2026-12-04: the "failed" test DM is in
+the channel). Before you resend after a 429, read the DM with `slack_read_channel` and check.
 
 ## One-time migration from `Todo.md`
 
