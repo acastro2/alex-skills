@@ -63,6 +63,7 @@ Every result ends with a **MANUAL PROOF** block:
 - **What you skipped or did not check,** in one or two lines, and the risk I must know.
 - **If you cannot run it,** mark it "not run", say why, and give the exact command and the output you expect. Never claim a run you did not see.
 - **A change that touches a real environment is proven only in that environment.** IaC, IAM, network, security groups, ingress or nginx, auth, cookies, secrets, or a deploy: apply it to dev and run the user flow end to end through the real path. Paste that output in the PR as **Live proof (dev)**. A green `tofu plan`, unit tests, mocks or CI do not prove it. If you cannot reach dev, write "not run in dev" in the PR title and body, and say so in your reply.
+- **Never wait more than 60 seconds for proof.** Do not sleep, poll in a loop, or watch CI or a deploy. Prove the change yourself with the fastest real check: one direct call, one targeted run. Start long work in the background and do other work meanwhile. When the proof itself takes over 60 seconds, make it faster (a narrower check, a cache, a shard) and say so in the PR.
 - **When a live run fails, find every blocker before you fix one.** Keep going down the flow to the end: read each next hop, run the AWS IAM policy simulator for every action the flow calls, and check AWS limits (10 tags per resource, description characters, rule priorities, body sizes). Then ship one fix PR for all of them, and prove it with the same full run. Never ship one PR per blocker.
 
 Tests:
