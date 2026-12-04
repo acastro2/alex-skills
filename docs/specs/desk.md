@@ -1,6 +1,6 @@
 # Spec: desk, one skill for Alex's three outcomes
 
-Status: phase 1 built 2026-12-04. Owner: Alex.
+Status: phase 1 and phase 2 built 2026-12-04. Owner: Alex.
 
 ## Why
 
@@ -40,7 +40,7 @@ flowchart TB
 1. **Intake and TODO** (built): `desk/SKILL.md`, `references/intake.md`, `references/todo.md`,
    `scripts/desk.py`. Done when one real run files promises from Slack, Teams and mail, rewrites one canvas,
    and sends at most one DM.
-2. **Project management:** move `projects-curator` (daily pass, weekly maintenance, newsletter, wiki pass)
+2. **Project management** (built 2026-12-04): moved `projects-curator` (daily pass, weekly maintenance, newsletter, wiki pass)
    and `weekly-report` in as `references/pm-*.md`, reading harness `shipped` first. Review gate unchanged.
 3. **Lessons:** move bard's distill (half-life filter, OKF notes, hubs, provenance) in as
    `references/lessons.md`; teach `archeologist` the Bard notes folder.
