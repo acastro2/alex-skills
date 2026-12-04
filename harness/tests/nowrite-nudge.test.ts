@@ -16,7 +16,7 @@ beforeEach(() => {
   dir = mkdtempSync(join("/tmp/opencode", "harness-nowrite-nudge-"))
   process.env.HARNESS_STATE_DIR = dir
   process.env.HARNESS_JUDGE = "fallback"
-  delete process.env.HARNESS_DISABLE
+  process.env.HARNESS_DISABLE = "inject-coding" // this file tests the focus nudges; the worker coding nudge is separate
   closeCore()
   db = openLedger()
 })

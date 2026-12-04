@@ -22,7 +22,7 @@ beforeEach(() => {
   dir = mkdtempSync(join("/tmp/opencode", "harness-wrap-up-"))
   process.env.HARNESS_STATE_DIR = dir
   process.env.HARNESS_JUDGE = "fallback"
-  delete process.env.HARNESS_DISABLE
+  process.env.HARNESS_DISABLE = "stop-links" // this file tests stop-finish and wrap_up; stop-links has its own probe
   closeCore()
   db = openLedger()
 })
