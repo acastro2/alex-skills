@@ -47,6 +47,11 @@ const ORPHAN_SLOW = 9500
 const GITMSG = 9600
 const GITMSG2 = 9601
 const HARNESS = 9700
+// `sh -c "npm ci; npx vitest run"` (seen live 2026-12-04): the wrapper's tree CPU holds the finished install.
+const WRAP = 9800
+const WRAP_CHILD = 9801
+const WRAP2 = 9802
+const WRAP2_CHILD = 9803
 // A user's own terminal shell and dev server, outside any agent tree.
 const USER_SHELL = 9900
 const USER_VITE = 9901
@@ -65,6 +70,10 @@ const AGES: Record<number, number> = {
   [USER_VITE]: 40 * 60,
 }
 const CPUS: Record<number, number> = {
+  [WRAP]: 82,
+  [WRAP_CHILD]: 20,
+  [WRAP2]: 90,
+  [WRAP2_CHILD]: 70,
   [CONTENDED]: 20,
   [HUNG]: 2,
 }
@@ -81,6 +90,10 @@ const CMDS: Record<number, string> = {
   // /proc joins argv with spaces, so a quoted message loses its quotes: a bare `&& vitest` here is message text.
   [GITMSG2]: "zsh -c cd /repo && git commit -q --amend -m fix && vitest run",
   [HARNESS]: "bun /home/u/.agents/skills/harness/src/eval/replay.ts diff",
+  [WRAP]: "sh -c cd services/gui && npm ci --prefer-offline --silent; npx vitest run",
+  [WRAP_CHILD]: VITEST,
+  [WRAP2]: "sh -c cd services/gui && npm ci --prefer-offline --silent; npx vitest run",
+  [WRAP2_CHILD]: VITEST,
   [USER_SHELL]: "zsh",
   [USER_VITE]: VITE,
 }
@@ -181,4 +194,13 @@ test("moving a session out of the old flat group also moves the children left th
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test("a sh -c wrapper is not judged on its tree CPU (a chained npm ci counts there); its runner child is", async () => {
+  const all = [sample(ROOT, 1), sample(WRAP, ROOT, "sh"), sample(WRAP_CHILD, WRAP), sample(WRAP2, ROOT, "sh"), sample(WRAP2_CHILD, WRAP2)]
+  const killed = await run(Date.now(), all)
+  expect(killed).not.toContain(WRAP)
+  expect(killed).not.toContain(WRAP_CHILD)
+  expect(killed).not.toContain(WRAP2)
+  expect(killed).toContain(WRAP2_CHILD)
 })

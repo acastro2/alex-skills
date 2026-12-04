@@ -39,6 +39,9 @@ const TAKES_VALUE = new Set(["-u", "-g", "-n", "-c", "-p", "-s", "-U", "-G", "--
 // The harness's own long-running scripts: a replay or a verify takes minutes on purpose and is never a stray run.
 const HARNESS_OWNED = /harness\/(?:src\/eval\/(?:replay|corpus)\.ts|src\/proof\/run-verify\.ts|bin\/harness(?:-service)?|src\/cli\.ts)|harness[^\s]*\/canon-generate\.mjs/
 const REAPER = /^(systemd|init)$/
+// `sh -c "npm ci; vitest run"`: the wrapper's tree CPU holds the reaped install too (82 s, seen live 2026-12-04).
+// The runner it starts is its own process and is judged on its own tree.
+const SHELL_WRAPPER = /^(?:\S*\/)?(?:ba|z|da|k)?sh\s+(?:-\S+\s+)*-c\s/
 
 const cgroupOf = (pid: number): string => {
   try {
@@ -393,6 +396,7 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
       if (pid <= 1 || skip.has(pid) || seen.has(pid)) continue
       const c = cmd(pid)
       if (!lineIsRunner(c) || HARNESS_OWNED.test(c)) continue // a replay or verify is long on purpose
+      if (SHELL_WRAPPER.test(c)) continue
       const start = getStart(pid)
       const cpu = cpuS(pid)
       const age = opts.ageS ? opts.ageS(pid) : start === null ? null : (now - start) / 1000
