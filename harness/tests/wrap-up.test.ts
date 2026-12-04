@@ -11,7 +11,7 @@ import { objectiveLine } from "../src/policies/objective.ts"
 import type { HarnessEvent } from "../src/types.ts"
 
 const WRAPUP_NUDGE_MSG =
-  "[stop-finish] You finished real work. Call wrap_up with a summary, what shipped (with links), the proof, and anything open, then end with its overview."
+  "[stop-finish] You finished real work. Call wrap_up with a summary, what shipped (with links), the proof, and anything open, then start your final reply with its overview (first line: 🏁 WRAPPED UP)."
 
 let dir: string
 let db: Database
@@ -195,7 +195,7 @@ test("success closes session workstreams, journals session.wrapup, and returns M
 
   const res = await callWrapUp("s_root", baseArgs())
   expect(res.ok).toBe(true)
-  expect(res.overview).toContain("**Done:** Shipped wrap_up tool and stop-finish wrap-up nudge")
+  expect(res.overview!.split("\n")[0]).toBe("🏁 WRAPPED UP: Shipped wrap_up tool and stop-finish wrap-up nudge")
   expect(res.overview).toContain("https://github.com/org/repo/pull/42")
   expect(res.overview).toContain("local commit only, not pushed")
   expect(res.overview).toContain("bun test tests/wrap-up.test.ts -> all pass")

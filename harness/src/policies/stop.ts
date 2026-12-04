@@ -73,7 +73,7 @@ const SEND_BACK: Record<Exclude<FinishClass, "needs_alex" | "done">, string> = {
 const SELF_DO_MSG =
   "You are waiting on Alex for something you may be able to do yourself. Check: if you can run it, read it, or send it through approve_command / harness_apply, do that now. Hand it to Alex only if it truly needs him (a sign-in, a review, or his decision), and say why."
 const WRAPUP_NUDGE_MSG =
-  "You finished real work. Call wrap_up with a summary, what shipped (with links), the proof, and anything open, then end with its overview."
+  "You finished real work. Call wrap_up with a summary, what shipped (with links), the proof, and anything open, then start your final reply with its overview (first line: 🏁 WRAPPED UP)."
 
 function lastTwoSentences(text: string): string {
   const parts = text

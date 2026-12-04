@@ -8,6 +8,8 @@ import { procInfo } from "./processes.ts"
 import { q1, shortArg } from "./util.ts"
 
 export const SUMMARY_MAX = 300
+// The first line of every wrap-up reply, so Alex sees at a glance the agent is done (his pick, 2026-12-03).
+export const WRAPUP_MARKER = "🏁 WRAPPED UP:"
 export const LIVE_WORK_MS = 30 * 60_000
 
 const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -164,7 +166,7 @@ function renderOverview(a: {
   open: OpenItem[]
   later: string[]
 }): string {
-  const lines: string[] = [`**Done:** ${a.summary}`, "", "### Shipped"]
+  const lines: string[] = [`${WRAPUP_MARKER} ${a.summary}`, "", "### Shipped"]
   if (a.shipped.length === 0) {
     lines.push("- None")
   } else {
