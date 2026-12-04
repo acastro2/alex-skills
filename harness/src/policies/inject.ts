@@ -1,6 +1,6 @@
 // Phase 7 injections: text that matters at one moment, sent once per session, each with its own rule id.
 //   inject-ui      first edit or write of a UI file
-//   inject-coding  first edit or write of a code file when `coding` was not loaded
+//   inject-coding  first edit or write of a code file when `coding` was not loaded; in a worker, its first tool call
 // Claude gets the edit rules on PreToolUse. OpenCode has no before-context channel, so it gets them on that call's tool.after.
 import { mode } from "../ledger/registry.ts"
 import { toolKind } from "../turn.ts"
@@ -18,6 +18,12 @@ const CODE_FILE = /\.(tsx?|jsx?|mjs|cjs|vue|svelte|astro|css|scss|html|py|go|rs|
 
 const UI_TEXT = "UI file: load the `coding` skill's web UI reference and check accessibility; take a browse screenshot after the change."
 const CODING_TEXT = "Code change: load the `coding` skill first (AGENTS.md)."
+// 91% of worker sessions never loaded `coding` (2026-11-20 to 12-04). A worker is a full agent: tell it at once.
+const WORKER_TEXT =
+  "You are a worker with every skill and MCP tool the root has, harness included. Load the `coding` skill now, before you read or edit code."
+
+const isWorker = (env: Env): boolean =>
+  !!(env.ev.parentSession || q1<{ p: string | null }>(env.db, "select parent_session_id as p from sessions where id = ?", env.ev.session)?.p)
 
 const fired = (env: Env, ruleId: string): boolean =>
   !!q1(env.db, "select 1 as x from journal where session_id = ? and rule_id = ? limit 1", env.ev.session, ruleId)
@@ -39,12 +45,13 @@ export function injections(env: Env): Injection[] {
   const out: Injection[] = []
   const want = (ruleId: string, text: string) => {
     const m = mode(db, ruleId)
-    if (m === "off" || fired(env, ruleId)) return
+    if (m === "off" || out.some((x) => x.ruleId === ruleId) || fired(env, ruleId)) return
     out.push({ ruleId, text, advise: m === "advise" })
   }
   const edits = toolKind(ev.toolName) === "edit"
   // Claude: before the edit. OpenCode: after it.
   const editNow = ev.tool === "claude" ? ev.event === "tool.before" : ev.event === "tool.after"
+  if (editNow && ev.toolName !== "skill" && isWorker(env) && !codingLoaded(env)) want("inject-coding", WORKER_TEXT)
   if (edits && editNow && !ev.failed) {
     const path = String(ev.input?.path ?? "")
     if (UI_FILE.test(path)) want("inject-ui", UI_TEXT)
