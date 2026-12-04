@@ -9,7 +9,7 @@ import { hit, allow, type Env, type Out } from "./util.ts"
 import { guardPush } from "./worker.ts"
 import { guardWorktree } from "./worktree.ts"
 
-const SHELL_RULES = ["recursive-delete", "merge-in-shell", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "opaque-exec"]
+const SHELL_RULES = ["recursive-delete", "merge-in-shell", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "long-wait", "opaque-exec"]
 export const FORCE_WORKTREE_MSG = "Force-removing a worktree discards modified and untracked files. Remove without `force: true`, or ask Alex."
 
 // shellCtx runs 3 git calls. Cache per cwd for a few seconds: the OpenCode plugin lives for hours.
@@ -34,11 +34,19 @@ export function guardShell(env: Env): Out | null {
   if (!command.trim()) return null
   const cwd = String(i.cwd ?? env.ev.cwd)
   const ctx = ctxFor(cwd)
+  const background = i.background === true || i.run_in_background === true
+  const rawTimeout = i.timeout
+  const timeoutMs =
+    typeof rawTimeout === "number"
+      ? rawTimeout
+      : typeof rawTimeout === "string" && rawTimeout.trim() !== ""
+        ? Number(rawTimeout)
+        : undefined
   const skipped: string[] = []
   let advised: Out | null = null
-  let rules = SHELL_RULES
+  let rules = background ? SHELL_RULES.filter((r) => r !== "long-wait") : SHELL_RULES
   while (rules.length) {
-    const found = checkShell(command, { ...ctx, only: rules })
+    const found = checkShell(command, { ...ctx, timeoutMs, only: rules })
     if (!found) break
     const out = hit(env, found.ruleId, found.message)
     if (!out) {

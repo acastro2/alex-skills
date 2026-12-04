@@ -66,7 +66,7 @@ const SELF_DO_CMD = /```|\b(gh |git |curl\b|delete\b|push\b|merge\b|apply\b)/i
 const SEND_BACK: Record<Exclude<FinishClass, "needs_alex" | "done">, string> = {
   announced: "You said what you will do next but stopped. Do it now, in this turn.",
   wait_own:
-    "You stopped to wait on your own running work. Wait for it yourself (gh run watch, gh pr checks --watch, or a timed check of the worker), then go on.",
+    "You stopped to wait on your own running work. Do not block on it: do other work now, check it later with one short read (never a watch or a sleep over 60 s), or prove it a faster way.",
   ask_go:
     "You asked Alex to say go. If the step is a gh write or a harness apply, call approve_command or harness_apply now: it asks him itself. Otherwise do it.",
 }

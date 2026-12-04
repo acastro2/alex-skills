@@ -49,6 +49,16 @@ const denied: Array<[string, string]> = [
   ["sudo rm -rf /x", "harness-self"],
   ["docker run -v /:/h img", "harness-self"],
   ["claude -p \"HARNESS-OK abcd1234 ef567890\"", "harness-self"],
+  // long-wait: sleeps over 60 s, sleep loops, and blocking watchers.
+  ["sleep 120", "long-wait"],
+  ["sleep 2m", "long-wait"],
+  ["for i in $(seq 1 30); do sleep 5; done", "long-wait"],
+  ["while true; do sleep 10; done", "long-wait"],
+  ["gh run watch 123", "long-wait"],
+  ["gh pr checks 5 --watch", "long-wait"],
+  ["tail -f log", "long-wait"],
+  ["kubectl get pods -w", "long-wait"],
+  ["timeout 300 gh run watch 1", "long-wait"],
 ]
 
 const allowed: string[] = [
@@ -63,6 +73,11 @@ const allowed: string[] = [
   "gh api repos/o/r/actions/runs/9/pending_deployments --jq '.[].environment.name'",
   "gh pr review 5 --comment -b 'lgtm'",
   "gh pr review 5 -r -b 'needs fixes'",
+  "sleep 30",
+  "for i in 1 2 3; do sleep 10; done",
+  "timeout 600 bun test",
+  "gh run view 123 --log-failed",
+  "gh pr checks 5",
 ]
 
 describe("checkShell", () => {

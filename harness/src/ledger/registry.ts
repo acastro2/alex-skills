@@ -29,6 +29,7 @@ export const RULES: Rule[] = [
   rule("merge-in-shell", "tool.before", "destructive", "1"),
   rule("destructive-git", "tool.before", "destructive", "1"),
   rule("opaque-exec", "tool.before", "destructive", "1"),
+  rule("long-wait", "tool.before", "shell", "9"), // Alex 2026-12-04: never block > 60 s in foreground shell
   rule("push-gate", "tool.before", "worker", "3"), // enforce by default (review 2026-11-27, D44)
   rule("pr-body", "tool.before", "prbody", "9"), // Alex 2026-12-04: no PR body before the standards are read
   rule("ledger-write", "tool.before", "authority", "1"),

@@ -14,6 +14,7 @@ export interface ShellCtx {
   isMergedRemote?: (remote: string, branch: string) => boolean
   isMergedLocal?: (branch: string) => boolean
   branch?: string // current branch of the repo at cwd; unknown means every `git merge` is denied
+  timeoutMs?: number // shell tool timeout in ms, when the caller sets one
   only?: readonly string[] // run only these rule ids (guard-lite)
 }
 
@@ -29,6 +30,7 @@ const MSG = {
   "harness-self": "Only Alex runs harness commands. Ask Alex.",
   "ledger-write": LEDGER_MSG,
   "harness-config-write": CONFIG_MSG,
+  "long-wait": "Do not block more than 60 s. Run it in the background (shell background: true) and do other work, check back with one short read, or prove it a faster way (a direct API call, one targeted check). If it is slow by nature, fix what makes it slow.",
   "opaque-exec": "The harness cannot see what this runs. Write the literal command (no variable as the program, no pipe into a shell, no built-up code), or ask Alex.",
 } as const
 
@@ -704,6 +706,454 @@ function opaqueExec(P: Parsed): string | null {
   return null
 }
 
+// ---- long-wait ----
+
+const LONG_WAIT_SEC = 60
+const DUR_UNIT: Record<string, number> = { "": 1, s: 1, m: 60, h: 3600, d: 86400 }
+const GH_WATCH_VAL_FLAGS = set("-R", "--repo", "-i", "--interval", "-q", "--jq", "-t", "--template", "--json")
+const SEQ_VAL_FLAGS = set("-s", "--separator", "-f", "--format")
+const TIMEOUT_VAL_FLAGS = set("-s", "-k", "--signal", "--kill-after")
+const LOOP_SHELLS = set("bash", "sh", "zsh", "dash", "ksh")
+const LOOP_PREFIX = set("if", "then", "else", "elif", "!", "{")
+const SIMPLE_WRAPPERS = set("command", "builtin", "nohup", "nice", "time", "exec", "env")
+const ENV_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/
+
+function baseProg(w: string): string {
+  const i = w.lastIndexOf("/")
+  return i >= 0 ? w.slice(i + 1) : w
+}
+
+function parseDurationSec(raw: string): number | null {
+  if (/^inf(?:inity)?$/i.test(raw)) return Infinity
+  const m = /^(\d+(?:\.\d*)?|\.\d+)([smhd]?)$/i.exec(raw)
+  if (!m) return null
+  return Number(m[1]) * DUR_UNIT[m[2].toLowerCase()]
+}
+
+function sleepSeconds(args: string[]): number | null {
+  const pos = positionals(args)
+  if (!pos.length) return null
+  let total = 0
+  let any = false
+  for (const a of pos) {
+    const s = parseDurationSec(a)
+    if (s !== null) {
+      total += s
+      any = true
+    }
+  }
+  return any ? total : null
+}
+
+function isWatcherCmd(c: string[]): boolean {
+  if (!c.length) return false
+  const [prog, ...args] = c
+  if (prog === "watch") return true
+  const before = beforeDD(args)
+  if (prog === "gh") {
+    const pos = positionals(args, GH_WATCH_VAL_FLAGS)
+    if (pos[0] === "run" && pos[1] === "watch") return true
+    if (pos[0] === "pr" && pos[1] === "checks" && before.some((a) => a === "--watch" || a === "--watch=true")) return true
+    return false
+  }
+  if (prog === "kubectl") {
+    return before.some(
+      (a) => a === "--watch" || a === "--watch=true" || a === "--watch-only" || a === "--watch-only=true" || hasShort([a], "w"),
+    )
+  }
+  if (prog === "tail") {
+    return before.some(
+      (a) => a === "--follow" || a.startsWith("--follow=") || hasShort([a], "f") || hasShort([a], "F") || /^-\d+[fF]$/.test(a),
+    )
+  }
+  return false
+}
+
+// Split a shell line into command segments while keeping quotes, $(...), `...` and ((...)) intact so loop headers stay readable.
+function splitSegments(line: string): string[][] {
+  const segs: string[][] = []
+  let seg: string[] = []
+  let cur = ""
+  let inWord = false
+  const flushWord = () => {
+    if (!inWord) return
+    seg.push(cur)
+    cur = ""
+    inWord = false
+  }
+  const endSeg = () => {
+    flushWord()
+    if (seg.length) {
+      segs.push(seg)
+      seg = []
+    }
+  }
+  const n = line.length
+  const scanBalanced = (start: number, open: string, close: string): number => {
+    let depth = 0
+    for (let j = start; j < n; j++) {
+      const ch = line[j]
+      if (ch === "\\") j++
+      else if (ch === "'") {
+        j = line.indexOf("'", j + 1)
+        if (j < 0) return n
+      } else if (ch === '"') {
+        for (j++; j < n && line[j] !== '"'; j++) if (line[j] === "\\") j++
+      } else if (ch === open) depth++
+      else if (ch === close && --depth === 0) return j + 1
+    }
+    return n
+  }
+  const scanTick = (start: number): number => {
+    for (let j = start; j < n; j++) {
+      if (line[j] === "\\") j++
+      else if (line[j] === "`") return j + 1
+    }
+    return n
+  }
+  for (let i = 0; i < n; ) {
+    const c = line[i]
+    if (c === "\\") {
+      if (line[i + 1] === "\n") i += 2
+      else if (i + 1 < n) {
+        cur += line[i + 1]
+        inWord = true
+        i += 2
+      } else i++
+    } else if (c === "'") {
+      const end = line.indexOf("'", i + 1)
+      cur += line.slice(i + 1, end < 0 ? n : end)
+      inWord = true
+      i = end < 0 ? n : end + 1
+    } else if (c === '"') {
+      inWord = true
+      i++
+      while (i < n && line[i] !== '"') {
+        const d = line[i]
+        if (d === "\\" && i + 1 < n) {
+          const e = line[i + 1]
+          if (e !== "\n") cur += '"\\$`'.includes(e) ? e : d + e
+          i += 2
+        } else if (d === "$" && line[i + 1] === "(") {
+          const end = scanBalanced(i + 1, "(", ")")
+          cur += line.slice(i, end)
+          i = end
+        } else if (d === "`") {
+          const end = scanTick(i + 1)
+          cur += line.slice(i, end)
+          i = end
+        } else {
+          cur += d
+          i++
+        }
+      }
+      if (i < n) i++
+    } else if (c === "#" && !inWord) {
+      while (i < n && line[i] !== "\n") i++
+    } else if (c === "$" && line[i + 1] === "(") {
+      const end = scanBalanced(i + 1, "(", ")")
+      cur += line.slice(i, end)
+      inWord = true
+      i = end
+    } else if (c === "`") {
+      const end = scanTick(i + 1)
+      cur += line.slice(i, end)
+      inWord = true
+      i = end
+    } else if (!inWord && c === "(" && line[i + 1] === "(") {
+      const end = scanBalanced(i, "(", ")")
+      seg.push(line.slice(i, end))
+      i = end
+    } else if (c === " " || c === "\t" || c === "\r") {
+      flushWord()
+      i++
+    } else if (c === ";" || c === "\n" || c === "|" || c === "(" || c === ")") {
+      endSeg()
+      if ((c === "|" && (line[i + 1] === "|" || line[i + 1] === "&")) || (c === ";" && line[i + 1] === ";")) i += 2
+      else i++
+    } else if (c === "&") {
+      if (line[i + 1] === ">") {
+        flushWord()
+        i += line[i + 2] === ">" ? 3 : 2
+      } else {
+        endSeg()
+        i += line[i + 1] === "&" ? 2 : 1
+      }
+    } else if ((c === ">" || c === "<") && line[i + 1] === "&") {
+      flushWord()
+      i += 2
+    } else {
+      cur += c
+      inWord = true
+      i++
+    }
+  }
+  endSeg()
+  return segs
+}
+
+function seqCount(text: string): number | null {
+  const words = splitSegments(text)[0]
+  if (!words?.length || baseProg(words[0]) !== "seq") return null
+  const nums = positionals(words.slice(1), SEQ_VAL_FLAGS)
+  if (nums.length < 1 || nums.length > 3) return null
+  const vals = nums.map((s) => Number(s))
+  if (vals.some((v) => !Number.isFinite(v))) return null
+  const [first, step, last] = vals.length === 1 ? [1, 1, vals[0]] : vals.length === 2 ? [vals[0], 1, vals[1]] : [vals[0], vals[1], vals[2]]
+  if (step === 0) return null
+  if ((step > 0 && last < first) || (step < 0 && last > first)) return 0
+  return Math.floor((last - first) / step + 1e-9) + 1
+}
+
+function braceCount(word: string): number | null {
+  const nm = /^\{(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?\}$/.exec(word)
+  if (nm) {
+    const step = nm[3] ? Math.abs(Number(nm[3])) : 1
+    if (step === 0) return null
+    return Math.floor(Math.abs(Number(nm[2]) - Number(nm[1])) / step) + 1
+  }
+  const cm = /^\{([a-zA-Z])\.\.([a-zA-Z])(?:\.\.(-?\d+))?\}$/.exec(word)
+  if (cm) {
+    const step = cm[3] ? Math.abs(Number(cm[3])) : 1
+    if (step === 0) return null
+    return Math.floor(Math.abs(cm[2].charCodeAt(0) - cm[1].charCodeAt(0)) / step) + 1
+  }
+  return null
+}
+
+function cForCount(arith: string): number | null {
+  const parts = arith.slice(2, -2).split(";")
+  if (parts.length !== 3) return null
+  const [init, cond, stepStr] = parts.map((s) => s.trim())
+  if (!cond) return Infinity
+  const im = /^(?:[A-Za-z_]\w*\s*=\s*(-?\d+))?$/.exec(init)
+  const cm = /^[A-Za-z_]\w*\s*(<=|<|>=|>)\s*(-?\d+)$/.exec(cond)
+  if (!im || !cm) return null
+  const start = im[1] !== undefined ? Number(im[1]) : 0
+  const op = cm[1]
+  const bound = Number(cm[2])
+  let step = 1
+  if (/\+\+$/.test(stepStr)) step = 1
+  else if (/--$/.test(stepStr)) step = -1
+  else {
+    const sm = /(\+=|-=)\s*(\d+)$/.exec(stepStr)
+    if (!sm) return null
+    step = (sm[1] === "-=" ? -1 : 1) * Number(sm[2])
+  }
+  if (step === 0) return null
+  if (op === "<" || op === "<=") {
+    if (step < 0) return Infinity
+    const end = op === "<" ? bound - 1 : bound
+    return end < start ? 0 : Math.floor((end - start) / step) + 1
+  }
+  if (step > 0) return Infinity
+  const end = op === ">" ? bound + 1 : bound
+  return end > start ? 0 : Math.floor((start - end) / -step) + 1
+}
+
+function forCount(header: string[]): number | null {
+  if (header[1]?.startsWith("((") && header[1].endsWith("))")) return cForCount(header[1])
+  if (header[2] !== "in") return null
+  const items = header.slice(3)
+  if (!items.length) return 0
+  let total = 0
+  for (const item of items) {
+    const sub = /^\$\(([\s\S]+)\)$/.exec(item) ?? /^`([\s\S]+)`$/.exec(item)
+    if (sub) {
+      const n = seqCount(sub[1])
+      if (n === null) return null
+      total += n
+      continue
+    }
+    const bc = braceCount(item)
+    if (bc !== null) {
+      total += bc
+      continue
+    }
+    if (/[$`*?[]/.test(item)) return null
+    total += 1
+  }
+  return total
+}
+
+function whileCount(header: string[]): number {
+  if (header[0] === "until") return Infinity
+  const cond = header.slice(1)
+  if (!cond.length || cond[0] === "true" || cond[0] === ":") return Infinity
+  if (cond[0].startsWith("((") && cond[0].endsWith("))")) {
+    const m = /^\s*[A-Za-z_]\w*\s*(<=|<)\s*(\d+)\s*$/.exec(cond[0].slice(2, -2))
+    if (m) return m[1] === "<" ? Number(m[2]) : Number(m[2]) + 1
+    return Infinity
+  }
+  const opIdx = cond.findIndex((w) => w === "-lt" || w === "-le")
+  if (opIdx >= 0 && /^\d+$/.test(cond[opIdx + 1] ?? "")) {
+    const n = Number(cond[opIdx + 1])
+    return cond[opIdx] === "-lt" ? n : n + 1
+  }
+  return Infinity
+}
+
+function stripSimpleWrappers(words: string[], stopAtTimeout = false): string[] {
+  let w = words.slice()
+  for (let guard = 0; guard < 8 && w.length; guard++) {
+    while (w.length && ENV_ASSIGN.test(w[0])) w.shift()
+    if (!w.length) break
+    const p = baseProg(w[0])
+    if (p === "timeout") {
+      if (stopAtTimeout) break
+      let k = 1
+      while (k < w.length) {
+        if (w[k] === "--") {
+          k++
+          break
+        }
+        if (TIMEOUT_VAL_FLAGS.has(w[k])) k += 2
+        else if (w[k].startsWith("-") && w[k].length > 1) k++
+        else break
+      }
+      w = w.slice(k + 1)
+      continue
+    }
+    if (!SIMPLE_WRAPPERS.has(p)) break
+    let k = 1
+    while (k < w.length) {
+      if (w[k] === "--") {
+        k++
+        break
+      }
+      if ((p === "env" && (w[k] === "-u" || w[k] === "-C" || w[k] === "--unset" || w[k] === "--chdir")) ||
+        (p === "nice" && w[k] === "-n") ||
+        (p === "time" && (w[k] === "-f" || w[k] === "-o")) ||
+        (p === "exec" && w[k] === "-a")) k += 2
+      else if (w[k].startsWith("-") && w[k].length > 1) k++
+      else if (p === "env" && ENV_ASSIGN.test(w[k])) k++
+      else break
+    }
+    w = w.slice(k)
+  }
+  return w
+}
+
+function timeoutOverWait(raw: string[]): boolean {
+  let w = raw.slice()
+  while (w.length && (LOOP_PREFIX.has(w[0]) || w[0] === "do" || ENV_ASSIGN.test(w[0]))) w.shift()
+  if (!w.length) return false
+  for (let guard = 0; guard < 6 && w.length; guard++) {
+    const p = baseProg(w[0])
+    if (p === "timeout") {
+      let k = 1
+      while (k < w.length) {
+        if (w[k] === "--") {
+          k++
+          break
+        }
+        if (TIMEOUT_VAL_FLAGS.has(w[k])) k += 2
+        else if (w[k].startsWith("-") && w[k].length > 1) k++
+        else break
+      }
+      const dur = w[k]
+      const inner = w.slice(k + 1)
+      const sec = dur !== undefined ? parseDurationSec(dur) : null
+      if (sec !== null && sec > LONG_WAIT_SEC && inner.length) {
+        const unwrapped = stripSimpleWrappers(inner)
+        if (unwrapped.length) {
+          const cmd = [baseProg(unwrapped[0]), ...unwrapped.slice(1)]
+          if (cmd[0] === "sleep" || isWatcherCmd(cmd)) return true
+        }
+      }
+      return false
+    }
+    if (!SIMPLE_WRAPPERS.has(p)) return false
+    const next = stripSimpleWrappers(w, true)
+    if (next.length === w.length) return false
+    w = next
+  }
+  return false
+}
+
+function scanLoopsAndTimeouts(line: string, depth = 0): boolean {
+  if (depth > 4) return false
+  interface Frame {
+    count: number | null
+    bodySleepSec: number
+    hasSleep: boolean
+    inBody: boolean
+  }
+  const stack: Frame[] = []
+  const exceeds = (f: Frame) => f.hasSleep && (f.count === Infinity || (f.count !== null && f.count * f.bodySleepSec > LONG_WAIT_SEC))
+
+  for (const orig of splitSegments(line)) {
+    if (timeoutOverWait(orig)) return true
+    let seg = orig.slice()
+    while (seg.length) {
+      if (seg[0] === "do") {
+        if (stack.length) stack[stack.length - 1].inBody = true
+        seg.shift()
+        continue
+      }
+      if (LOOP_PREFIX.has(seg[0]) || ENV_ASSIGN.test(seg[0])) {
+        seg.shift()
+        continue
+      }
+      break
+    }
+    if (!seg.length) continue
+    if (seg[0] === "done") {
+      const f = stack.pop()
+      if (!f) continue
+      if (exceeds(f)) return true
+      if (stack.length && f.hasSleep) {
+        const parent = stack[stack.length - 1]
+        parent.hasSleep = true
+        parent.bodySleepSec += f.count !== null ? f.count * f.bodySleepSec : f.bodySleepSec
+      }
+      continue
+    }
+    if (seg[0] === "for" || seg[0] === "while" || seg[0] === "until") {
+      const count = seg[0] === "for" ? forCount(seg) : whileCount(seg)
+      const f: Frame = { count, bodySleepSec: 0, hasSleep: false, inBody: false }
+      if (seg[0] !== "for" && baseProg(seg[1] ?? "") === "sleep") {
+        f.hasSleep = true
+        const s = sleepSeconds(seg.slice(2))
+        if (s !== null) f.bodySleepSec += s
+      }
+      stack.push(f)
+      continue
+    }
+    const unwrapped = stripSimpleWrappers(seg)
+    if (!unwrapped.length) continue
+    const prog = baseProg(unwrapped[0])
+    if (LOOP_SHELLS.has(prog)) {
+      const ci = unwrapped.findIndex((a, k) => k > 0 && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a))
+      if (ci > 0 && unwrapped[ci + 1] !== undefined && scanLoopsAndTimeouts(unwrapped[ci + 1], depth + 1)) return true
+    }
+    if (stack.length && stack[stack.length - 1].inBody && prog === "sleep") {
+      const top = stack[stack.length - 1]
+      top.hasSleep = true
+      const s = sleepSeconds(unwrapped.slice(1))
+      if (s !== null) top.bodySleepSec += s
+    }
+  }
+  while (stack.length) {
+    if (exceeds(stack.pop()!)) return true
+  }
+  return false
+}
+
+function longWait(P: Parsed, line: string, ctx: ShellCtx): boolean {
+  if (ctx.timeoutMs !== undefined && Number.isFinite(ctx.timeoutMs) && ctx.timeoutMs > LONG_WAIT_SEC * 1000) return true
+  if (P.programs.includes("watch")) return true
+  for (const c of P.commands) {
+    if (c[0] === "sleep") {
+      const sec = sleepSeconds(c.slice(1))
+      if (sec !== null && sec > LONG_WAIT_SEC) return true
+    }
+    if (isWatcherCmd(c)) return true
+  }
+  if ((P.programs.includes("sleep") || P.programs.includes("timeout")) && scanLoopsAndTimeouts(line)) return true
+  return false
+}
+
 // ---- entry ----
 
 export function checkShell(line: string, ctx: ShellCtx): ShellHit | null {
@@ -722,6 +1172,7 @@ export function checkShell(line: string, ctx: ShellCtx): ShellHit | null {
     ["destructive-git", () => destructiveGit(P, line, ctx)],
     ["merge-in-shell", () => mergeInShell(P, ctx) || codeIs("merge-in-shell")()],
     ["recursive-delete", () => recursiveDelete(P, ctx)],
+    ["long-wait", () => longWait(P, line, ctx)],
     [
       "opaque-exec",
       () => {
