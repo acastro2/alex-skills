@@ -14,7 +14,7 @@ is recorded as well, but the verdict is the Skill call. Any tool other than Skil
 """
 import argparse, json, os, pathlib, subprocess, time, uuid, concurrent.futures as cf
 
-EVALS = pathlib.Path(__file__).resolve().parents[2] / "evals" / "lessons"
+EVALS_ROOT = pathlib.Path(__file__).resolve().parents[2] / "evals"
 MODEL = "claude-opus-5-5"
 TIMEOUT = 180
 THRESHOLD = 0.5
@@ -22,11 +22,14 @@ THRESHOLD = 0.5
 ap = argparse.ArgumentParser()
 ap.add_argument("out")
 ap.add_argument("--runs", type=int, default=2)
+ap.add_argument("--set", default="lessons", choices=["lessons", "weekly", "curator"],
+                help="which desk/evals/<set>/trigger-evals.json to run; every set must trigger desk")
 ap.add_argument("--indices", help="comma list of query indexes to run; default all")
 ap.add_argument("--workers", type=int, default=8)
 ap.add_argument("--rescore", action="store_true", help="no new runs: re-read the saved transcripts and rewrite results.json")
 a = ap.parse_args()
 OUT = pathlib.Path(a.out).expanduser().resolve()
+EVALS = EVALS_ROOT / a.set
 Q = json.load(open(EVALS / "trigger-evals.json"))
 idx = [int(i) for i in a.indices.split(",")] if a.indices else list(range(len(Q)))
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Collect the facts for one weekly report: the Mon-Fri window, the bard board, the Bard
+"""Collect the facts for one weekly report: the Mon-Fri window, desk's promises
+(<vault>/Desk/promises.json), the Bard
 notes written that week, the user's GitHub pull requests, and, when configured, how the team's
 product moved (team PRs, saved Jira pages, saved Slack reads). Judgment stays with the model;
 this script only gathers what can be counted, so two runs over the same week agree.
@@ -7,7 +8,7 @@ this script only gathers what can be counted, so two runs over the same week agr
 Usage:
   collect.py --vault <vault> [--date YYYY-MM-DD] [--no-github] [--jira FILE ...] [--slack FILE] > facts.json
 Config (optional): ~/.config/weekly-report.json
-    {"manager": "<first name>", "exclude_headings": ["Personal"], "github_orgs": ["org", ...],
+    {"manager": "<first name>", "github_orgs": ["org", ...],
    "team": {"name": "<team name>", "org": "<github org>", "repos": ["<repo>", ...]},
    "start_week": "2026-W46", "week_tag_until": "2026-12-31"}
 """
@@ -16,24 +17,25 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import re
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import desk  # noqa: E402  the promise store and its Now/Later rule
+
 TZ = ZoneInfo("America/Chicago")
 CONFIG = Path.home() / ".config" / "weekly-report.json"
-GATHER_ROOT = Path.home() / ".gather"
-PRIORITY = re.compile(r"(🔺|⏫|🔼|🔽|⏬)")
-DONE_DATE = re.compile(r"✅ (\d{4}-\d{2}-\d{2})\s*$")
-MARKER = "<!-- BARD:START"
 PR_LIMIT = 200
+RATE_TRIES, RATE_WAIT = 8, 20  # seconds; up to about 2.5 minutes of waiting in total
+MAX_CALLS = 40  # per search, so a page that never fits cannot spend the whole rate limit
+MIN_SPAN = dt.timedelta(minutes=15)  # a smaller range that still fills a page is named truncated
 # A backlog cleanup closes many tickets within seconds of each other; that is not a week of work.
 BULK_MIN = 10
 BULK_GAP = dt.timedelta(seconds=60)
-# bard tags a Personal line when it moves to the flat Done list, where the heading is lost.
-PERSONAL_TAG = re.compile(r"(?<!\S)#personal(?!\S)", re.IGNORECASE)
 
 
 def week_window(day: dt.date) -> tuple[dt.date, dt.date]:
@@ -52,44 +54,18 @@ def in_window(day: dt.date, window: tuple[dt.date, dt.date]) -> bool:
     return window[0] <= day <= window[1]
 
 
-def parse_board(text: str, window: tuple[dt.date, dt.date], exclude: list[str]) -> dict:
-    """Read only bard's part of Todo.md (below the marker). Open lines keep their horizon
-    heading; done lines count only when their ✅ date falls in the window. A heading that
-    names an excluded word (for example Personal) hides everything below it, sub-headings
-    included, until the next heading at the same level or higher."""
-    body = text.split(MARKER, 1)[1] if MARKER in text else text
-    words = [re.compile(rf"\b{re.escape(w)}\b", re.IGNORECASE) for w in exclude]
-    out = {"open": [], "done": []}
-    heading, hidden_at = "", None
-    for line in body.splitlines():
-        if line.startswith("#"):
-            level = len(line) - len(line.lstrip("#"))
-            heading = line.lstrip("#").strip()
-            if hidden_at is not None and level <= hidden_at:
-                hidden_at = None
-            if hidden_at is None and any(w.search(heading) for w in words):
-                hidden_at = level
-            continue
-        if hidden_at is not None or PERSONAL_TAG.search(line):
-            continue
-        if line.startswith("- [x]"):
-            m = DONE_DATE.search(line)
-            if m and in_window(dt.date.fromisoformat(m.group(1)), window):
-                out["done"].append({"line": line[6:].strip(), "date": m.group(1)})
-        elif line.startswith("- [ ]"):
-            p = PRIORITY.findall(line)
-            out["open"].append({"line": line[6:].strip(), "horizon": heading, "priority": p[-1] if p else None})
-    return out
-
-
-def parse_archive(text: str, window: tuple[dt.date, dt.date]) -> list[dict]:
-    """Done items bard already rolled over to the archive can still belong to this week."""
-    done = []
-    for line in text.splitlines():
-        m = DONE_DATE.search(line) if line.startswith("- [x]") and not PERSONAL_TAG.search(line) else None
-        if m and in_window(dt.date.fromisoformat(m.group(1)), window):
-            done.append({"line": line[6:].strip(), "date": m.group(1)})
-    return done
+def parse_promises(items: list[dict], window: tuple[dt.date, dt.date], today: dt.date) -> dict:
+    """Read desk's promise store (<vault>/Desk/promises.json). Open promises keep the canvas
+    horizon (Now or Later, by desk's own split); done ones count only when they closed inside
+    the window. A dropped promise is not work done, so it never counts."""
+    now, later = desk.split(items, today)
+    def row(item: dict, horizon: str) -> dict:
+        return {"line": f"{item['who']}: {item['what']}", "horizon": horizon, "priority": None,
+                "due": item.get("due"), "source": item.get("source_url")}
+    done = [{"line": f"{i['who']}: {i['what']}", "date": i["closed_on"], "source": i.get("source_url")}
+            for i in items
+            if i["status"] == "done" and i.get("closed_on") and in_window(dt.date.fromisoformat(i["closed_on"]), window)]
+    return {"open": [row(i, "Now") for i in now] + [row(i, "Later") for i in later], "done": done}
 
 
 def frontmatter(text: str) -> dict:
@@ -142,27 +118,69 @@ def select_prs(raw: list[dict], window: tuple[dt.date, dt.date]) -> list[dict]:
     return kept
 
 
+def week_bounds(window: tuple[dt.date, dt.date]) -> tuple[dt.datetime, dt.datetime]:
+    """The report week as UTC instants: Monday 00:00 to Saturday 00:00, Chicago time."""
+    start = dt.datetime.combine(window[0], dt.time(), TZ)
+    end = dt.datetime.combine(window[1] + dt.timedelta(days=1), dt.time(), TZ)
+    return start.astimezone(dt.timezone.utc), end.astimezone(dt.timezone.utc)
+
+
+def search_span(run, cmd: list[str], flag: str, start: dt.datetime, end: dt.datetime,
+                label: str, truncated: list[str], sleep=time.sleep) -> list[dict]:
+    """Run one `gh search prs` over [start, end), split into Chicago days. GitHub returns at
+    most one page, so a range that fills it is cut in half and searched again, in parallel,
+    until every page fits. A range under MIN_SPAN that still fills a page, or one past
+    MAX_CALLS, is named in `truncated`, so a lower bound never reads as a full count."""
+    def stamp(t: dt.datetime) -> str:
+        return t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    def one(span: tuple[dt.datetime, dt.datetime]) -> list[dict]:
+        rng = f"{stamp(span[0])}..{stamp(span[1] - dt.timedelta(seconds=1))}"
+        for attempt in range(RATE_TRIES):
+            proc = run([*cmd, f"{flag}={rng}", "--limit", str(PR_LIMIT)], capture_output=True, text=True, timeout=60)
+            if proc.returncode == 0:
+                return json.loads(proc.stdout or "[]")
+            if "rate limit" not in proc.stderr.lower() or attempt == RATE_TRIES - 1:
+                break
+            sleep(RATE_WAIT)  # the search API allows 30 calls a minute; wait for the window to reset
+        raise RuntimeError(proc.stderr.strip()[:300])
+    spans, cut = [], start
+    while cut < end:
+        nxt = min(end, dt.datetime.combine(cut.astimezone(TZ).date() + dt.timedelta(days=1), dt.time(), TZ))
+        spans.append((cut, nxt))
+        cut = nxt
+    found: dict[str, dict] = {}
+    calls = 0
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        while spans:
+            if calls + len(spans) > MAX_CALLS:
+                truncated += [f"{label} {stamp(span[0])} (call cap)" for span in spans]
+                break
+            calls += len(spans)
+            again = []
+            for span, page in zip(spans, pool.map(one, spans)):
+                found.update({p["url"]: p for p in page})
+                if len(page) >= PR_LIMIT:
+                    if span[1] - span[0] > MIN_SPAN:
+                        mid = span[0] + (span[1] - span[0]) / 2
+                        again += [(span[0], mid), (mid, span[1])]
+                    else:
+                        truncated.append(f"{label} {stamp(span[0])}")
+            spans = again
+    return list(found.values())
+
+
 def github_prs(window: tuple[dt.date, dt.date], orgs: list[str], run=subprocess.run) -> dict:
     """Authored and reviewed PRs touched or merged in the window. Read-only `gh search`.
     `--updated` matches only the last update, so a PR merged this week and commented on later
-    needs the second, `--merged-at` search. A search that returns a full page may have
-    dropped results, so it is named in `truncated`."""
-    span = f"{window[0].isoformat()}..{window[1].isoformat()}"
-    truncated = []
+    needs the second, `--merged-at` search."""
+    start, end = week_bounds(window)
+    owners = [arg for org in orgs for arg in ("--owner", org)]
+    truncated: list[str] = []
     def search(name: str, *flags: str) -> list[dict]:
+        cmd = ["gh", "search", "prs", *flags, *owners, "--json", "repository,number,title,state,closedAt,url,updatedAt"]
         found: dict[str, dict] = {}
-        for date_filter in (f"--updated={span}", f"--merged-at={span}"):
-            cmd = ["gh", "search", "prs", *flags, date_filter, "--limit", str(PR_LIMIT),
-                   "--json", "repository,number,title,state,closedAt,url,updatedAt"]
-            for org in orgs:
-                cmd += ["--owner", org]
-            proc = run(cmd, capture_output=True, text=True, timeout=60)
-            if proc.returncode != 0:
-                raise RuntimeError(proc.stderr.strip()[:300])
-            page = json.loads(proc.stdout or "[]")
-            if len(page) >= PR_LIMIT:
-                truncated.append(f"{name} {date_filter.split('=')[0]}")
-            found.update({p["url"]: p for p in page})
+        for flag in ("--updated", "--merged-at"):
+            found.update({p["url"]: p for p in search_span(run, cmd, flag, start, end, f"{name} {flag}", truncated)})
         return list(found.values())
     authored = search("authored", "--author", "@me")
     mine = {a["url"] for a in authored}
@@ -173,21 +191,16 @@ def github_prs(window: tuple[dt.date, dt.date], orgs: list[str], run=subprocess.
 
 def team_prs(window: tuple[dt.date, dt.date], team: dict, mine_urls: set[str], run=subprocess.run) -> dict:
     """The team's merged and open PRs. Searches the whole org and filters to the team repos
-    here: a long `--repo` list makes GitHub search return 0 rows with exit 0."""
-    span = f"{window[0].isoformat()}..{window[1].isoformat()}"
+    here: a long `--repo` list makes GitHub search return 0 rows with exit 0. The org merges
+    about 200 PRs a day, so the search splits time until each page fits (search_span)."""
     repos = set(team["repos"])
-    truncated = []
-    def search(name: str, *flags: str) -> list[dict]:
-        cmd = ["gh", "search", "prs", "--owner", team["org"], *flags, "--limit", str(PR_LIMIT),
+    start, end = week_bounds(window)
+    truncated: list[str] = []
+    def search(name: str, flag: str, *flags: str) -> list[dict]:
+        cmd = ["gh", "search", "prs", "--owner", team["org"], *flags,
                "--json", "repository,number,title,author,closedAt,url,isDraft,state"]
-        proc = run(cmd, capture_output=True, text=True, timeout=60)
-        if proc.returncode != 0:
-            raise RuntimeError(proc.stderr.strip()[:300])
-        page = json.loads(proc.stdout or "[]")
-        if len(page) >= PR_LIMIT:
-            truncated.append(f"team {name}")
         rows = []
-        for p in page:
+        for p in search_span(run, cmd, flag, start, end, f"team {name}", truncated):
             if p["repository"]["name"] not in repos:
                 continue
             stamp = p.get("closedAt") or ""
@@ -199,10 +212,8 @@ def team_prs(window: tuple[dt.date, dt.date], team: dict, mine_urls: set[str], r
                          "closed": day.isoformat() if day else None,
                          "draft": bool(p.get("isDraft")), "mine": p["url"] in mine_urls})
         return rows
-    # GitHub reads --merged-at dates as UTC; search a day wider and keep the Chicago week.
-    wide = f"{(window[0] - dt.timedelta(days=1)).isoformat()}..{(window[1] + dt.timedelta(days=1)).isoformat()}"
-    merged = search("merged", f"--merged-at={wide}")
-    open_ = search("open", "--state", "open", f"--updated={span}")
+    merged = search("merged", "--merged-at")
+    open_ = search("open", "--updated", "--state", "open")
     return {"merged": merged, "open": open_, "truncated": truncated}
 
 
@@ -292,36 +303,6 @@ def parse_slack(text: str) -> dict:
     return {"calls": len(calls), "items": [{k: c[k] for k in ("tool", "args", "content")} for c in calls]}
 
 
-def gather_slack_team(root: Path, window: tuple[dt.date, dt.date]) -> dict | None:
-    """Team Slack from gather's `slack_team` store, same shape as parse_slack. Folders run from
-    the window's Monday to Friday plus 3 days, so a weekend or Monday run gets the week. None
-    when there is no folder or no file for those days."""
-    base = root / "raw" / "slack_team"
-    if not base.is_dir():
-        return None
-    first, last = window[0], window[1] + dt.timedelta(days=3)
-    days = []
-    for folder in base.iterdir():
-        try:
-            day = dt.date.fromisoformat(folder.name)
-        except ValueError:
-            continue
-        if folder.is_dir() and first <= day <= last:
-            days.append((day, folder))
-    files = [path for _, folder in sorted(days, key=lambda d: d[0]) for path in sorted(folder.glob("*.json"))]
-    if not files:
-        return None
-    items, seen = [], set()
-    for path in files:
-        record = json.loads(path.read_text())
-        call = {k: record[k] for k in ("tool", "args", "content")}
-        key = (call["tool"], json.dumps(call["args"], sort_keys=True), call["content"])
-        if key not in seen:
-            seen.add(key)
-            items.append(call)
-    return {"calls": len(items), "items": items}
-
-
 def team_facts(team: dict, window: tuple[dt.date, dt.date], facts: dict, args: argparse.Namespace) -> dict:
     """The team block and its gaps, in the order github, jira, slack, datadog."""
     gaps = []
@@ -366,13 +347,7 @@ def team_facts(team: dict, window: tuple[dt.date, dt.date], facts: dict, args: a
         except (OSError, ValueError, AttributeError) as exc:
             gaps.append(f"slack: unreadable file ({exc})"[:300])
     else:
-        try:
-            slack = gather_slack_team(GATHER_ROOT, window)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            gaps.append(f"slack: unreadable gather file ({exc})"[:300])
-        else:
-            if slack is None:
-                gaps.append("slack: not fetched")
+        gaps.append("slack: not fetched")
     gaps.append("datadog: not fetched")
     return {"name": team.get("name"), "prs": prs, "prs_error": prs_error, "jira": jira, "jira_moved": jira_moved,
             "slack": slack, "gaps": gaps}
@@ -386,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--jira", type=Path, action="append", help="saved Jira search page; repeat per page")
     ap.add_argument("--jira-moved", type=Path, action="append",
                     help="saved Jira status-move search page; repeat per page")
-    ap.add_argument("--slack", type=Path, help="saved Slack reads, JSON; default: gather's slack_team files")
+    ap.add_argument("--slack", type=Path, help="saved Slack reads, JSON (desk intake)")
     args = ap.parse_args(argv)
 
     config = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
@@ -396,11 +371,9 @@ def main(argv: list[str] | None = None) -> int:
     state_file = bard_dir / ".bard-state.json"
     state = json.loads(state_file.read_text()) if state_file.exists() else {}
 
-    board = parse_board((args.vault / "Todo.md").read_text(), window, config.get("exclude_headings", ["Personal"]))
-    archive = bard_dir / "Done Archive.md"
-    if archive.exists():
-        seen = {d["line"] for d in board["done"]}
-        board["done"] += [d for d in parse_archive(archive.read_text(), window) if d["line"] not in seen]
+    promises_file = args.vault / "Desk" / "promises.json"
+    promises = json.loads(promises_file.read_text()) if promises_file.exists() else []
+    board = parse_promises(promises, window, today)
 
     facts = {
         "week": iso_week_label(window[0]),

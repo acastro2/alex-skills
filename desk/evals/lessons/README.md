@@ -11,6 +11,9 @@ process group. No run can reach the vault, M365, Jira, or Slack. Workspaces go u
 
     python3 desk/tests/lessons/run_triggers.py ~/.agents/skill-workspace/alex-skills/desk/lessons/triggers-1 --runs 2
 
+The same runner covers the weekly and curator sets (`--set weekly`, `--set curator`); every set
+must trigger `desk`, since weekly-report and projects-curator retired into it.
+
 After a run, check `pgrep -fl 'claude -p'`, and remove the empty
 `~/.claude/projects/...desk-lessons-triggers-*-cwd-*` folders that each query leaves behind.
 

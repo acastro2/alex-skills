@@ -17,6 +17,12 @@ WINDOW = (dt.date(2026, 11, 9), dt.date(2026, 11, 13))
 TEAM = {"name": "Team", "org": "o", "repos": ["a", "b"]}
 
 
+def promise(pid: int, status: str = "open", closed_on: str | None = None, due: str | None = None) -> dict:
+    return {"id": pid, "who": "Sam", "what": f"thing {pid}", "due": due, "source_url": f"https://s/{pid}",
+            "kind": "slack", "created": "2026-11-01", "status": status, "closed_on": closed_on,
+            "evidence": None, "pinged_on": None}
+
+
 class Proc:
     returncode, stderr = 0, ""
 
@@ -48,7 +54,7 @@ def test_team_prs_search_the_org_and_keep_only_team_repos() -> None:
     assert out["merged"][0]["author"] == "dev" and out["merged"][0]["closed"] == "2026-11-10"
     assert [(p["repo"], p["number"], p["draft"]) for p in out["open"]] == [("b", 4, False), ("a", 5, True)]
     assert out["truncated"] == []
-    assert any("--state" in c and "open" in c and "--updated=2026-11-09..2026-11-13" in c for c in calls)
+    assert sum("--state" in c and any(x.startswith("--updated=") for x in c) for c in calls) == 5  # one per weekday
 
 
 def test_team_prs_name_a_full_page_as_truncated() -> None:
@@ -57,7 +63,8 @@ def test_team_prs_name_a_full_page_as_truncated() -> None:
     def run(cmd, **_):
         return Proc(page if any(c.startswith("--merged-at=") for c in cmd) else [])
 
-    assert collect.team_prs(WINDOW, TEAM, mine_urls=set(), run=run)["truncated"] == ["team merged"]
+    truncated = collect.team_prs(WINDOW, TEAM, mine_urls=set(), run=run)["truncated"]
+    assert truncated and all(t.startswith("team merged ") for t in truncated)
 
 
 def test_team_prs_raise_on_gh_failure() -> None:
@@ -145,7 +152,6 @@ def test_slack_paste_keeps_calls_verbatim_and_rejects_a_bad_shape() -> None:
 def test_main_puts_team_after_my_work_and_names_each_gap(tmp_path: Path, capsys, monkeypatch) -> None:
     vault = tmp_path / "vault"
     (vault / "Bard").mkdir(parents=True)
-    (vault / "Todo.md").write_text("<!-- BARD:START -->\n")
     config = tmp_path / "weekly-report.json"
     config.write_text(json.dumps({"manager": "M", "team": TEAM}))
     monkeypatch.setattr(collect, "CONFIG", config)
@@ -166,7 +172,8 @@ def test_main_puts_team_after_my_work_and_names_each_gap(tmp_path: Path, capsys,
 def test_bad_paste_files_become_gaps_and_keep_my_facts(tmp_path: Path, capsys, monkeypatch) -> None:
     vault = tmp_path / "vault"
     (vault / "Bard").mkdir(parents=True)
-    (vault / "Todo.md").write_text("<!-- BARD:START -->\n## Done\n- [x] ☁️ Shipped it ⏫ ✅ 2026-11-12\n")
+    (vault / "Desk").mkdir()
+    (vault / "Desk" / "promises.json").write_text(json.dumps([promise(1, "done", "2026-11-12")]))
     config = tmp_path / "weekly-report.json"
     config.write_text(json.dumps({"team": TEAM}))
     monkeypatch.setattr(collect, "CONFIG", config)
@@ -190,7 +197,6 @@ def test_bad_paste_files_become_gaps_and_keep_my_facts(tmp_path: Path, capsys, m
 
 def test_main_without_team_config_has_no_team_block(tmp_path: Path, capsys, monkeypatch) -> None:
     (tmp_path / "Bard").mkdir()
-    (tmp_path / "Todo.md").write_text("")
     monkeypatch.setattr(collect, "CONFIG", tmp_path / "missing.json")
     assert collect.main(["--vault", str(tmp_path), "--no-github"]) == 0
     assert json.loads(capsys.readouterr().out)["team"] is None
@@ -209,49 +215,11 @@ def test_team_merges_count_by_the_chicago_day() -> None:
 
     out = collect.team_prs(WINDOW, TEAM, mine_urls=set(), run=run)
     assert [(p["number"], p["closed"]) for p in out["merged"]] == [(1, "2026-11-13"), (2, "2026-11-09")]
-    assert any("--merged-at=2026-11-08..2026-11-14" in c for c in calls)
-
-
-def gather_record(root: Path, day: str, n: int, tool: str = "slack_slack_read_channel") -> None:
-    d = root / "raw" / "slack_team" / day
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"run-{n}.json").write_text(json.dumps({
-        "source": "slack_team", "tool": tool, "args": {"channel_id": f"C{n}"}, "run_id": "run",
-        "fetched_at": f"{day}T20:00:00+00:00", "provenance": "verbatim", "content": f"raw {n}"}))
-
-
-def test_team_slack_comes_from_gather_slack_team_files_in_the_window(tmp_path: Path, capsys, monkeypatch) -> None:
-    vault = tmp_path / "vault"
-    (vault / "Bard").mkdir(parents=True)
-    (vault / "Todo.md").write_text("<!-- BARD:START -->\n## Done\n")
-    config = tmp_path / "weekly-report.json"
-    config.write_text(json.dumps({"team": TEAM}))
-    monkeypatch.setattr(collect, "CONFIG", config)
-    store = tmp_path / "gather"
-    monkeypatch.setattr(collect, "GATHER_ROOT", store)
-    gather_record(store, "2026-11-08", 1)   # Sunday before: out
-    gather_record(store, "2026-11-11", 2)   # in the week
-    gather_record(store, "2026-11-16", 3)   # the Monday after (a weekend or Monday run): in
-    gather_record(store, "2026-11-17", 4)   # next week: out
-
-    assert collect.main(["--vault", str(vault), "--date", "2026-11-11", "--no-github"]) == 0
-    team = json.loads(capsys.readouterr().out)["team"]
-    assert team["slack"] == {"calls": 2, "items": [
-        {"tool": "slack_slack_read_channel", "args": {"channel_id": "C2"}, "content": "raw 2"},
-        {"tool": "slack_slack_read_channel", "args": {"channel_id": "C3"}, "content": "raw 3"}]}
-    assert not any(g.startswith("slack") for g in team["gaps"])
-
-
-def test_no_gather_files_is_still_slack_not_fetched(tmp_path: Path, capsys, monkeypatch) -> None:
-    vault = tmp_path / "vault"
-    (vault / "Bard").mkdir(parents=True)
-    (vault / "Todo.md").write_text("<!-- BARD:START -->\n## Done\n")
-    config = tmp_path / "weekly-report.json"
-    config.write_text(json.dumps({"team": TEAM}))
-    monkeypatch.setattr(collect, "CONFIG", config)
-    monkeypatch.setattr(collect, "GATHER_ROOT", tmp_path / "empty")
-    assert collect.main(["--vault", str(vault), "--date", "2026-11-11", "--no-github"]) == 0
-    assert "slack: not fetched" in json.loads(capsys.readouterr().out)["team"]["gaps"]
+    # one search per Chicago day, Monday 00:00 to Saturday 00:00 Chicago time, in UTC
+    spans = sorted(x for c in calls for x in c if x.startswith("--merged-at="))
+    assert len(spans) == 5
+    assert spans[0] == "--merged-at=2026-11-09T06:00:00Z..2026-11-10T05:59:59Z"
+    assert spans[-1] == "--merged-at=2026-11-13T06:00:00Z..2026-11-14T05:59:59Z"
 
 
 # Status moves: a second Jira page, `status CHANGED AFTER <mon-1>`. Without it, a week where

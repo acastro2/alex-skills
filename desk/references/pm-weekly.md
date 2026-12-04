@@ -24,7 +24,7 @@ graph LR
 
 ## Steps
 
-1. **Config.** Read `~/.config/weekly-report.json` (`manager`, `exclude_headings`,
+1. **Config.** Read `~/.config/weekly-report.json` (`manager`,
    `github_orgs`, `team`, `start_week`, `week_tag_until`). It lives outside this public repo on purpose: names and orgs never land
    here. No `manager` → ask Alex for the first name and write the file (mode 600).
    `team` is `{name, org, repos, jira_project, slack_channels}`. No `team` → skip every team
@@ -62,8 +62,9 @@ graph LR
    silently misses the latest notes and PRs), then run the collector again. If the lessons sweep
    cannot run, write the report anyway and put the gap at the top in one line.
 4. **Read the facts.** `window` is Mon-Fri in America/Chicago; a weekend run covers the week
-   that just ended. `board.done` is what closed this week, `board.open` is what is open with its
-   horizon, `notes` are this week's Bard notes (decisions, lessons, artifacts), and `github`
+   that just ended. `board` comes from desk's promise store (`<vault>/Desk/promises.json`):
+   `board.done` is promises closed this week, `board.open` is open promises with their canvas
+   horizon (`Now` or `Later`), due date and source link, `notes` are this week's Bard notes (decisions, lessons, artifacts), and `github`
    holds authored and reviewed PRs: `state` is `open`, `merged`, or `closed` (closed without
    merge, never "shipped"), and a closed PR appears only when it closed inside the window. A
    `github_error`, or a search named in `github.truncated` (a full page, so PRs may be
@@ -95,7 +96,7 @@ graph LR
    - `gaps` names every source not fetched or not complete. Each one is one line in the
      chat summary; a gap is never an empty week. `datadog: not fetched` stays until the
      Datadog connector is logged in and proven.
-6. **Decisions needed.** Build candidates from the open board lines owed to the manager,
+6. **Decisions needed.** Build candidates from the open promises owed to the manager,
    unowned tickets, and spend choices, then this week's notes and the manager's mail where
    the next step is the manager's call: approval, budget, priority between two bets, a hire,
    a policy fight he must own. Send each to Jev as one `noul`: "Does `item` need a decision
@@ -162,7 +163,7 @@ graph LR
 8. **Screen before you write.** Never a credential, token, or password value (say "a token
    that needs rotating", not the token). Nothing from an excluded heading (Alex's personal
    items). No customer data. People by first name only, and only when the line needs them.
-   A line you cannot back with a board line, note, ticket, thread, or PR does not go in:
+   A line you cannot back with a promise, note, ticket, thread, or PR does not go in:
    empty beats soft. On any page the team or manager can open, also drop live weaknesses
    and tool plumbing gaps; see [pm-weekly-email.md](pm-weekly-email.md).
 9. **Write** `report_path` from the facts (`<vault>/Reports/Weekly/<week>.md`). If the file
