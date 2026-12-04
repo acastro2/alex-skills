@@ -252,7 +252,7 @@ Write only approved lines, through the tool named in `config`. For a Jira tracke
       "<rowId>": {
         "initiative": "Event Streaming Platform",
         "key_artifact_url": "https://...",
-        "sources": ["cc:<session-uuid>", "ticket:12345", "gh:<pr-url>"],
+        "sources": ["cc:<session-uuid>", "oc:<opencode-session-id>", "ticket:12345", "gh:<pr-url>"],
         "stage": "2. Committed",
         "last_curated": "YYYY-MM-DD",
         "comments": [{"date": "YYYY-MM-DD", "text": "exact posted text"}]

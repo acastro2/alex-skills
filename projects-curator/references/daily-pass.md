@@ -19,6 +19,7 @@ Never run `weekly-report` during a daily run. Never draft or send the roll-up or
 
 ## 2. Inputs and window
 
+- **Harness `shipped`:** the `wrap_up` rows in the window, read and checked live per [retrieval.md](retrieval.md). Their checked links feed checks 1 and 2 (a keyed PR to its state, an unkeyed PR to a home) with the session as a source.
 - **Gather store** (`~/.gather/raw/*`): use its ledger lines. GitHub, GitHub activity, Jira, Slack, team Slack, Teams, and mail are read-only evidence.
 - **Bard notes:** read notes bard wrote since the last daily run.
 - **Live Jira:** read each key with `getJiraIssue` and `view: full`.
