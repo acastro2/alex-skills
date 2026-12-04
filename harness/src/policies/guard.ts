@@ -35,18 +35,12 @@ export function guardShell(env: Env): Out | null {
   const cwd = String(i.cwd ?? env.ev.cwd)
   const ctx = ctxFor(cwd)
   const background = i.background === true || i.run_in_background === true
-  const rawTimeout = i.timeout
-  const timeoutMs =
-    typeof rawTimeout === "number"
-      ? rawTimeout
-      : typeof rawTimeout === "string" && rawTimeout.trim() !== ""
-        ? Number(rawTimeout)
-        : undefined
+  // The tool timeout is a cap, not a wait (replay 2026-12-04: 1024 of 1500 calls set 300 s on 1 s commands), so long-wait reads only the command.
   const skipped: string[] = []
   let advised: Out | null = null
   let rules = background ? SHELL_RULES.filter((r) => r !== "long-wait") : SHELL_RULES
   while (rules.length) {
-    const found = checkShell(command, { ...ctx, timeoutMs, only: rules })
+    const found = checkShell(command, { ...ctx, only: rules })
     if (!found) break
     const out = hit(env, found.ruleId, found.message)
     if (!out) {

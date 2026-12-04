@@ -41,64 +41,33 @@ const shellEv = (input: Record<string, unknown>): HarnessEvent => ({
   input: { cwd: "/tmp/opencode", ...input },
 })
 
-test("long-wait denies shell timeout over 60000 ms and allows background runs", async () => {
-  const denied = await decide(shellEv({ command: "echo hi", timeout: 120_000 }))
+test("long-wait reads the command, not the tool timeout (a cap), and allows background runs", async () => {
+  // Replay 2026-12-04: 1024 of 1500 real calls set timeout 300000 on 1-second commands, so a timeout is no wait.
+  const capOnly = await decide(shellEv({ command: "echo hi", timeout: 120_000 }))
+  expect(capOnly.outcome).toBe("allow")
+
+  const denied = await decide(shellEv({ command: "sleep 120" }))
   expect(denied.outcome).toBe("deny")
   expect(denied.ruleId).toBe("long-wait")
   expect(denied.message).toBe(LONG_WAIT_MSG)
 
-  const okBg = await decide(shellEv({ command: "echo hi", timeout: 120_000, background: true }))
-  expect(okBg.outcome).toBe("allow")
-
-  const okRunBg = await decide(shellEv({ command: "sleep 120", timeout: 120_000, run_in_background: true }))
-  expect(okRunBg.outcome).toBe("allow")
-
-  const okAtLimit = await decide(shellEv({ command: "echo hi", timeout: 60_000 }))
-  expect(okAtLimit.outcome).toBe("allow")
+  expect((await decide(shellEv({ command: "sleep 120", background: true }))).outcome).toBe("allow")
+  expect((await decide(shellEv({ command: "sleep 120", run_in_background: true }))).outcome).toBe("allow")
 })
 
-test("long-wait enforces timeout and respects background through fromOpenCode and fromClaude", async () => {
-  const ocBg = await decide(
-    fromOpenCode("tool.before", {
-      sessionID: "s-oc",
-      cwd: "/tmp/opencode",
-      tool: "shell",
-      input: { command: "sleep 120", background: true },
-    }),
-  )
-  expect(ocBg.outcome).toBe("allow")
+test("long-wait respects background through fromOpenCode and fromClaude, and denies a foreground long sleep", async () => {
+  const oc = (input: Record<string, unknown>) =>
+    decide(fromOpenCode("tool.before", { sessionID: "s-oc", cwd: "/tmp/opencode", tool: "shell", input }))
+  const cl = (tool_input: Record<string, unknown>) =>
+    decide(fromClaude("tool.before", { session_id: "s-cl", cwd: "/tmp/opencode", tool_name: "Bash", tool_input }))
 
-  const claudeBg = await decide(
-    fromClaude("tool.before", {
-      session_id: "s-cl",
-      cwd: "/tmp/opencode",
-      tool_name: "Bash",
-      tool_input: { command: "sleep 120", background: true },
-    }),
-  )
-  expect(claudeBg.outcome).toBe("allow")
-
-  const ocTimeout = await decide(
-    fromOpenCode("tool.before", {
-      sessionID: "s-oc",
-      cwd: "/tmp/opencode",
-      tool: "shell",
-      input: { command: "bun test", timeout: 120_000 },
-    }),
-  )
-  expect(ocTimeout.outcome).toBe("deny")
-  expect(ocTimeout.ruleId).toBe("long-wait")
-  expect(ocTimeout.message).toBe(LONG_WAIT_MSG)
-
-  const claudeTimeout = await decide(
-    fromClaude("tool.before", {
-      session_id: "s-cl",
-      cwd: "/tmp/opencode",
-      tool_name: "Bash",
-      tool_input: { command: "bun test", timeout: 120_000 },
-    }),
-  )
-  expect(claudeTimeout.outcome).toBe("deny")
-  expect(claudeTimeout.ruleId).toBe("long-wait")
-  expect(claudeTimeout.message).toBe(LONG_WAIT_MSG)
+  expect((await oc({ command: "sleep 120", background: true })).outcome).toBe("allow")
+  expect((await cl({ command: "sleep 120", run_in_background: true })).outcome).toBe("allow")
+  const ocFg = await oc({ command: "sleep 120" })
+  expect(ocFg.outcome).toBe("deny")
+  expect(ocFg.ruleId).toBe("long-wait")
+  const clFg = await cl({ command: "gh run watch 123" })
+  expect(clFg.outcome).toBe("deny")
+  expect(clFg.ruleId).toBe("long-wait")
+  expect((await oc({ command: "bun test", timeout: 120_000 })).outcome).toBe("allow")
 })

@@ -14,7 +14,6 @@ export interface ShellCtx {
   isMergedRemote?: (remote: string, branch: string) => boolean
   isMergedLocal?: (branch: string) => boolean
   branch?: string // current branch of the repo at cwd; unknown means every `git merge` is denied
-  timeoutMs?: number // shell tool timeout in ms, when the caller sets one
   only?: readonly string[] // run only these rule ids (guard-lite)
 }
 
@@ -1141,7 +1140,6 @@ function scanLoopsAndTimeouts(line: string, depth = 0): boolean {
 }
 
 function longWait(P: Parsed, line: string, ctx: ShellCtx): boolean {
-  if (ctx.timeoutMs !== undefined && Number.isFinite(ctx.timeoutMs) && ctx.timeoutMs > LONG_WAIT_SEC * 1000) return true
   if (P.programs.includes("watch")) return true
   for (const c of P.commands) {
     if (c[0] === "sleep") {
