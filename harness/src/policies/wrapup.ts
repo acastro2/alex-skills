@@ -1,6 +1,7 @@
 // Session wrap-up: root sessions declare real work done once, closing open workstreams,
 // journaling one `session.wrapup` row, and silencing nudges for the rest of the current turn.
 import type { Database } from "bun:sqlite"
+import { judge } from "../judgment.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
 import type { Turn } from "../turn.ts"
 import { closeSessionWorkstreams } from "../worktree/lifecycle.ts"
@@ -16,6 +17,14 @@ const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 const ULID_TIME_PREFIX = /^[0-9A-HJKMNP-TV-Z]{10}/
 const REAL_WORK_SHELL = /\bgit\s+(?:-C\s+\S+\s+)?push\b|\bgh\s+pr\s+(?:create|merge)\b|harness_apply|\btofu\s+apply\b/
 const REAL_WORK_TOOL = /^(?:mcp:harness:)?(?:harness_apply|approve_command|verify)$/
+const OUTCOME_TIMEOUT_MS = 3000
+const OUTCOME_REFUSE_AT = 0.2
+const OUTCOME_Q =
+  "Does this proof show the outcome the user asked for, observed in the real system (a real call or run, a log of the user's own request, the user's confirmation), not only reads of code, config or resource state?"
+const OUTCOME_REFUSE_MSG =
+  "Prove the outcome first: your proof only reads code or config. Run the real check (the user's own request, its log, or a live call) and put its output in proof, then call wrap_up again."
+const OUTCOME_FALLBACK_RE =
+  /\b(?:exit(?:\s+code)?[\s:=]+\d+|rc=\d+|(?:HTTP(?:\/\d(?:\.\d)?)?\s+|status[\s:=]+)?(?:200|201|204|400|401|403|404|500|502|503)|returned|logs?\s+show|ran|passed|deny|allow|confirmed\s+by)\b/i
 
 export interface ShippedItem {
   what: string
@@ -190,7 +199,12 @@ function renderOverview(a: {
   return lines.join("\n")
 }
 
-export function wrapUp(db: Database, session: string, raw: Record<string, unknown>, now: number = Date.now()): WrapUpResult {
+export async function wrapUp(
+  db: Database,
+  session: string,
+  raw: Record<string, unknown>,
+  now: number = Date.now(),
+): Promise<WrapUpResult> {
   const nonRoot = nonRootReason(db, session)
   if (nonRoot) return { ok: false, message: nonRoot }
 
@@ -257,6 +271,33 @@ export function wrapUp(db: Database, session: string, raw: Record<string, unknow
     }
   }
 
+  const outcome = (
+    await judge(
+      {
+        outcome: {
+          q: OUTCOME_Q,
+          fallback: () => (OUTCOME_FALLBACK_RE.test(proof) ? 0.9 : 0.5),
+        },
+      },
+      JSON.stringify({ summary, shipped: shipped.map((s) => s.what), proof }),
+      { timeoutMs: OUTCOME_TIMEOUT_MS, failFast: true },
+    )
+  ).outcome!
+
+  const turn = currentTurn(db, session)
+  if (outcome.source === "jev" && outcome.value <= OUTCOME_REFUSE_AT) {
+    append(db, {
+      session_id: session,
+      turn,
+      time: now,
+      event: "wrapup.refused",
+      outcome: "deny",
+      reason: OUTCOME_REFUSE_MSG,
+      data: { p: outcome.value, source: outcome.source },
+    })
+    return { ok: false, message: OUTCOME_REFUSE_MSG }
+  }
+
   for (const p of liveKeptProcesses(db, session)) {
     const what = `kept process ${formatProc(p)}`
     if (!open.some((o) => o.what.includes(`PID ${p.pid}`))) {
@@ -265,7 +306,6 @@ export function wrapUp(db: Database, session: string, raw: Record<string, unknow
   }
 
   upsertSession(db, { id: session, tool: "unknown" })
-  const turn = currentTurn(db, session)
   const workstreams_closed = closeSessionWorkstreams(db, session)
   append(db, {
     session_id: session,
@@ -274,7 +314,7 @@ export function wrapUp(db: Database, session: string, raw: Record<string, unknow
     event: "session.wrapup",
     outcome: "done",
     reason: summary,
-    data: { turn, summary, shipped, proof, open, later, workstreams_closed },
+    data: { turn, summary, shipped, proof, open, later, workstreams_closed, outcome_p: outcome.value },
   })
 
   return { ok: true, overview: renderOverview({ summary, shipped, proof, open, later }) }

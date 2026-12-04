@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { closeCore, decide } from "../src/core.ts"
 import { openLedger } from "../src/ledger/db.ts"
@@ -37,6 +37,7 @@ afterEach(() => {
   db.close()
   delete process.env.HARNESS_STATE_DIR
   delete process.env.HARNESS_JUDGE
+  delete process.env.HARNESS_JEV_MCP
   rmSync(dir, { recursive: true, force: true })
 })
 
@@ -355,4 +356,70 @@ test("done-stop with real work and no wrap_up sends back once per turn; second d
   await decide(ev({ event: "tool.after", session: "s_chat", toolName: "read", input: { path: "/tmp/opencode/README.md" }, time: now + 5 }))
   const chatStop = await decide(ev({ event: "stop", session: "s_chat", reply: "It closes workstreams and silences nudges.", time: now + 10 }))
   expect(chatStop.outcome).toBe("allow")
+})
+
+test("refuses wrap_up when Jev outcome <= 0.2 without writing or closing workstreams, and allows when outcome is high", async () => {
+  const fakeJevPath = join(dir, "fake-jev.ts")
+  const outcomeFile = join(dir, "outcome.txt")
+  writeFileSync(
+    fakeJevPath,
+    `#!${process.execPath}
+const fs = require("node:fs")
+const rl = require("node:readline").createInterface({ input: process.stdin })
+const send = (id, result) => console.log(JSON.stringify({ jsonrpc: "2.0", id, result }))
+rl.on("line", (l) => {
+  const m = JSON.parse(l)
+  if (m.method === "initialize") send(m.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake-jev", version: "1" } })
+  else if (m.method === "tools/list") send(m.id, { tools: [{ name: "ask_jev" }] })
+  else if (m.method === "tools/call") send(m.id, { content: [{ type: "text", text: JSON.stringify({ answers: { outcome: { noul: Number(fs.readFileSync(${JSON.stringify(outcomeFile)}, "utf8")) } } }) }] })
+})
+`,
+  )
+  chmodSync(fakeJevPath, 0o755)
+  process.env.HARNESS_JEV_MCP = fakeJevPath
+  delete process.env.HARNESS_JUDGE
+
+  const now = Date.now()
+  await decide(ev({ event: "prompt", session: "s_root", prompt: "give Dan access to Meter", time: now }))
+  db.query("insert into workstreams(id, owner_session_id, repo, title, objective, state, updated_at) values(?, ?, ?, ?, ?, 'active', ?)").run(
+    "ws_meter",
+    "s_root",
+    null,
+    "Meter access",
+    "Give Dan access to Meter",
+    now,
+  )
+
+  const meterArgs = {
+    summary: "No change was needed",
+    shipped: [{ what: "Checked Dan's Meter access", no_link_reason: "no change was needed" }],
+    proof: "The prod Cognito pool has the user ... ECS services run 1/1 ... URL returns 302 ... api/main.py:216 gives the reader role to any Hub user.",
+    open: [],
+    later: [],
+  }
+
+  writeFileSync(outcomeFile, "0.05")
+  const refused = await callWrapUp("s_root", meterArgs)
+  expect(refused.ok).toBe(false)
+  expect(refused.message).toContain("Prove the outcome first")
+
+  expect(db.query("select 1 from journal where session_id = ? and event = 'session.wrapup'").all("s_root")).toHaveLength(0)
+  const refusedRow = db
+    .query("select data_json from journal where session_id = ? and event = 'wrapup.refused'")
+    .get("s_root") as { data_json: string } | null
+  expect(refusedRow).not.toBeNull()
+  expect(JSON.parse(refusedRow!.data_json)).toEqual({ p: 0.05, source: "jev" })
+  const wsBefore = db.query("select state from workstreams where id = 'ws_meter'").get() as { state: string }
+  expect(wsBefore.state).toBe("active")
+
+  writeFileSync(outcomeFile, "0.95")
+  const allowed = await callWrapUp("s_root", meterArgs)
+  expect(allowed.ok).toBe(true)
+
+  const row = db
+    .query("select data_json from journal where session_id = ? and event = 'session.wrapup'")
+    .get("s_root") as { data_json: string }
+  expect(JSON.parse(row.data_json).outcome_p).toBe(0.95)
+  const wsAfter = db.query("select state from workstreams where id = 'ws_meter'").get() as { state: string }
+  expect(wsAfter.state).toBe("done")
 })

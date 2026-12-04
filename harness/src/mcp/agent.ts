@@ -316,7 +316,7 @@ export const TOOLS: Tool[] = [
   {
     name: "wrap_up",
     description:
-      "Call once, at the end of real work, as your last step before the final reply (root sessions only; never for chat-only turns or worker sessions). Closes your open workstreams, records one `session.wrapup` journal row, silences stop/focus/stale-worker/objective nudges until Alex's next prompt (hard safety guards stay on), and returns a short Markdown overview. Start your final reply with that overview verbatim: its first line, \"🏁 WRAPPED UP: <summary>\", tells Alex you are done. Refuses while live workers or unkept processes exist; kept processes (`keep_process` keep=true) are appended to `open` automatically.",
+      "Call once, at the end of real work, as your last step before the final reply (root sessions only; never for chat-only turns or worker sessions). Closes your open workstreams, records one `session.wrapup` journal row, silences stop/focus/stale-worker/objective nudges until Alex's next prompt (hard safety guards stay on), and returns a short Markdown overview. Start your final reply with that overview verbatim: its first line, \"🏁 WRAPPED UP: <summary>\", tells Alex you are done. Refuses while live workers or unkept processes exist (kept processes (`keep_process` keep=true) are appended to `open` automatically), or when proof only reads code or config instead of showing the user's observed outcome.",
     inputSchema: schema(
       {
         summary: { type: "string", maxLength: 300, description: "Short summary of what finished (<= 300 chars)." },
@@ -357,7 +357,7 @@ export const TOOLS: Tool[] = [
       ["summary", "shipped", "proof"],
     ),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    run: (a, c) => wrapUp(c.db, c.session, a),
+    run: async (a, c) => wrapUp(c.db, c.session, a),
   },
 ]
 
