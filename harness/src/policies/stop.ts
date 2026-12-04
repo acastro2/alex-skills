@@ -1,10 +1,11 @@
 // stop event: stop-proof (a done claim needs shown output) and stop-finish (smart stop).
-import type { Database } from "bun:sqlite"
 import { judge, type ChoiceQuestion, type Question } from "../judgment.ts"
 import { mode } from "../ledger/registry.ts"
 import { turnOf, type Turn } from "../turn.ts"
-import { procInfo } from "./processes.ts"
 import { allow, hit, q1, type Env, type Out } from "./util.ts"
+import { hasRealWorkThisTurn, ownLiveWork, wrappedThisTurn } from "./wrapup.ts"
+
+export { ownLiveWork }
 
 export const SENDBACK_CAP = 5
 
@@ -71,6 +72,8 @@ const SEND_BACK: Record<Exclude<FinishClass, "needs_alex" | "done">, string> = {
 }
 const SELF_DO_MSG =
   "You are waiting on Alex for something you may be able to do yourself. Check: if you can run it, read it, or send it through approve_command / harness_apply, do that now. Hand it to Alex only if it truly needs him (a sign-in, a review, or his decision), and say why."
+const WRAPUP_NUDGE_MSG =
+  "You finished real work. Call wrap_up with a summary, what shipped (with links), the proof, and anything open, then end with its overview."
 
 function lastTwoSentences(text: string): string {
   const parts = text
@@ -135,27 +138,6 @@ const SELF_DO_Q: Question = {
   fallback: selfDoFallback,
 }
 
-const LIVE_WORK_MS = 30 * 60_000
-
-// True when the ledger sees live work owned by `session`: a non-stopped worker active within 30 min,
-// or an unkept registered process whose pid is still alive. Grounds `wait_own` against real state.
-export function ownLiveWork(db: Database, session: string, now: number): boolean {
-  const worker = q1(
-    db,
-    `select 1 as x from workers
-     where parent_session_id = ? and worker_session_id is not null
-       and last_active_at > ? and coalesce(last_active_event, '') not in ('stop', 'session.end')
-     limit 1`,
-    session,
-    now - LIVE_WORK_MS,
-  )
-  if (worker) return true
-  const procs = db
-    .query("select pid from processes where session_id = ? and ended_at is null and coalesce(keep, 0) = 0")
-    .all(session) as { pid: number | null }[]
-  return procs.some((p) => p.pid != null && procInfo(p.pid) !== null)
-}
-
 async function finishCheck(c: StopCtx): Promise<Check | null> {
   const asked = q1(
     c.env.db,
@@ -176,7 +158,18 @@ async function finishCheck(c: StopCtx): Promise<Check | null> {
   const cls = (clsAns.choice as FinishClass | undefined) ?? classifyFinishFallback(state)
   c.data.finish_class = cls
   c.data.finish_source = clsAns.source
-  if (cls === "done") return null
+  if (cls === "done") {
+    if (!hasRealWorkThisTurn(c.env.db, c.env.ev.session, c.env.turn, c.turn)) return null
+    const nudged = q1(
+      c.env.db,
+      "select 1 as x from journal where session_id = ? and turn = ? and event in ('stop.sendback', 'stop') and json_extract(data_json, '$.wrapup_nudge') = 1 limit 1",
+      c.env.ev.session,
+      c.env.turn,
+    )
+    if (nudged) return null
+    c.data.wrapup_nudge = true
+    return { id: "stop-finish", message: WRAPUP_NUDGE_MSG, data: { wrapup_nudge: true } }
+  }
   if (cls === "needs_alex") {
     const selfDo = answers.self_do!
     c.data.self_do = selfDo.value
@@ -226,7 +219,7 @@ const single = (
 
 export const STOP_CHECKS: StopCheck[] = [
   single("stop-proof", (c) => proofCheck(c.env, c.turn.edited, c.reply), (c) => !c.worker || c.ownWt.length > 0),
-  single("stop-finish", (c) => finishCheck(c), (c) => !c.worker),
+  single("stop-finish", (c) => finishCheck(c), (c) => !c.worker && !wrappedThisTurn(c.env.db, c.env.ev.session, c.env.turn)),
 ]
 
 // A rule sends back once per turn, except these, which may repeat up to their count.

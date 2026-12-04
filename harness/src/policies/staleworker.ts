@@ -14,6 +14,7 @@ import type { HarnessEvent } from "../types.ts"
 import type { Injection } from "./inject.ts"
 import { endSessionProcesses, procInfo } from "./processes.ts"
 import { firstLine, q1, shortArg, type Env } from "./util.ts"
+import { wrappedThisTurn } from "./wrapup.ts"
 
 export const RULE = "stale-worker"
 export const THROTTLE_MS = 30 * 60_000 // one nudge per worker per 30 min
@@ -304,6 +305,7 @@ export function recordStale(db: Database, w: StaleWorker, now: number, outcome: 
 export function staleInjections(env: Env): Injection[] {
   const { db, ev } = env
   if (!ev.session || agentOf(ev) || (ev.event !== "prompt" && ev.event !== "tool.after")) return []
+  if (wrappedThisTurn(db, ev.session, env.turn)) return []
   const m = mode(db, RULE)
   if (m === "off") return []
   const out: Injection[] = []

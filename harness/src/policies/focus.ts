@@ -10,6 +10,7 @@ import type { Injection } from "./inject.ts"
 import { NO_OBJECTIVE_LINE, objectiveLine } from "./objective.ts"
 import { agentOf } from "./staleworker.ts"
 import { q1, type Env } from "./util.ts"
+import { wrappedThisTurn } from "./wrapup.ts"
 
 export const FOCUS_EVERY = 15
 export const ROOT_FOCUS_EVERY = 40
@@ -171,6 +172,7 @@ function deliverParentAlerts(db: Database, ev: HarnessEvent, turn: number): Inje
 export function focusInjections(env: Env): Injection[] {
   const { db, ev } = env
   if (ev.event !== "tool.after" || !ev.session || isOff(db)) return []
+  if (wrappedThisTurn(db, ev.session, env.turn)) return []
   const agent = agentOf(ev)
   const parent = agent
     ? ev.session

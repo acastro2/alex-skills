@@ -16,6 +16,7 @@ import { RULES, mode, seed } from "../ledger/registry.ts"
 import { keepProcess, workstreamUpdate, worktreeNew } from "../worktree/lifecycle.ts"
 import { approveCommand } from "../worktree/command.ts"
 import type { Gh, Git } from "../worktree/merge.ts"
+import { wrapUp } from "../policies/wrapup.ts"
 import { elicitGrant, offerHarnessApply, questionToolClient } from "./confirm.ts"
 
 type Args = Record<string, unknown>
@@ -291,6 +292,52 @@ export const TOOLS: Tool[] = [
     ),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     run: (a, c) => approveCommand(c.server, c.db, { session: c.session, command: str(a, "command", true), reason: str(a, "reason") }, c.run, c.runGit),
+  },
+  {
+    name: "wrap_up",
+    description:
+      "Call once, at the end of real work, as your last step before the final reply (root sessions only; never for chat-only turns or worker sessions). Closes your open workstreams, records one `session.wrapup` journal row, silences stop/focus/stale-worker/objective nudges until Alex's next prompt (hard safety guards stay on), and returns a short Markdown overview for your final reply. Refuses while live workers or unkept processes exist; kept processes (`keep_process` keep=true) are appended to `open` automatically.",
+    inputSchema: schema(
+      {
+        summary: { type: "string", maxLength: 300, description: "Short summary of what finished (<= 300 chars)." },
+        shipped: {
+          type: "array",
+          description: "Items shipped; each needs `link` or `no_link_reason`.",
+          items: {
+            type: "object",
+            properties: {
+              what: { type: "string" },
+              link: { type: "string" },
+              no_link_reason: { type: "string" },
+            },
+            required: ["what"],
+            additionalProperties: false,
+          },
+        },
+        proof: { type: "string", description: "Verification command/check run and its observed result." },
+        open: {
+          type: "array",
+          description: "Open items left behind with an owner. Kept processes are appended automatically.",
+          items: {
+            type: "object",
+            properties: {
+              what: { type: "string" },
+              owner: { type: "string" },
+            },
+            required: ["what", "owner"],
+            additionalProperties: false,
+          },
+        },
+        later: {
+          type: "array",
+          description: "Out-of-scope follow-ups noticed along the way.",
+          items: { type: "string" },
+        },
+      },
+      ["summary", "shipped", "proof"],
+    ),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    run: (a, c) => wrapUp(c.db, c.session, a),
   },
 ]
 

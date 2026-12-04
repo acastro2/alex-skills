@@ -299,6 +299,14 @@ export function workstreamUpdate(db: Database, a: WorkstreamUpdate) {
   return { id: row.id, title: row.title, objective: row.objective, state: row.state, steps }
 }
 
+export function closeSessionWorkstreams(db: Database, session: string): string[] {
+  const rows = db
+    .query("select id from workstreams where owner_session_id = ? and coalesce(state, '') != 'done' order by updated_at, id")
+    .all(session) as { id: string }[]
+  for (const r of rows) workstreamUpdate(db, { session, workstreamId: r.id, state: "done" })
+  return rows.map((r) => r.id)
+}
+
 export function keepProcess(
   db: Database,
   a: { session: string; pid: number; command?: string; port?: number; keep: boolean },
