@@ -25,8 +25,9 @@
 .sc-tile.signal{--t:var(--signal);--l:color-mix(in oklch,var(--signal) 80%,#000);--r:color-mix(in oklch,var(--signal) 64%,#000);--d:var(--on-signal)}
 .sc-tile.ink{--t:light-dark(#2A2A2A,color-mix(in srgb,var(--surface) 94%,var(--fg)));--l:light-dark(#1B1B1B,var(--surface));--r:light-dark(#0E0E0E,var(--sunken));--o:light-dark(#141414,var(--line));--d:light-dark(#EAEAE7,var(--fg))}
 .sc-tile.sunk{--t:light-dark(var(--sunken),color-mix(in srgb,var(--line) 70%,var(--bg)));--l:light-dark(color-mix(in srgb,var(--sunken) 90%,var(--fg)),var(--soft));--r:light-dark(color-mix(in srgb,var(--sunken) 80%,var(--fg)),color-mix(in srgb,var(--soft) 80%,var(--bg)));--d:light-dark(#141414,var(--muted))}
-/* planned: an outline with nothing in it. Solid, because dashed means a boundary. */
-.sc-tile.ghost{--t:transparent;--l:transparent;--r:transparent;--o:var(--muted);--d:var(--muted)}
+/* planned: an empty block in a muted outline. Solid, because dashed means a boundary. Filled with the card surface,
+   not transparent, so the ground dots and zone borders stay behind it. */
+.sc-tile.ghost{--t:var(--surface);--l:var(--surface);--r:var(--surface);--o:var(--muted);--d:var(--muted)}
 /* status: fixed colors, and the kit prints the symbol on the block */
 .sc-tile.ok{--s:var(--ok)} .sc-tile.warn{--s:var(--warn)} .sc-tile.crit{--s:var(--crit)} .sc-tile.info{--s:var(--info)}
 .sc-tile.ok,.sc-tile.warn,.sc-tile.crit,.sc-tile.info{--t:color-mix(in oklch,var(--s) 26%,var(--pt));--l:color-mix(in oklch,var(--s) 30%,var(--pl));--r:color-mix(in oklch,var(--s) 40%,var(--pr));--o:light-dark(var(--s),var(--sc-ln))}

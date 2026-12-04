@@ -83,7 +83,7 @@ P.render=function(width,opt){
     if(i.o.move){var mvv=U(i.o.move[0],i.o.move[1],i.o.move[2]||0);b[0]=Math.min(b[0],s[0]+mvv[0]);b[1]=Math.max(b[1],s[1]+mvv[0]);b[2]=Math.min(b[2],s[2]+mvv[1]);b[3]=Math.max(b[3],s[3]+mvv[1])}
     b[0]=Math.min(b[0],s[0]);b[1]=Math.max(b[1],s[1]);b[2]=Math.min(b[2],s[2]-up);b[3]=Math.max(b[3],s[3])});
   if(b[0]>b[1])b=[0,1,0,1];
-  var sw=b[1]-b[0],uFull=Math.min(opt.maxUnit||44,avail/sw),hulls=solids.map(function(i){return hull(i.bx)});
+  var sw=b[1]-b[0],uFull=Math.min(opt.maxUnit||44,avail/sw),hulls=solids.map(function(i){return hull(i.bx)}),zhulls=hulls.concat(L.filter(function(i){return i.k==="zone"}).map(function(i){return hull(i.bx)}));
   /* label metrics */
   labels.forEach(function(i){var t=String(i.text),w,h,pr=i.o.kind==="prompt";i.pin=i.band=null;
     if(i.k==="call"){w=t.length*(i.o.cap?7.7:8);if(i.o.sub)w=Math.max(w,String(i.o.sub).length*7.3);i.w=w+4;i.h=i.o.sub?33:15}
@@ -93,7 +93,7 @@ P.render=function(width,opt){
   function zlab(i,u){var bx=i.bx,at=i.o.at||"back",p=at==="left"?U(bx[0],bx[4],bx[2]):at==="right"?U(bx[3],bx[1],bx[2]):at==="front"?U(bx[3],bx[4],bx[2]):U(bx[0],bx[1],bx[2]),w=String(i.label).length*7.7,x=p[0]*u,y=p[1]*u;
     return at==="left"?{x:x-8-w,y:y-6,w:w,h:11,tx:x-8,ty:y+3,a:"end"}:at==="right"?{x:x+8,y:y-6,w:w,h:11,tx:x+8,ty:y+3,a:"start"}:at==="front"?{x:x-w/2,y:y+6,w:w,h:11,tx:x,ty:y+15,a:"middle"}:{x:x-w/2,y:y-16,w:w,h:11,tx:x,ty:y-7,a:"middle"}}
   function grow(o,u){zones.forEach(function(i){var z=zlab(i,u);o[0]=Math.min(o[0],z.x);o[1]=Math.max(o[1],z.x+z.w);o[2]=Math.min(o[2],z.y);o[3]=Math.max(o[3],z.y+z.h)});return o}
-  function place(u){var mid=(b[0]+b[1])/2*u,sides={left:[],right:[]};
+  function place(u,az){var mid=(b[0]+b[1])/2*u,sides={left:[],right:[]};
     labels.forEach(function(i){var ax=i.a[0]*u,ay=i.a[1]*u;i.ax=ax;i.ay=ay;
       if(i.manual){var dir=i.side==="left"?-1:1,dx=i.o.dx==null?dir*30:i.o.dx,dy=i.o.dy==null?-20:i.o.dy;i.dir=dx<0||(dx===0&&dir<0)?-1:1;i.lx=i.dir>0?ax+dx:ax+dx-i.w;i.ly=ay+dy-i.h/2;return}
       var sd=i.side||(ax<mid?"left":"right");i.dir=sd==="left"?-1:1;i.cy=ay;sides[sd].push(i)});
@@ -101,17 +101,20 @@ P.render=function(width,opt){
       for(n=1;n<a.length;n++)a[n].cy=Math.max(a[n].cy,a[n-1].cy+(a[n-1].h+a[n].h)/2+10);
       for(n=0;n<a.length;n++)sh+=a[n].cy-a[n].ay;sh=a.length?sh/a.length:0;
       a.forEach(function(i){i.cy-=sh;var ya=(i.cy-i.h/2-6)/u,yb=(i.cy+i.h/2+6)/u,edge=null;
-        hulls.forEach(function(hp){var v=extent(hp,ya,yb,sg);if(v!=null&&(edge==null||sg*v>sg*edge))edge=v});
+        (az?zhulls:hulls).forEach(function(hp){var v=extent(hp,ya,yb,sg);if(v!=null&&(edge==null||sg*v>sg*edge))edge=v});
         edge=edge==null?i.ax:Math.max(sg*edge*u,sg*i.ax)*sg;i.lx=sg>0?edge+24:edge-24-i.w;i.ly=i.cy-i.h/2})});
     var o=[b[0]*u,b[1]*u,b[2]*u,b[3]*u];labels.forEach(function(i){o[0]=Math.min(o[0],i.lx);o[1]=Math.max(o[1],i.lx+i.w);o[2]=Math.min(o[2],i.ly-2);o[3]=Math.max(o[3],i.ly+i.h+2)});return grow(o,u)}
   var u=uFull,box,k,cmp=!!opt.compact&&labels.length>0;
-  if(!cmp){for(k=0;k<14;k++){box=place(u);if(box[1]-box[0]<=avail+.5)break;u=Math.max(4,u*avail/(box[1]-box[0])*0.99)}
+  /* labels clear zones as well as blocks, so no text sits on a zone's fill, unless that shrinks the drawing by more than 15% */
+  function fit(az){var v=uFull;for(k=0;k<14;k++){box=place(v,az);if(box[1]-box[0]<=avail+.5)break;v=Math.max(4,v*avail/(box[1]-box[0])*0.99)}return v}
+  var uz=fit(true),u0=fit(false),AZ=uz>=u0*0.85;
+  if(!cmp){u=AZ?uz:u0;
     if(labels.length&&opt.compact!==false&&(u<uFull*0.58||u<9))cmp=true}
   var band={top:0,bottom:0},legend=[],pins=0;
   if(cmp){u=uFull;box=[b[0]*u,b[1]*u-10,b[2]*u,b[3]*u];
     labels.forEach(function(i){i.ax=i.a[0]*u;i.ay=i.a[1]*u;if(i.k==="card"){var bn=(i.o.dy==null?-1:i.o.dy)<0?"top":"bottom";i.band=bn;i.w=Math.min(i.w,avail);if(i.o.note)i.h-=17;i.off=band[bn];band[bn]+=i.h+12}else{i.pin=++pins;legend.push({pin:i.pin,text:i.text,sub:i.o.sub})}});
     zones.forEach(function(i,n){i.zpin=String.fromCharCode(65+n);legend.push({pin:i.zpin,text:i.label,sq:1})})}
-  box=cmp?box:place(u);
+  box=cmp?box:place(u,AZ);
   var rowH=legend.some(function(i){return i.sub&&(String(i.text).length+String(i.sub).length)*7.7+44>avail})?36:22,legH=legend.length?legend.length*rowH+14:0;
   var W=width,top=band.top+maxLv*ex,H=Math.ceil(box[3]-box[2]+2*pad+top+band.bottom+legH),ox=pad+(avail-(box[1]-box[0]))/2-box[0],oy=pad-box[2]+top,uid="sc"+(++UID)+"_",ux=K*u,uy=.5*u;
   function Q(x,y,z){var p=U(x,y,z);return [+(p[0]*u+ox).toFixed(1),+(p[1]*u+oy).toFixed(1)]}
@@ -227,6 +230,7 @@ P.audit=function(width,opt){var t0=Date.now();opt=opt||{};this.render(width||960
   var seen={};L.segs.forEach(function(s){var p=s.path;if(seen[p.seq]||p.o.free)return;seen[p.seq]=1;[p.pts[0],p.pts[p.pts.length-1]].forEach(function(pt,n){var hit=S.some(function(q){var c=q.bx,m=.09;return pt[0]>=c[0]-m&&pt[0]<=c[3]+m&&pt[1]>=c[1]-m&&pt[1]<=c[4]+m&&pt[2]>=c[2]-m&&pt[2]<=c[5]+m});if(!hit)pr.push("loose end: the "+(n?"end":"start")+" of a "+p.kind+" path at "+pt.join(",")+" lands on nothing")})});
   for(i=0;i<L.lbox.length;i++){var a=L.lbox[i];for(j=i+1;j<L.lbox.length;j++){var b=L.lbox[j];if(a.i.o.group&&b.i.o.group&&a.i.o.group!==b.i.o.group)continue;if(a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h)pr.push('label clash: "'+a.i.text+'" and "'+b.i.text+'"')}
     if(a.i.k==="call"){var hit=0,gx,gy;for(gx=0;gx<=4&&!hit;gx++)for(gy=0;gy<=2&&!hit;gy++){var pt=[(a.x+a.w*gx/4-L.ox)/L.u,(a.y+a.h*gy/2-L.oy)/L.u];if(L.hulls.some(function(h){return inPoly(pt,h)}))hit=1}if(hit)pr.push('label on geometry: "'+a.i.text+'" sits on a block')}}
+  L.zl.forEach(function(z){L.lbox.forEach(function(a){if(a.x<z.x+z.w&&z.x<a.x+a.w&&a.y<z.y+z.h&&z.y<a.y+a.h)pr.push('label clash: "'+a.i.text+'" and zone name "'+z.i.label+'"; move the zone name with at')})});
   L.zl.forEach(function(a){var hit=0,gx;for(gx=0;gx<=4&&!hit;gx++){var pt=[(a.x+a.w*gx/4-L.ox)/L.u,(a.y+a.h*(gx%2)-L.oy)/L.u];if(L.hulls.some(function(h){return inPoly(pt,h)}))hit=1}if(hit)pr.push('zone label covered: "'+a.i.label+'" sits behind a block; move it with at:"left", "right" or "front"')});
   var sig=S.filter(function(s){return s.o.tone==="signal"}).length,hot={};L.segs.forEach(function(s){if(s.path.kind==="hot")hot[s.path.seq]=1});hot=Object.keys(hot).length;
   if(sig>1)wn.push(sig+" signal blocks; the rule is one");if(hot>1)wn.push(hot+" live paths; the rule is one");
