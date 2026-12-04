@@ -39,13 +39,18 @@ Window: <cursor ISO time> to now.
 3. chat_message_search query "*", sender = me, same window, all pages.
 4. For my 1:1 chats with my manager and my skip-level, and any group chat with both: read_resource
    teams:///chats/<id>/messages for full bodies (search summaries are cut at ~250 chars).
-5. outlook_email_search recipient = me, afterDateTime = window start, all pages; skip mail from outside
-   the company domain and automated alerts.
+5. outlook_email_search recipient = me, sender = <company domain>, afterDateTime = window start, all
+   pages. Search by the company sender domain, never recipient alone: recipient alone returns 1,000+
+   AWS SNS / Inspector alerts a day and stops at offset 1000 (2026-12-04). Skip invites and broadcasts.
 6. outlook_email_search sender = me, same window.
-Return ONLY a JSON array, one object per message: {"source": "teams"|"mail", "thread": chatId or
+Keep ONLY messages that ask me to do, answer, decide or provide something, or where I commit to do
+something for someone, plus my own later replies in those threads. Return ONLY a JSON array, one object per message: {"source": "teams"|"mail", "thread": chatId or
 conversationId, "time": createdDateTime, "from": display name, "from_me": bool, "text": full body,
 verbatim, "url": webUrl or webLink}. No summary, no commentary.
 ```
+
+Add this to the end of the brief: "Also return `gaps`: what you could not read, and why."
+Expect several minutes: the first run (a two-day window) took more than 10, mostly mail paging.
 
 If the reply is not a JSON array, or says the connector is not signed in, write
 `m365: unavailable — <reason>` in the coverage report and leave the cursor where it is.
