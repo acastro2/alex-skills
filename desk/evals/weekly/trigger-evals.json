@@ -36,10 +36,6 @@
     "should_trigger": true
   },
   {
-    "query": "pull my latest Teams chats and mail into the raw store",
-    "should_trigger": false
-  },
-  {
     "query": "what did we decide about the Jira migration last month",
     "should_trigger": false
   },
