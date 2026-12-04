@@ -1,27 +1,19 @@
 # HANDOFF: alex-skills
 
-Updated: 2026-11-25 15:20 CST, HEAD 0b996f8 (harness live on the VM)
+Updated: 2026-12-04 17:30 CST, desk consolidation
 
-## gather Slack
+## desk (gather, bard, weekly-report and projects-curator folded in)
 
-State: committed and pushed to main (2026-11-20). Trigger evals 16/16 (2 new Slack cases, workspace `~/.agents/skill-workspace/alex-skills/gather/triggers-slack-1`). The runner also sweeps OpenCode sessions whose `directory` equals its run folder exactly, at the first call and at run end. gather has a `slack` source: `opencode run --agent gather-slack` in `~/.gather/run-opencode`, model `claude-agent/haiku`, then `opencode-go/deepseek-v4.1-flash#high`. Spec: `docs/specs/gather-slack.md`. bard reads `raw/slack/` through the gather lane, and its native Slack lane is only the fallback. Live 2026-11-20: `slack: fetched 74 calls, 850 items` over 7 days; no session left in opencode.db and no `~/.claude/projects` folder. Tests 158 passed, `check.sh` 193/193, pre-commit passes.
+State (2026-12-04): one `desk` skill with three pillars: TODO (`references/todo.md`, promise store `desk/scripts/desk.py`, Slack canvas F0CPH9AAXR9), project management (`references/pm-*.md`, weekly email in `scripts/weekly/`), lessons (`references/lessons*.md`, the old bard). `gather` and `bard` are deleted (`9c58df7`); mail, Teams and calendar come through one `ask-claude` call per desk run. `Todo.md` is archived in the vault as `Todo (archived 2026-12).md`; promises live in `<vault>/Desk/promises.json`. The weekly collector reads that store, and its PR searches split any range that fills GitHub's 200-row page (the team merges about 170 PRs a day, so a one-page search missed Mon to Wed in W49). Spec: `docs/specs/desk.md`.
 
 Next:
-1. The first real `/gather` run sets the slack cursor (7 days back). Runs at 17:15 and 17:37 UTC on 11-20 logged `no slack user id` and `call mismatch`; both are fixed, so the next run clears them.
+1. Email redesign to the Ops Console style: subtask branch `desk-email-ops-console`, not merged; Alex reviews the screenshot first.
 
 Gotchas and dead ends:
-- Cursor models get no MCP tools through OpenCode ("Tool not found").
-- OpenCode reports parallel tool calls in completion order, not request order (live 2026-11-20: a 7-day run failed `call mismatch`). Slack rounds match each call to its request by exact tool and args; `claude -p` rounds keep the positional match.
-- Rewriting `opencode.jsonc` right before `opencode run` gives "Agent not found": write the config once.
-- `claude-agent` saves Claude Code sessions under `~/.claude/projects/<cwd>`: gather removes that folder after each attempt.
-- `slack_read_user_profile` with `concise` has no `User ID:` line: use `detailed`.
-
-## bard ideas and specs
-
-State: ideas committed in `bef3ffe`; specs added 2026-11-22 (this commit). `/bard spec <idea>` writes `type: spec` notes to `Bard/Specs/` (`bard/references/specs.md`): decision rounds through the question tool first, then a decisions table plus the ticket-writer six sections, then a `reviewer` self-review. Ideas gained status `specced` and a `spec:` back-link. The live `Bard.base` has Ideas and Specs views. Checks 2026-11-22: `check.sh` 12/12, `pre-commit` clean, triggers 17/17 (2 runs each, precision and recall 1.0); results in `~/.agents/skill-workspace/alex-skills/bard/specs-iter1/`.
-
-Next:
-1. None open. The spec workflow itself (question rounds, self-review) has no automated eval: `claude -p` cannot answer question prompts.
+- GitHub search allows 30 calls a minute; the collector runs 2 at a time and waits 20 s on "rate limit". A full run takes a few minutes.
+- The weekly subject is `<team>: W49 (Alex week 4) Recap` by design (Greg replied to W47 with that subject).
+- Outlook on the web cannot take a scripted paste cleanly (literal `\n`, dark-mode repaint). Open the HTML in a browser tab (about:blank plus document.write) and let Alex copy it.
+- Graph device-code login is blocked by the tenant ("no access"); `osascript` exists only on the Mac.
 
 ## coding skill (was code-rules)
 
