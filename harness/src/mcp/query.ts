@@ -1,0 +1,66 @@
+// harness_query: read the ledger through fixed reports. Agents may not open ledger.db (rule ledger-write):
+// a sqlite3 session can reopen it writable or run `.shell`. These reports are SELECTs with bound parameters,
+// never raw SQL, never the tokens table, and every text column goes through scrub().
+import type { Database } from "bun:sqlite"
+import { scrub } from "../ledger/journal.ts"
+
+export const REPORTS = ["verdicts", "rule_hits", "session"] as const
+export type Report = (typeof REPORTS)[number]
+
+const DAY = 86_400_000
+const MAX_ROWS = 200
+const TEXT_CAP = 600
+
+const clip = (v: unknown) => (typeof v === "string" ? scrub(v).slice(0, TEXT_CAP) : v)
+const clean = (rows: Record<string, unknown>[]) => rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, clip(v)])))
+
+export interface QueryArgs {
+  report: string
+  days?: number
+  target_session?: string
+  rule?: string
+  limit?: number
+}
+
+export function query(db: Database, a: QueryArgs, now = Date.now()): Record<string, unknown> {
+  const report = a.report as Report
+  if (!REPORTS.includes(report)) throw new Error(`report must be one of: ${REPORTS.join(", ")}`)
+  const days = Math.min(Math.max(Math.floor(a.days ?? 14), 1), 90)
+  const since = now - days * DAY
+  const limit = Math.min(Math.max(Math.floor(a.limit ?? 50), 1), MAX_ROWS)
+
+  if (report === "verdicts") {
+    // One row per worker model (with its effort variant) and verify verdict. A worker with no bundle shows verdict null.
+    const rows = db
+      .query(
+        `select w.model, b.verdict, count(*) as n
+           from workers w join sessions s on s.id = w.parent_session_id
+           left join bundles b on b.worker_id = w.id
+          where s.started_at >= ?
+          group by w.model, b.verdict order by w.model, n desc`,
+      )
+      .all(since) as Record<string, unknown>[]
+    return { report, days, rows: clean(rows) }
+  }
+
+  if (report === "rule_hits") {
+    const rows = db
+      .query(
+        `select rule_id, outcome, count(*) as n from journal
+          where rule_id is not null and time >= ? and (? is null or rule_id = ?)
+          group by rule_id, outcome order by n desc limit ?`,
+      )
+      .all(since, a.rule ?? null, a.rule ?? null, limit) as Record<string, unknown>[]
+    return { report, days, rows: clean(rows) }
+  }
+
+  // session: the newest journal rows of one session, oldest first.
+  if (!a.target_session) throw new Error("report session needs target_session")
+  const rows = db
+    .query(
+      `select * from (select seq, time, turn, event, rule_id, outcome, reason, data_json from journal
+          where session_id = ? order by seq desc limit ?) order by seq`,
+    )
+    .all(a.target_session, limit) as Record<string, unknown>[]
+  return { report, target_session: a.target_session, rows: clean(rows) }
+}

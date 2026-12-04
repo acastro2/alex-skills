@@ -17,6 +17,7 @@ import { keepProcess, workstreamUpdate, worktreeNew } from "../worktree/lifecycl
 import { approveCommand } from "../worktree/command.ts"
 import type { Gh, Git } from "../worktree/merge.ts"
 import { wrapUp } from "../policies/wrapup.ts"
+import { query, REPORTS } from "./query.ts"
 import { elicitGrant, offerHarnessApply, questionToolClient } from "./confirm.ts"
 
 type Args = Record<string, unknown>
@@ -188,6 +189,24 @@ export const TOOLS: Tool[] = [
         integrity: integrity(c.db),
       }
     },
+  },
+  {
+    name: "harness_query",
+    description:
+      "Read the ledger through fixed reports; never raw SQL, never grant tokens, text scrubbed. verdicts: worker verify verdicts per model and effort. rule_hits: guard hits per rule and outcome. session: the newest journal rows of one session.",
+    inputSchema: schema(
+      {
+        report: { type: "string", enum: [...REPORTS] },
+        days: { type: "integer", minimum: 1, maximum: 90, description: "Look-back window for verdicts and rule_hits. Default 14." },
+        rule: { type: "string", description: "rule_hits: only this rule id" },
+        target_session: { type: "string", description: "session: the session id to read" },
+        limit: { type: "integer", minimum: 1, maximum: 200, description: "Most rows. Default 50." },
+      },
+      ["report"],
+    ),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    run: (a, c) =>
+      query(c.db, { report: str(a, "report") ?? "", days: int(a, "days"), rule: str(a, "rule"), target_session: str(a, "target_session"), limit: int(a, "limit") }),
   },
   {
     name: "verify",
