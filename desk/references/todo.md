@@ -32,17 +32,21 @@ in Slack.
    --kind slack|teams|mail|jira|github|meeting [--due YYYY-MM-DD]`. `who` is the person waiting (for a
    promise, the person promised). Set `--due` only from words in the source ("by Friday", a meeting date);
    never invent one. A repeat of the same link returns the existing promise: that is the dedupe.
-5. **Close pass.** For each open promise (`desk.py list`), look for evidence since it was filed: Alex's
+5. **Ticks first.** `slack_read_canvas` the canvas (`canvas_id` in `state.json`). Every line that reads
+   `* [x]` is Alex closing it by hand: match it to the open promise by its `source` link and run
+   `desk.py close <id> --evidence "ticked in the canvas"`. Do this before step 6 rewrites the canvas, or the
+   tick is lost and the promise comes back.
+6. **Close pass.** For each open promise (`desk.py list`), look for evidence since it was filed: Alex's
    reply in the same thread (Set R above), the PR merged (`gh pr view --json state`), the Jira item in a
    done status. Found → `desk.py close <id> --evidence "<what and where>"`. Not found → leave it.
-6. **Rewrite the canvas.** `desk.py canvas` prints the content. First run: `slack_create_canvas` with title
+7. **Rewrite the canvas.** `desk.py canvas` prints the content. First run: `slack_create_canvas` with title
    `Desk — promises`, then `desk.py canvas-id <id>`. Every later run: `slack_read_canvas` for fresh section
    ids, then one `slack_update_canvas` call that deletes every body section and appends the new content.
    Never create a second canvas: the list lives in one place and never piles up.
-7. **Due DM, at most one a day.** `desk.py due --mark` lists open promises due today or overdue that were not
+8. **Due DM, at most one a day.** `desk.py due --mark` lists open promises due today or overdue that were not
    DMed today. If any: one `slack_send_message` to Alex's own DM (`channel_id` = his user id) with one line
    each and the canvas link. Slack tools cannot edit or delete a message, so never send more than this one.
-8. **Set the cursors** for every source read in full. Report: coverage lines, promises added, closed, the
+9. **Set the cursors** for every source read in full. Report: coverage lines, promises added, closed, the
    Now count, and every `Jev unsure` line.
 
 ## Open risk
@@ -58,5 +62,5 @@ the channel). Before you resend after a 429, read the DM with `slack_read_channe
 
 Run only when Alex asks. Read the open lines of `<vault>/Todo.md`. Keep a line only when it names a person
 waiting or promised, and carries a source link (the board's breadcrumb). For each kept line, check the source
-for an answer (step 3 and step 5). Show Alex the kept list and the dropped count in one review message, file
+for an answer (step 3 and step 6). Show Alex the kept list and the dropped count in one review message, file
 what he approves, then rename `Todo.md` to `Todo (archived 2026-12).md`. Never delete it.
