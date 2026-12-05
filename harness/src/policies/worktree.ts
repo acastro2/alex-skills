@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { dirname, resolve, sep } from "node:path"
 import { mode } from "../ledger/registry.ts"
 import { parse } from "../shell/parse.ts"
-import { cdDir } from "../proof/gate.ts"
+import { cdDir, isChainedDocCommit } from "../proof/gate.ts"
 import { register, worktreesRoot } from "../worktree/lifecycle.ts"
 import { allow, git, hit, q1, type Env, type Out } from "./util.ts"
 
@@ -56,7 +56,10 @@ function gitWriteDirs(command: string, cwd: string): string[] {
       else if (GIT_OPT_WITH_ARG.has(a[i])) i++
       else if (!a[i].startsWith("-")) break
     }
-    if (GIT_WRITES.has(a[i])) dirs.push(dir)
+    if (GIT_WRITES.has(a[i])) {
+      if (a[i] === "commit" && isChainedDocCommit(P, n, dir, cwd)) continue
+      dirs.push(dir)
+    }
   }
   return dirs
 }
