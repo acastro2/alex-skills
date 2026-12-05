@@ -23,7 +23,7 @@ export interface Parsed {
   redirectDirs: Dirs[] // same for each redirect
   decodedShell: boolean // decoded text (base64 -d, xxd -r, openssl enc -d) is fed to a shell
   cwd: Dirs // parser state: the cd chain at the current point of the scan
-  inline: Array<{ code: string; dirs: Dirs }> // heredoc bodies an interpreter reads as its program
+  inline: Array<{ code: string; dirs: Dirs; interp?: string }> // heredoc bodies an interpreter reads as its program
   nest: number // parser state: how many interpreter-in-interpreter levels are open
   codes: Code[] // every interpreter program seen, one-liners and stdin bodies
   opaque: string[] // reasons the line runs something the parser cannot see (a variable command word, a pipe into a shell ...)
@@ -273,6 +273,63 @@ function readsProgramFromStdin(c: string[]): boolean {
   if (SHELLS.has(c[0])) return shellReadsStdin(c)
   if (INTERP_CODE.test(c[0])) return interpReadsStdin(c)
   return false
+}
+
+// The script file argument a shell, source/., or interpreter executes, or null when it runs inline code or stdin.
+function scriptArg(c: string[]): string | null {
+  const prog = c[0]
+  const args = c.slice(1)
+  if (prog === "source" || prog === ".") {
+    const k = args[0] === "--" ? 1 : 0
+    return args[k] ?? null
+  }
+  if (SHELLS.has(prog)) {
+    for (let k = 0; k < args.length; k++) {
+      const w = args[k]
+      if (w === "--") return args[k + 1] ?? null
+      if (/^-[a-zA-Z]*[cn][a-zA-Z]*$/.test(w)) return null
+      if (w === "-o" || w === "+o") k++
+      else if (w === "-" || w === "-s" || w.startsWith("-") || w.startsWith("+")) continue
+      else return w
+    }
+    return null
+  }
+  if (INTERP_CODE.test(prog)) {
+    const valueFlag = /^(?:python[\d.]*)$/.test(prog) ? /^-[WX]$/ : /^-(?:I|r|M|C|e)$/
+    for (let k = 0; k < args.length; k++) {
+      const w = args[k]
+      if (w === "--") return args[k + 1] ?? null
+      if (w === "-") return null
+      if (w === "run" && (prog === "bun" || prog === "deno")) continue
+      if (INLINE_FLAG.test(w) || w === "-m" || w === "--eval" || w === "--print" || w === "-f") return null
+      if (valueFlag.test(w)) k++
+      else if (!w.startsWith("-")) return w
+    }
+  }
+  return null
+}
+
+const PARAM_TRIM = /^\$\{([A-Za-z_][A-Za-z0-9_]*)(##?|%%?)([^}$`\n]+)\}/
+const PARAM_TRIM_WHOLE = /^\$\{([A-Za-z_][A-Za-z0-9_]*)(##?|%%?)([^}$`\n]+)\}$/
+
+// Evaluate POSIX ${var#pat}, ${var##pat}, ${var%pat}, ${var%%pat} on a known value.
+function trimParam(val: string, op: string, pat: string): string {
+  if (pat.length > 64 || val.length > 512) return val
+  let stars = 0
+  for (const ch of pat) if (ch === "*" && ++stars > 4) return val
+  const re = new RegExp(
+    "^" + pat.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[\\s\\S]*").replace(/\?/g, "[\\s\\S]") + "$",
+  )
+  if (op === "#") {
+    for (let k = 0; k <= val.length; k++) if (re.test(val.slice(0, k))) return val.slice(k)
+  } else if (op === "##") {
+    for (let k = val.length; k >= 0; k--) if (re.test(val.slice(0, k))) return val.slice(k)
+  } else if (op === "%") {
+    for (let k = val.length; k >= 0; k--) if (re.test(val.slice(k))) return val.slice(0, k)
+  } else if (op === "%%") {
+    for (let k = 0; k <= val.length; k++) if (re.test(val.slice(k))) return val.slice(0, k)
+  }
+  return val
 }
 
 function closeTick(line: string, from: number): number {
@@ -598,17 +655,28 @@ function scan(line: string, out: Parsed, depth: number): void {
     out.redirects.push(w)
     out.redirectDirs.push(out.cwd)
   }
-  // `$x` or `${x}` at line[i]: the value when the line assigned it earlier, else the text as written. Returns the next index.
+  // `$x`, `${x}`, or `${x#pat}` / `${x%pat}` at line[i]: the value when the line assigned it earlier, else the text as written.
   const putVar = (quoted: boolean): number => {
-    const m = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/.exec(line.slice(i, i + 128))
-    if (!m) {
-      cur += "$"
-      inWord = true
-      return i + 1
+    const slice = line.slice(i, i + 128)
+    let matchedLen = 0
+    let v: string | undefined
+    const m = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/.exec(slice)
+    if (m) {
+      matchedLen = m[0].length
+      v = out.vars.get(m[1] ?? m[2])
+    } else {
+      const tm = PARAM_TRIM.exec(slice)
+      if (tm && out.vars.has(tm[1])) {
+        matchedLen = tm[0].length
+        v = trimParam(out.vars.get(tm[1])!, tm[2], tm[3])
+      } else {
+        cur += "$"
+        inWord = true
+        return i + 1
+      }
     }
-    const v = out.vars.get(m[1] ?? m[2])
     if (v === undefined) {
-      cur += m[0]
+      cur += slice.slice(0, matchedLen)
       inWord = true
     } else if (quoted || !/\s/.test(v)) {
       if (quoted || v !== "") {
@@ -623,31 +691,49 @@ function scan(line: string, out: Parsed, depth: number): void {
         inWord = true
       })
     }
-    return i + m[0].length
+    return i + matchedLen
   }
   // `a=b` as a whole command sets a variable, when its value is literal. `export a=b` too.
   const recordAssigns = (words: string[]) => {
     let k = 0
+    while (k < words.length && RESERVED.has(words[k])) k++
+    if (k >= words.length) return
     // `for x in a b c`: x holds one of the words. Fine as a command word when none of them is a program the rules watch.
-    if (words[0] === "for" && words[2] === "in") {
-      const vals = words.slice(3)
-      if (vals.length && vals.every((v) => !/[$`]/.test(v))) out.loops.set(words[1], vals)
-      else out.loops.delete(words[1])
+    if (words[k] === "for" && words[k + 2] === "in") {
+      const vals = words.slice(k + 3)
+      const vname = words[k + 1]
+      if (vals.length && vals.every((v) => !/[$`]/.test(v))) out.loops.set(vname, vals)
+      else out.loops.delete(vname)
       // Values that are paths, or the answer of a lookup (`for p in $(ls -d venv/*/bin/python)`): files to run, not names like `rm`.
       const pathLike = (v: string) => {
         const lead = /^(?:\$\(|`)\s*([\w./-]+)/.exec(v)?.[1]
         return v.replace(/\$\([^)]*\)/g, "").includes("/") || (lead !== undefined && LOOKUP.has(baseName(lead)))
       }
-      if (vals.length && !out.loops.has(words[1]) && vals.every(pathLike)) out.tame.add(words[1])
-      else out.tame.delete(words[1])
+      if (vals.length && !out.loops.has(vname) && vals.every(pathLike)) out.tame.add(vname)
+      else out.tame.delete(vname)
       return
     }
-    if (DECLARE.has(words[0])) while (++k < words.length && words[k].startsWith("-"));
-    else if (!words.every((w) => ASSIGN_SIMPLE.test(w))) return
+    if (DECLARE.has(words[k])) while (++k < words.length && words[k].startsWith("-"));
+    else if (!words.slice(k).every((w) => ASSIGN_SIMPLE.test(w))) return
     for (; k < words.length; k++) {
       const m = ASSIGN_SIMPLE.exec(words[k])
       if (!m) continue
       const [, name, plus, val] = m
+      const tm = !plus ? PARAM_TRIM_WHOLE.exec(val) : null
+      if (tm && out.loops.has(tm[1])) {
+        out.vars.delete(name)
+        out.loops.set(name, out.loops.get(tm[1])!.map((v) => trimParam(v, tm[2], tm[3])))
+        out.tame.delete(name)
+        continue
+      }
+      out.loops.delete(name)
+      if (tm && out.vars.has(tm[1])) {
+        const resolved = trimParam(out.vars.get(tm[1])!, tm[2], tm[3])
+        out.vars.set(name, resolved)
+        if (resolved.includes("/")) out.tame.add(name)
+        else out.tame.delete(name)
+        continue
+      }
       if (/[$`]/.test(val)) out.vars.delete(name)
       else out.vars.set(name, (plus ? (out.vars.get(name) ?? "") : "") + val)
       // A path (`$PWD/venv/bin/python`) or the answer of a lookup (`$(mise which bun)`) is a file to run, not a name like `rm`.
@@ -661,7 +747,7 @@ function scan(line: string, out: Parsed, depth: number): void {
   const feed = (text: string, interp: string | null) => {
     if (interp === null) scan(text, out, depth + 1)
     else {
-      out.inline.push({ code: text, dirs: out.cwd })
+      out.inline.push({ code: text, dirs: out.cwd, interp })
       out.codes.push({ interp, code: text, dirs: out.cwd, oneLiner: false })
       scanInline(text, interp, out, depth)
     }
@@ -672,7 +758,8 @@ function scan(line: string, out: Parsed, depth: number): void {
     const shellLike = SHELLS.has(prog) || prog === "source" || prog === "."
     if (!shellLike && !INTERP_CODE.test(prog)) return
     const interp = shellLike ? null : prog
-    const procArg = c.slice(1).some((a) => STDIN_FILE.test(a))
+    const script = scriptArg(c)
+    const procArg = script !== null && STDIN_FILE.test(script)
     const stdin = prog !== "source" && prog !== "." && readsProgramFromStdin(c)
     const procIn = segIn !== null && STDIN_FILE.test(segIn)
     if (procArg || (stdin && procIn)) {
@@ -723,12 +810,12 @@ function scan(line: string, out: Parsed, depth: number): void {
   // An interpreter with no script argument reads its program from stdin: the body is its inline code.
   const flushDocs = () => {
     if (docs.length) {
-      const interp = out.commands.slice(lineCmd).find((c) => INTERP_CODE.test(c[0]) && c.slice(1).every((a) => a.startsWith("-")))
+      const interp = out.commands.slice(lineCmd).find((c) => INTERP_CODE.test(c[0]) && interpReadsStdin(c))
       // A body read by an interpreter is its code (below), not shell text, even when a shell runs later on the same line.
       if (!interp && out.programs.slice(lineProg).some((p) => SHELLS.has(p))) for (const d of docs) scan(d, out, depth + 1)
       if (interp)
         for (const d of docs) {
-          out.inline.push({ code: d, dirs: out.cwd })
+          out.inline.push({ code: d, dirs: out.cwd, interp: interp[0] })
           scanInline(d, interp[0], out, depth)
         }
     }
@@ -793,7 +880,9 @@ function scan(line: string, out: Parsed, depth: number): void {
     } else if (c === "$" && line[i + 1] === '"') {
       i++ // locale quoting $"..." is a plain double-quoted string
     } else if (c === "$" && line[i + 1] === "{") {
-      if (/^\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(line.slice(i, i + 130))) i = putVar(false)
+      const slice = line.slice(i, i + 130)
+      const tm = PARAM_TRIM.exec(slice)
+      if (/^\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(slice) || (tm && out.vars.has(tm[1]))) i = putVar(false)
       else {
         // ${(f)"$(cmd)"}, ${x:-$(cmd)}: find the real closing brace, and scan the substitutions inside as commands.
         const end = braceEnd(line, i)

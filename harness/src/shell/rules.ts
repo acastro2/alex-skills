@@ -126,14 +126,14 @@ function pathDenied(p: string, globbed: boolean, ctx: ShellCtx): boolean {
   return true
 }
 
-// A symlink under scratch is the tree it points to when the path ends in a slash (`rm -rf link/`, `link/*`): check both.
+// A symlink under scratch is the tree it points to when the path ends in a slash (`rm -rf link/`, `link/.`, `link/*`): check both.
 function targetDenied(raw: string, ctx: ShellCtx, cwd: string | null = ctx.cwd): boolean {
   const p = resolveTarget(raw, ctx, cwd)
   if (p === null) return true
   const e = expand(raw, ctx)
   const globbed = globPrefix(e) !== e
   if (pathDenied(p, globbed, ctx)) return true
-  const r = realOf(p, globPrefix(e).endsWith("/"))
+  const r = realOf(p, /(?:\/|\/\.)$/.test(globPrefix(e)))
   return r !== p && pathDenied(r, globbed, ctx)
 }
 
@@ -170,9 +170,128 @@ function rsyncTargets(args: string[]): string[] | null {
 // Interpreter inline code that deletes a tree: python shutil.rmtree, perl rmtree/remove_tree, ruby FileUtils.rm_rf,
 // node/bun rmSync/rm/rmdirSync with `recursive`. A literal first argument gets the rm -rf allowlist; anything else is outside.
 const RM_ALWAYS = /(?:shutil\.rmtree|\brmtree|\bremove_tree|FileUtils\.(?:rm_rf|rm_r|rmtree|remove_dir|remove_entry(?:_secure)?)|\brm_rf)\s*\(?\s*/g
+const RM_PY = /(?:shutil\.rmtree|\brmtree)\s*\(/g
+const RM_PERL = /\b(?:rmtree|remove_tree)\s*\(?\s*/g
+const RM_RUBY = /(?:FileUtils\.(?:rm_rf|rm_r|rmtree|remove_dir|remove_entry(?:_secure)?)|\brm_rf)\s*\(?\s*/g
 const RM_NODE = /\b(?:rmSync|rmdirSync|rm|rmdir)\s*\(/g
 const RECURSIVE_ON = /recursive['"]?\s*:\s*(?!false|0\b)/
 const LITERAL_ARG = /^\s*[rbfuRBFU]{0,2}(['"`])([^'"`$\\{]*)\1\s*(?:[,)\]};]|$)/
+const EXEC_CALL_BEFORE = /\b(?:eval|exec|Function)\s*\(\s*$/
+const REGEX_PREV = /[=(,[!&|?:;{}\n~^+\-*%]/
+
+// Replaces comments and string literals with spaces (preserving length and indices) so delete-call
+// scans only match live code, not source text inside s.replace('''...''') or comments.
+// Leaves direct string arguments to eval(/exec(/Function( visible so code-in-string bypasses stay caught.
+function maskCode(code: string, interp: string): string {
+  const isJs = /^(?:node|nodejs|bun|deno)$/.test(interp)
+  const isPy = /^python/.test(interp)
+  const isHash = isPy || /^(?:perl|ruby|php|)$/.test(interp)
+  const isSlash = isJs || interp === "php" || interp === ""
+  const out: string[] = []
+  const n = code.length
+  let i = 0
+  let lastNonWs = ""
+  while (i < n) {
+    const c = code[i]
+    if ((isHash && c === "#") || (isSlash && c === "/" && code[i + 1] === "/")) {
+      const end = code.indexOf("\n", i)
+      const to = end < 0 ? n : end
+      out.push(" ".repeat(to - i))
+      i = to
+      continue
+    }
+    if (isSlash && c === "/" && code[i + 1] === "*") {
+      const end = code.indexOf("*/", i + 2)
+      const to = end < 0 ? n : end + 2
+      out.push(" ".repeat(to - i))
+      i = to
+      continue
+    }
+    if (isJs && c === "/" && code[i + 1] !== "/" && code[i + 1] !== "*" && (lastNonWs === "" || REGEX_PREV.test(lastNonWs))) {
+      let j = i + 1
+      let inClass = false
+      let closed = false
+      while (j < n && code[j] !== "\n" && code[j] !== "\r") {
+        if (code[j] === "\\") j += 2
+        else if (code[j] === "[") {
+          inClass = true
+          j++
+        } else if (code[j] === "]" && inClass) {
+          inClass = false
+          j++
+        } else if (code[j] === "/" && !inClass) {
+          j++
+          closed = true
+          break
+        } else j++
+      }
+      if (closed) {
+        out.push(" ".repeat(j - i))
+        lastNonWs = "/"
+        i = j
+        continue
+      }
+    }
+    if (c === "'" || c === '"' || (c === "`" && !isPy)) {
+      const triple = isPy && c !== "`" && code.startsWith(c.repeat(3), i)
+      const close = triple ? c.repeat(3) : c
+      const canSpan = triple || c === "`"
+      const interpBraces = c === "`" ? "tpl" : isPy && /(?:^|[^A-Za-z0-9_])[rRbBuU]?[fF][rRbBuU]?$/.test(code.slice(Math.max(0, i - 3), i)) ? "fstr" : null
+      let j = i + close.length
+      let seg = ""
+      while (j < n && !code.startsWith(close, j)) {
+        if (code[j] === "\\" && j + 1 < n) {
+          seg += "  "
+          j += 2
+        } else if (!canSpan && code[j] === "\n") break
+        else if (
+          (interpBraces === "tpl" && code[j] === "$" && code[j + 1] === "{") ||
+          (interpBraces === "fstr" && code[j] === "{" && code[j + 1] !== "{")
+        ) {
+          const openAt = interpBraces === "tpl" ? j + 1 : j
+          let depth = 0
+          let k = openAt
+          while (k < n) {
+            if (code[k] === "{") depth++
+            else if (code[k] === "}" && --depth === 0) {
+              k++
+              break
+            }
+            k++
+          }
+          seg += (interpBraces === "tpl" ? " " : "") + code.slice(openAt, k)
+          j = k
+        } else {
+          seg += " "
+          j++
+        }
+      }
+      const closed = code.startsWith(close, j)
+      const end = closed ? j + close.length : j
+      const before = code.slice(Math.max(0, i - 32), i)
+      if (EXEC_CALL_BEFORE.test(before)) out.push(code.slice(i, end))
+      else out.push(" ".repeat(close.length) + seg + (closed ? " ".repeat(close.length) : ""))
+      lastNonWs = c
+      i = end
+      continue
+    }
+    out.push(c)
+    if (!/\s/.test(c)) lastNonWs = c
+    i++
+  }
+  return out.join("")
+}
+
+function deletePatterns(interp: string): ReadonlyArray<readonly [RegExp, boolean]> {
+  if (/^python/.test(interp)) return [[RM_PY, false]]
+  if (/^(?:node|nodejs|bun|deno)$/.test(interp)) return [[RM_NODE, true]]
+  if (interp === "perl") return [[RM_PERL, false]]
+  if (interp === "ruby") return [[RM_RUBY, false]]
+  return [
+    [RM_ALWAYS, false],
+    [RM_NODE, true],
+  ]
+}
 
 function callArgs(code: string, from: number): string {
   let depth = 1
@@ -183,9 +302,10 @@ function callArgs(code: string, from: number): string {
   return code.slice(from)
 }
 
-function codeDeletes(code: string, ctx: ShellCtx, cwd: string | null): boolean {
-  for (const [re, needsRecursive] of [[RM_ALWAYS, false], [RM_NODE, true]] as const) {
-    for (const m of code.matchAll(re)) {
+function codeDeletes(code: string, ctx: ShellCtx, cwd: string | null, interp = ""): boolean {
+  const masked = maskCode(code, interp)
+  for (const [re, needsRecursive] of deletePatterns(interp)) {
+    for (const m of masked.matchAll(re)) {
       const start = m.index + m[0].length
       if (needsRecursive && !RECURSIVE_ON.test(callArgs(code, start))) continue
       const lit = LITERAL_ARG.exec(code.slice(start))
@@ -199,14 +319,14 @@ function recursiveDelete(P: Parsed, ctx: ShellCtx): boolean {
   for (const [n, c] of P.commands.entries()) {
     const args = c.slice(1)
     const cwd = effectiveCwd(P.dirs[n], ctx)
-    if (INTERP_CODE.test(c[0]) && args.some((a) => INLINE_FLAG.test(a)) && codeDeletes(args.join("\n"), ctx, cwd)) return true
+    if (INTERP_CODE.test(c[0]) && args.some((a) => INLINE_FLAG.test(a)) && codeDeletes(args.join("\n"), ctx, cwd, c[0])) return true
     const targets = c[0] === "rm" ? rmTargets(args) : c[0] === "find" ? findTargets(args) : c[0] === "rsync" ? rsyncTargets(args) : null
     if (targets === null) continue
     // No visible target (for example `xargs rm -rf`): the real targets are unknown.
     if (targets.length === 0 || targets.some((t) => targetDenied(t, ctx, cwd))) return true
   }
   // A heredoc body an interpreter reads from stdin is inline code too.
-  return P.inline.some((b) => codeDeletes(b.code, ctx, effectiveCwd(b.dirs, ctx)))
+  return P.inline.some((b) => codeDeletes(b.code, ctx, effectiveCwd(b.dirs, ctx), b.interp ?? ""))
 }
 
 // ---- git ----
