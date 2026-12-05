@@ -1299,6 +1299,8 @@ function isBoundedCursorBgLauncher(P: Parsed, line: string): boolean {
   return true
 }
 
+const LOOP_OR_TIMEOUT_HINT = /\b(?:for|while|until|timeout)\b/
+
 function longWait(P: Parsed, line: string, ctx: ShellCtx): boolean {
   if (isBoundedCursorBgLauncher(P, line)) return false
   if (P.programs.includes("watch")) return true
@@ -1309,7 +1311,7 @@ function longWait(P: Parsed, line: string, ctx: ShellCtx): boolean {
     }
     if (isWatcherCmd(c)) return true
   }
-  if ((P.programs.includes("sleep") || P.programs.includes("timeout")) && scanLoopsAndTimeouts(line)) return true
+  if ((P.programs.includes("sleep") || P.programs.includes("timeout")) && LOOP_OR_TIMEOUT_HINT.test(line) && scanLoopsAndTimeouts(line)) return true
   return false
 }
 
