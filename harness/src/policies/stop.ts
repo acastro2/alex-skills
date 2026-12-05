@@ -122,7 +122,7 @@ function hasShellFence(text: string): boolean {
 const COPY_CMD = /`[^`\n]+`|(?:^|\n)\s*(!\s*|\$\s*)?(gh|git|curl)\s/m
 const HAND_CMD = /\b(run this|please run|you (need to|must|should) run|run (it|the following|these) yourself)\b/i
 const HUMAN_ONLY_STEP =
-  /\b(HARNESS-OK|log ?in|sign ?in|2fa|mfa|passkey|captcha|your (call|decision|tap)|decision|decide|which (one|option|approach)|prefer|(?:main|local)\s+checkout|on (?:the|your) Mac|rotate\b[^\n.!?]{0,30}\b(?:key|secret|token|password|credential))\b/i
+  /\b(HARNESS-OK|log ?in|sign ?in|2fa|mfa|passkey|captcha|your (call|decision|tap)|decision|decide|which (one|option|approach)|prefer|on (?:the|your) Mac|rotate\b[^\n.!?]{0,30}\b(?:key|secret|token|password|credential))\b/i
 const SELF_DO_CMD = /\b(?:gh|git|curl)\s+[a-z-]/i
 
 const SEND_BACK: Record<Exclude<FinishClass, "needs_alex" | "done">, string> = {
