@@ -20,6 +20,8 @@ const allowed: Array<[string, ShellCtx]> = [
   [`echo 'select 1' | sqlite3 -readonly -safe ledger.db`, ledgerCwdCtx],
   [`cd ~/.local/state/harness && sqlite3 -readonly -safe ledger.db "select count(*) from journal"`, ctx],
   [`sqlite3 --readonly --safe ${ledger} "select 1"`, ctx],
+  [`cd ~/.local/state/harness && sqlite3 -readonly ~/.local/share/opencode/opencode.db "select 1"`, ctx],
+  [`sqlite3 -readonly ~/.local/share/opencode/opencode.db "select 1"`, ledgerCwdCtx],
 ]
 
 const denied: Array<[string, ShellCtx]> = [
@@ -31,6 +33,10 @@ const denied: Array<[string, ShellCtx]> = [
   [`sqlite3 -readonly -safe --unsafe-testing ${ledger} "select 1"`, ctx],
   [`sqlite3 ${ledger} "delete from journal"`, ctx],
   [`sqlite3 ${ledger} -- -readonly -safe "select 1"`, ctx],
+  [`cd ~/.local/state/harness && sqlite3 -readonly ledger.db "select 1"`, ctx],
+  [`sqlite3 -cmd ".mode json" ${ledger} "select 1"`, ctx],
+  [`cd ~/.local/state/harness && sqlite3 -readonly -safe ledger.db "select 1" > out.txt`, ctx],
+  [`cd ~/.local/state/harness && sqlite3 -readonly ~/.local/share/opencode/opencode.db "select 1" > out.txt`, ctx],
 ]
 
 describe("sqlite3 -readonly -safe ledger-write", () => {

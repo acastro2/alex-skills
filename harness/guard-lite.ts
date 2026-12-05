@@ -18,6 +18,8 @@ export interface LiteCall {
   command?: string
   path?: string
   cwd: string
+  background?: boolean
+  run_in_background?: boolean
 }
 
 export const PUSH_UNAVAILABLE = "harness unavailable: push after it recovers"
@@ -26,7 +28,12 @@ export const PUSH_UNAVAILABLE = "harness unavailable: push after it recovers"
 export function claudeCall(input: any): LiteCall | null {
   const cwd: string = typeof input?.cwd === "string" && input.cwd ? input.cwd : process.cwd()
   const i = input?.tool_input
-  if (input?.tool_name === "Bash" && typeof i?.command === "string") return { tool: "shell", command: i.command, cwd }
+  if (input?.tool_name === "Bash" && typeof i?.command === "string") {
+    const call: LiteCall = { tool: "shell", command: i.command, cwd }
+    if (i.background === true) call.background = true
+    if (i.run_in_background === true || i.background === true) call.run_in_background = true
+    return call
+  }
   if (input?.tool_name === "Write" && typeof i?.file_path === "string") return { tool: "write", path: i.file_path, cwd }
   if ((input?.tool_name === "Edit" || input?.tool_name === "MultiEdit") && typeof i?.file_path === "string") return { tool: "edit", path: i.file_path, cwd }
   return null
@@ -77,6 +84,9 @@ export async function liteCheck(call: LiteCall): Promise<string | null> {
       import("./src/policies/worktree.ts"),
     ])
     const shell = call.tool === "shell"
+    const shellInput: Record<string, unknown> = { command: call.command, cwd: call.cwd }
+    if (call.background === true) shellInput.background = true
+    if (call.run_in_background === true || call.background === true) shellInput.run_in_background = true
     const ev: any = {
       v: 1,
       event: "tool.before",
@@ -85,7 +95,7 @@ export async function liteCheck(call: LiteCall): Promise<string | null> {
       cwd: call.cwd,
       time: Date.now(),
       toolName: call.tool,
-      input: shell ? { command: call.command, cwd: call.cwd } : { path: call.path },
+      input: shell ? shellInput : { path: call.path },
     }
     const env = { db: liteDb(real), ev, turn: 0 }
     for (const guard of shell ? [guardShell, guardPagePort, guardWorktree] : [guardPath, guardWorktree]) {

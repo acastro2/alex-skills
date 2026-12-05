@@ -769,8 +769,37 @@ function writes(P: Parsed): Writes {
         const pos = positionals(args, set("-S", "--suffix"))
         if (pos.length) targets.push(pos[pos.length - 1])
       }
+    } else if (prog === "sqlite3" || prog === "sqlite") {
+      if (sqliteReadSafe(args)) continue
+      // Only the database argument (first positional) is a target; SQL arguments never are.
+      let dd = false
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]
+        if (dd) {
+          targets.push(a)
+          break
+        }
+        if (a === "--") {
+          dd = true
+          continue
+        }
+        if (a === "-A") {
+          targets.push(...positionals(args.slice(i + 1)))
+          break
+        }
+        if (/^--?(?:lookaside|pagecache)$/.test(a)) {
+          i += 2
+          continue
+        }
+        if (/^--?(?:cmd|cmdline-edit|escape|init|maxsize|mmap|newline|nonce|nullvalue|screenwidth|separator|vfs)$/.test(a)) {
+          i++
+          continue
+        }
+        if (a.startsWith("-") && a.length > 1) continue
+        targets.push(a)
+        break
+      }
     } else if (ALL_ARGS.has(prog)) {
-      if ((prog === "sqlite3" || prog === "sqlite") && sqliteReadSafe(args)) continue
       targets.push(...positionals(args, prog === "truncate" ? set("-s", "-r", "--size", "--reference") : set()))
     } else if (prog === "dd") {
       for (const a of args) if (a.startsWith("of=")) targets.push(a.slice(3))

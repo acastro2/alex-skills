@@ -64,6 +64,15 @@ const denied: Array<[string, string]> = [
   ["tail -f log", "long-wait"],
   ["kubectl get pods -w", "long-wait"],
   ["timeout 300 gh run watch 1", "long-wait"],
+  // Cursor background-launcher exemption: over-budget deadline or extra foreground sleep stays denied.
+  [
+    "cursor_job='/tmp/j'\ncat >\"$cursor_job/command.sh\" <<'CURSOR_COMMAND_ab12'\nsleep 600\nCURSOR_COMMAND_ab12\ncursor_runner=$(command -v bash 2>/dev/null || true)\nnohup \"$cursor_runner\" \"$cursor_job/runner.sh\" &\ncursor_deadline 600 start-expired\nwhile [ ! -f \"$cursor_job/ready\" ]; do sleep 0.05; done\nprintf '\\n__CURSOR_BACKGROUND_SHELL__%s:%s:%s\\n' a b c",
+    "long-wait",
+  ],
+  [
+    "cursor_job='/tmp/j'\ncat >\"$cursor_job/command.sh\" <<'CURSOR_COMMAND_ab12'\necho hi\nCURSOR_COMMAND_ab12\ncursor_runner=$(command -v bash 2>/dev/null || true)\nnohup \"$cursor_runner\" \"$cursor_job/runner.sh\" &\nsleep 300\ncursor_deadline 30 start-expired\nwhile [ ! -f \"$cursor_job/ready\" ]; do sleep 0.05; done\nprintf '\\n__CURSOR_BACKGROUND_SHELL__%s:%s:%s\\n' a b c",
+    "long-wait",
+  ],
 ]
 
 const allowed: string[] = [
@@ -87,6 +96,8 @@ const allowed: string[] = [
   "timeout 600 bun test",
   "gh run view 123 --log-failed",
   "gh pr checks 5",
+  // Bounded Cursor background-shell launcher (deadline <= 60 s, only its own 0.05 s poll loop).
+  "cursor_job='/tmp/j'\ncat >\"$cursor_job/command.sh\" <<'CURSOR_COMMAND_ab12'\nsleep 600\nCURSOR_COMMAND_ab12\ncursor_runner=$(command -v bash 2>/dev/null || true)\nnohup \"$cursor_runner\" \"$cursor_job/runner.sh\" &\ncursor_deadline 10 start-expired\nwhile [ ! -f \"$cursor_job/ready\" ]; do sleep 0.05; done\nprintf '\\n__CURSOR_BACKGROUND_SHELL__%s:%s:%s\\n' a b c",
 ]
 
 describe("checkShell", () => {
