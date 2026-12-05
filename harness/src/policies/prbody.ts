@@ -8,7 +8,7 @@ export const PR_BODY_MSG =
 
 const BODY_FLAG = /^(?:--body(?:-file)?|-b|-F)(?:=|$)/
 const BODY_FILE_FLAG = /^(?:--body-file|-F)(?:=|$)/
-const STRUCTURED_BODY = /(?:^##\s+Why\b[\s\S]*^##\s+(?:What|Proof|Before)\b|```mermaid\b)/im
+const STRUCTURED_BODY = /(?:^##\s+Why\b[\s\S]*^##\s+(?:What|Proof|Before)\b|```mermaid\b|\bvoice_check\.py\b)/im
 
 // gh pr create always writes a body; gh pr edit only with a body flag. Real commands only: text in a heredoc
 // or a quoted string (a doc or a test that mentions `gh pr create`) is not a command.
