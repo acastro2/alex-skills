@@ -202,41 +202,32 @@ function readHeadAndBranch(cwd: string, dirs: GitDirs | null): { sha: string; br
 function pushedFiles(cwd: string, head: string, targets: string[], dirs: GitDirs | null): string[] | null {
   const ok = (rev: string) => git(cwd, "rev-parse", "--verify", "--quiet", `${rev}^{commit}`).out.trim()
   const refSha = (ref: string, rev: string) => (dirs ? resolveRef(dirs, ref) ?? "" : ok(rev))
-  let base = ""
+  const diffRange = (range: string): string[] | null => {
+    const r = git(cwd, "diff", "--no-renames", "--name-only", range)
+    if (r.code !== 0) return null
+    return lines(r.out)
+  }
   for (const t of targets) {
     if (!t) continue
     const sha = refSha(`refs/remotes/origin/${t}`, `origin/${t}`)
-    if (sha && sha !== head) {
-      base = sha
-      break
-    }
+    if (sha && sha !== head) return diffRange(`${sha}..${head}`)
   }
-  if (!base && !dirs) {
+  if (!dirs) {
     const up = ok("@{upstream}")
-    if (up && up !== head) base = up
+    if (up && up !== head) return diffRange(`${up}..${head}`)
   }
-  if (!base) {
-    for (const [ref, rev] of [
-      ["refs/remotes/origin/main", "origin/main"],
-      ["refs/remotes/origin/master", "origin/master"],
-      ["refs/heads/main", "main"],
-      ["refs/heads/master", "master"],
-    ] as const) {
-      const sha = refSha(ref, rev)
-      if (!sha || sha === head) continue
-      const mb = git(cwd, "merge-base", head, sha).out.trim()
-      if (mb && mb !== head) {
-        base = mb
-        break
-      }
-    }
+  for (const [ref, rev] of [
+    ["refs/remotes/origin/main", "origin/main"],
+    ["refs/remotes/origin/master", "origin/master"],
+    ["refs/heads/main", "main"],
+    ["refs/heads/master", "master"],
+  ] as const) {
+    const sha = refSha(ref, rev)
+    if (!sha || sha === head) continue
+    const files = diffRange(`${sha}...${head}`)
+    if (files && files.length) return files
   }
-  if (!base) {
-    const parent = ok("HEAD^")
-    if (parent && parent !== head) base = parent
-  }
-  if (!base) return null
-  return lines(git(cwd, "diff", "--name-only", `${base}..${head}`).out)
+  return diffRange("HEAD^..HEAD")
 }
 
 // Spec D44. The core decides the mode (registry push-gate, default advise); this only says what it would deny.
