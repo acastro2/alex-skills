@@ -1077,20 +1077,10 @@ function scanLoopsAndTimeouts(line: string, depth = 0): boolean {
     count: number | null
     bodySleepSec: number
     hasSleep: boolean
-    hasBreak: boolean
     inBody: boolean
   }
   const stack: Frame[] = []
-  const exceeds = (f: Frame) => {
-    if (!f.hasSleep) return false
-    if (f.count === Infinity) return true
-    if (f.count === null) return false
-    const total = f.count * f.bodySleepSec
-    if (total <= LONG_WAIT_SEC) return false
-    // Bounded short-interval polling loop with an early break (e.g. async query status check).
-    if (f.hasBreak && f.bodySleepSec <= 5 && total <= 120) return false
-    return true
-  }
+  const exceeds = (f: Frame) => f.hasSleep && (f.count === Infinity || (f.count !== null && f.count * f.bodySleepSec > LONG_WAIT_SEC))
 
   for (const orig of splitSegments(line)) {
     if (timeoutOverWait(orig)) return true
@@ -1121,7 +1111,7 @@ function scanLoopsAndTimeouts(line: string, depth = 0): boolean {
     }
     if (seg[0] === "for" || seg[0] === "while" || seg[0] === "until") {
       const count = seg[0] === "for" ? forCount(seg) : whileCount(seg)
-      const f: Frame = { count, bodySleepSec: 0, hasSleep: false, hasBreak: false, inBody: false }
+      const f: Frame = { count, bodySleepSec: 0, hasSleep: false, inBody: false }
       if (seg[0] !== "for" && baseProg(seg[1] ?? "") === "sleep") {
         f.hasSleep = true
         const s = sleepSeconds(seg.slice(2))
@@ -1137,14 +1127,11 @@ function scanLoopsAndTimeouts(line: string, depth = 0): boolean {
       const ci = unwrapped.findIndex((a, k) => k > 0 && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a))
       if (ci > 0 && unwrapped[ci + 1] !== undefined && scanLoopsAndTimeouts(unwrapped[ci + 1], depth + 1)) return true
     }
-    if (stack.length && stack[stack.length - 1].inBody) {
+    if (stack.length && stack[stack.length - 1].inBody && prog === "sleep") {
       const top = stack[stack.length - 1]
-      if (prog === "break" || prog === "return" || prog === "exit") top.hasBreak = true
-      else if (prog === "sleep") {
-        top.hasSleep = true
-        const s = sleepSeconds(unwrapped.slice(1))
-        if (s !== null) top.bodySleepSec += s
-      }
+      top.hasSleep = true
+      const s = sleepSeconds(unwrapped.slice(1))
+      if (s !== null) top.bodySleepSec += s
     }
   }
   while (stack.length) {
