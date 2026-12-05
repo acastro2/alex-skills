@@ -44,11 +44,10 @@ function gitSubcmd(a: string[], baseDir: string): { dir: string; sub: string; id
 
 const isDocPath = (p: string) => p.endsWith(".md") || p === ".canon" || p.startsWith(".canon/")
 
-// True when a `git commit` command in `dir` only commits doc/spec files (`.md` or `.canon`) staged earlier in the same command line.
-export function isChainedDocCommit(P: ReturnType<typeof parse>, commitIdx: number, dir: string, cwd: string): boolean {
+function chainedCommitKind(P: ReturnType<typeof parse>, commitIdx: number, dir: string, cwd: string): "doc" | "non-doc" | "unknown" {
   const c = P.commands[commitIdx]
   const g = c ? gitSubcmd(c, cdDir(P.dirs[commitIdx], cwd)) : null
-  if (!g || g.sub !== "commit" || g.dir !== dir) return false
+  if (!g || g.sub !== "commit" || g.dir !== dir) return "unknown"
 
   // Extract explicit commit pathspecs and check for -a/--all.
   let allFlag = false
@@ -67,11 +66,12 @@ export function isChainedDocCommit(P: ReturnType<typeof parse>, commitIdx: numbe
     }
     commitPaths.push(w)
   }
-  if (commitPaths.length) return commitPaths.every(isDocPath)
-  if (allFlag) return false
+  if (commitPaths.length) return commitPaths.every(isDocPath) ? "doc" : "non-doc"
+  if (allFlag) return "unknown"
 
   // Otherwise inspect every `git add` in the same dir before this commit.
   const added: string[] = []
+  let addAll = false
   for (let n = 0; n < commitIdx; n++) {
     const ag = gitSubcmd(P.commands[n], cdDir(P.dirs[n], cwd))
     if (!ag || ag.dir !== dir || ag.sub !== "add") continue
@@ -84,13 +84,19 @@ export function isChainedDocCommit(P: ReturnType<typeof parse>, commitIdx: numbe
         continue
       }
       if (!addDD && w.startsWith("-")) {
-        if (w === "-A" || w === "--all" || w === "-u" || w === "--update") return false
+        if (w === "-A" || w === "--all" || w === "-u" || w === "--update") addAll = true
         continue
       }
       added.push(w)
     }
   }
-  return added.length > 0 && added.every(isDocPath)
+  if (added.some((p) => !isDocPath(p))) return "non-doc"
+  return !addAll && added.length > 0 ? "doc" : "unknown"
+}
+
+// True when a `git commit` command in `dir` only commits doc/spec files (`.md` or `.canon`) staged earlier in the same command line.
+export function isChainedDocCommit(P: ReturnType<typeof parse>, commitIdx: number, dir: string, cwd: string): boolean {
+  return chainedCommitKind(P, commitIdx, dir, cwd) === "doc"
 }
 
 function hasDraftPrCreate(P: ReturnType<typeof parse>): boolean {
@@ -246,11 +252,14 @@ export function pushGate(db: Database, o: { cwd: string; command: string }): { r
   const push = findPush(P, o.cwd)
   if (!push) return null
 
+  let chainedNonDoc = false
   if (!push.everything) {
     for (let n = push.index - 1; n >= 0; n--) {
       const g = gitSubcmd(P.commands[n], cdDir(P.dirs[n], o.cwd))
       if (g && g.dir === push.cwd && g.sub === "commit") {
-        if (isChainedDocCommit(P, n, push.cwd, o.cwd)) return null
+        const kind = chainedCommitKind(P, n, push.cwd, o.cwd)
+        if (kind === "doc") return null
+        if (kind === "non-doc") chainedNonDoc = true
         break
       }
     }
@@ -278,6 +287,8 @@ export function pushGate(db: Database, o: { cwd: string; command: string }): { r
     if (b.verdict === "green") return null
     if (!push.everything && !targets.some((t) => MAIN.has(t))) return null
   }
+
+  if (chainedNonDoc) return { ruleId: "push-gate" as const, message: MESSAGE }
 
   const files = pushedFiles(push.cwd, sha, targets, dirs)
   if (files && files.length && files.every((f) => f.endsWith(".md"))) return null
