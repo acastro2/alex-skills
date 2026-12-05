@@ -32,6 +32,7 @@ import { ALLOW, type Decision, type HarnessEvent } from "./types.ts"
 const LIVE_MS = 30 * 60_000
 
 let handle: { key: string; db: Database } | null = null
+const knownSessions = new Set<string>()
 
 // One ledger handle per process. A different HARNESS_STATE_DIR (tests) opens a new one.
 function ledger(): Database {
@@ -49,6 +50,7 @@ export function closeCore(): void {
     handle?.db.close()
   } catch {}
   handle = null
+  knownSessions.clear()
 }
 
 // D7, D22, D40: a successful push to the default branch from inside an active worktree lands it.
@@ -124,12 +126,21 @@ function landOnPush(env: Env): void {
 }
 
 function ensureSession(db: Database, ev: HarnessEvent): void {
+  if (ev.event === "session.end" || ev.event === "session.start") {
+    knownSessions.delete(ev.session)
+  } else if (knownSessions.has(ev.session)) {
+    return
+  }
   const row = q1<{ tool: string; ended_at: number | null }>(db, "select tool, ended_at from sessions where id = ?", ev.session)
-  if (row && row.tool !== "unknown" && (row.ended_at == null || ev.event === "session.end")) return
+  if (row && row.tool !== "unknown" && (row.ended_at == null || ev.event === "session.end")) {
+    if (ev.event !== "session.end") knownSessions.add(ev.session)
+    return
+  }
   if (ev.parentSession && !q1(db, "select 1 as x from sessions where id = ?", ev.parentSession)) {
     upsertSession(db, { id: ev.parentSession, tool: ev.tool })
   }
   upsertSession(db, { id: ev.session, tool: ev.tool, parent_session_id: ev.parentSession ?? null, cwd: ev.cwd, repo: repoOf(ev.cwd) })
+  if (ev.tool !== "unknown" && ev.event !== "session.end") knownSessions.add(ev.session)
 }
 
 function liveNeighbours(db: Database, ev: HarnessEvent): string[] {
