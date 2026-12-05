@@ -41,7 +41,9 @@ function gitSubcmd(a: string[], baseDir: string): { dir: string; sub: string; id
   return a[i] ? { dir, sub: a[i], idx: i } : null
 }
 
-// True when a `git commit` command in `dir` only commits `.md` files staged earlier in the same command line.
+const isDocPath = (p: string) => p.endsWith(".md") || p === ".canon" || p.startsWith(".canon/")
+
+// True when a `git commit` command in `dir` only commits doc/spec files (`.md` or `.canon`) staged earlier in the same command line.
 export function isChainedDocCommit(P: ReturnType<typeof parse>, commitIdx: number, dir: string, cwd: string): boolean {
   const c = P.commands[commitIdx]
   const g = c ? gitSubcmd(c, cdDir(P.dirs[commitIdx], cwd)) : null
@@ -64,7 +66,7 @@ export function isChainedDocCommit(P: ReturnType<typeof parse>, commitIdx: numbe
     }
     commitPaths.push(w)
   }
-  if (commitPaths.length) return commitPaths.every((p) => p.endsWith(".md"))
+  if (commitPaths.length) return commitPaths.every(isDocPath)
   if (allFlag) return false
 
   // Otherwise inspect every `git add` in the same dir before this commit.
@@ -87,7 +89,7 @@ export function isChainedDocCommit(P: ReturnType<typeof parse>, commitIdx: numbe
       added.push(w)
     }
   }
-  return added.length > 0 && added.every((p) => p.endsWith(".md"))
+  return added.length > 0 && added.every(isDocPath)
 }
 
 function hasDraftPrCreate(P: ReturnType<typeof parse>): boolean {
