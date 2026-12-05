@@ -210,6 +210,35 @@ export const TOOLS: Tool[] = [
       query(c.db, { report: str(a, "report") ?? "", days: int(a, "days"), rule: str(a, "rule"), target_session: str(a, "target_session"), limit: int(a, "limit"), after_seq: int(a, "after_seq") }),
   },
   {
+    name: "wrapups",
+    description:
+      "Read-only alias over harness_query(report='shipped'): returns the newest session.wrapup journal rows (summary, shipped with links, proof, open, later, time, session), text scrubbed. Use target_session to filter to one session (session is reserved for caller binding by mcp-session).",
+    inputSchema: schema({
+      days: { type: "integer", minimum: 1, maximum: 90, description: "Look-back window in days. Default 14, max 90." },
+      limit: { type: "integer", minimum: 1, maximum: 200, description: "Most rows. Default 20, max 200." },
+      target_session: { type: "string", description: "Optional: only return wrap-ups for this session id." },
+    }),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    run: (a, c) => {
+      const days = int(a, "days") ?? 14
+      const limit = Math.min(Math.max(int(a, "limit") ?? 20, 1), 200)
+      const target = str(a, "target_session")
+      if (!target) return query(c.db, { report: "shipped", days, limit })
+      const matched: Record<string, unknown>[] = []
+      let after = 0
+      let outDays = days
+      for (;;) {
+        const page = query(c.db, { report: "shipped", days, limit: 200, after_seq: after })
+        outDays = Number(page.days ?? days)
+        const rows = (page.rows as Record<string, unknown>[]) ?? []
+        for (const r of rows) if (r.session === target) matched.push(r)
+        if (rows.length < 200) break
+        after = Number(rows[rows.length - 1]!.seq)
+      }
+      return { report: "shipped", days: outDays, target_session: target, rows: matched.reverse().slice(0, limit) }
+    },
+  },
+  {
     name: "verify",
     description: "Run the acceptance commands in a directory and record the proof bundle. Ships in Phase 3.",
     inputSchema: schema({

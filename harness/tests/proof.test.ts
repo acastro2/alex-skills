@@ -6,8 +6,11 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { openLedger } from "../src/ledger/db.ts"
-import { TEST_GLOBS } from "../src/policies/worker.ts"
+import { closeCore, decide } from "../src/core.ts"
+import { CONTRACT_MARKER } from "../src/policies/spawn.ts"
+import { parseTestsChanged, TEST_GLOBS } from "../src/policies/worker.ts"
 import { pushGate } from "../src/proof/gate.ts"
+import { runVerify } from "../src/proof/run-verify.ts"
 import { verify } from "../src/proof/verify.ts"
 
 let dir: string
@@ -118,6 +121,100 @@ describe("verify", () => {
     writeFileSync(join(box, "app.conf"), "port=8080\n")
     expect((await verify(db, { session: "s1", cwd: box, commands: ["grep -q port=8080 app.conf"] })).verdict).toBe("green")
     expect((await verify(db, { session: "s1", cwd: box, commands: ["grep -q port=9090 app.conf"] })).verdict).toBe("red")
+  })
+
+  test("testsIntended keeps worker's version of declared tests while restoring all other base tests", async () => {
+    const base = commit({
+      "code.txt": "v1",
+      "tests/intended.sh": "grep -q v1 code.txt\n",
+      "tests/other.sh": "grep -q v1 code.txt\n",
+    })
+    commit(
+      {
+        "code.txt": "v2",
+        "tests/intended.sh": "grep -q v2 code.txt\n",
+        "tests/other.sh": "grep -q v2 code.txt\n",
+      },
+      "worker updates code and both tests",
+    )
+
+    // With tests/intended.sh declared: intended.sh keeps v2 (passes), other.sh is restored to v1 (fails against v2).
+    const b = await ver({
+      commands: ["sh tests/intended.sh", "sh tests/other.sh"],
+      baseSha: base,
+      testGlobs: ["tests/**"],
+      testsIntended: ["tests/intended.sh"],
+    })
+    expect(b.verdict).toBe("red")
+    expect(b.verified.reruns[0].exit).toBe(0)
+    expect(b.verified.reruns[1].exit).not.toBe(0)
+    expect(b.did.tests_intended).toEqual(["tests/intended.sh"])
+    expect(b.did.tests_changed).toEqual(["tests/intended.sh", "tests/other.sh"])
+
+    // When only the intended test is run, verify is green.
+    const green = await ver({
+      commands: ["sh tests/intended.sh"],
+      baseSha: base,
+      testGlobs: ["tests/**"],
+      testsIntended: ["tests/intended.sh"],
+    })
+    expect(green.verdict).toBe("green")
+    expect(green.did.tests_intended).toEqual(["tests/intended.sh"])
+  })
+
+  test("spawn-acceptance TESTS-CHANGED flows through recordWorker and runVerify", async () => {
+    closeCore()
+    const base = commit({
+      "code.txt": "v1",
+      "tests/intended.sh": "grep -q v1 code.txt\n",
+      "tests/undeclared.sh": "grep -q v1 code.txt\n",
+    })
+
+    const prompt = [
+      "OBJECTIVE: bump code and intended test",
+      "TESTS-CHANGED: tests/intended.sh, ../escape.sh, tests/**",
+      "ACCEPTANCE:",
+      "`sh tests/intended.sh && sh tests/undeclared.sh`",
+      "",
+      CONTRACT_MARKER,
+    ].join("\n")
+
+    expect(parseTestsChanged(prompt)).toEqual(["tests/intended.sh"])
+
+    await decide({
+      v: 1,
+      event: "tool.before",
+      tool: "claude",
+      session: "s_parent",
+      cwd: repo,
+      time: Date.now(),
+      toolName: "subagent",
+      input: { agent: "general", model: "cursor/gemini-4-hydrogen", prompt, cwd: repo },
+    })
+    closeCore()
+
+    const worker = db.query("select id, base_sha from workers where parent_session_id = ?").get("s_parent") as {
+      id: string
+      base_sha: string
+    }
+    expect(worker.base_sha).toBe(base)
+
+    // Worker edits code.txt, intended.sh (declared), and undeclared.sh (NOT declared).
+    // undeclared.sh is restored from base (checks v1), so checking undeclared.sh fails if code.txt is v2;
+    // keep v1 in a marker file for undeclared.sh so we prove intended.sh ran worker's version AND undeclared.sh ran base's version.
+    writeFileSync(join(repo, "code.txt"), "v1\nv2\n")
+    writeFileSync(join(repo, "tests/intended.sh"), "grep -q v2 code.txt\n")
+    writeFileSync(join(repo, "tests/undeclared.sh"), "exit 9\n")
+
+    await runVerify(db, worker.id, repo)
+    const row = db.query("select verdict, did_json from bundles where worker_id = ?").get(worker.id) as {
+      verdict: string
+      did_json: string
+    }
+    expect(row.verdict).toBe("green")
+    const did = JSON.parse(row.did_json)
+    expect(did.tests_intended).toEqual(["tests/intended.sh"])
+    expect(did.tests_changed).toEqual(["tests/intended.sh", "tests/undeclared.sh"])
   })
 })
 

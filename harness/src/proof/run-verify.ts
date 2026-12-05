@@ -5,7 +5,7 @@ import type { Database } from "bun:sqlite"
 import { openLedger } from "../ledger/db.ts"
 import { append } from "../ledger/journal.ts"
 import { seed } from "../ledger/registry.ts"
-import { TEST_GLOBS } from "../policies/worker.ts"
+import { parseWorkerAcceptance, TEST_GLOBS } from "../policies/worker.ts"
 import { deliver } from "../waker/deliver.ts"
 import type { HostTool } from "../types.ts"
 import { prBody, type Bundle } from "./bundle.ts"
@@ -46,10 +46,12 @@ export async function runVerify(db: Database, workerId: string, cwdArg?: string)
   let data: Record<string, unknown>
   let outcome: string
   try {
+    const parsed = parseWorkerAcceptance(w.acceptance)
     const b = await verify(db, {
       session: w.parent_session_id,
       cwd,
-      commands: JSON.parse(w.acceptance ?? "[]"),
+      commands: parsed.commands,
+      testsIntended: parsed.testsIntended,
       baseSha: w.base_sha ?? undefined,
       testGlobs: TEST_GLOBS,
       workerId: w.id,

@@ -10,12 +10,15 @@ import { digestOf, type Bundle, type Rerun, type Verdict, type Verified } from "
 const TIMEOUT_MS = 10 * 60 * 1000
 const TAIL_LINES = 40
 
+export const TEST_GLOBS = ["tests/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*", "**/test_*.py", "**/*_test.*", "**/conftest.py"]
+
 export interface VerifyOpts {
   session: string
   cwd: string
   commands: string[]
   baseSha?: string
   testGlobs?: string[]
+  testsIntended?: string[]
   workerId?: string
   claimed?: unknown
   uiProof?: string[]
@@ -74,7 +77,7 @@ function blob(cwd: string, rev: string, path: string): string | null {
 
 function filesAt(cwd: string, rev: string, globs: string[]): string[] {
   const matchers = globs.map((g) => new Bun.Glob(g))
-  return lines(gitOk(cwd, "ls-tree", "-r", "--name-only", rev)).filter((f) => matchers.some((m) => m.match(f)))
+  return lines(gitOk(cwd, "ls-tree", "-r", "--full-tree", "--name-only", rev)).filter((f) => matchers.some((m) => m.match(f)))
 }
 
 // shortcut: the repo's verify is read from the head tree, so a worker could edit it. Upgrade: restore it from base.
@@ -214,6 +217,17 @@ function effectiveBase(cwd: string, recorded: string, head: string): { base: str
   return { base: recorded, gap: `base not an ancestor: ${recorded.slice(0, 12)} is not under HEAD or a default branch, so tests restore from it as recorded` }
 }
 
+// Default base when the caller passes no baseSha (e.g. the `verify` MCP tool): fork point from
+// origin/main, falling back to origin/HEAD. Returns null when neither ref resolves in this repo.
+function defaultBase(cwd: string): string | null {
+  for (const ref of ["origin/main", "origin/HEAD"]) {
+    const r = git(cwd, "merge-base", "HEAD", ref)
+    const sha = r.out.trim()
+    if (r.code === 0 && sha) return sha
+  }
+  return null
+}
+
 export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
   let o = opts
   // A worktree that landed is removed; spawning in it fails as "posix_spawn 'git' ENOENT", which names the wrong thing.
@@ -226,29 +240,48 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
     const verified = verdictOf(true, reruns, o.commands)
     return store(db, o, "", verified.verdict, { base_sha: null, head_sha: null, no_git: true, cwd: o.cwd }, verified)
   }
-  // A recorded base can be gone from this repo (a rebase, a gc, a fetch that pruned it). Verify against HEAD then
-  // and name the gap, instead of reporting the worker red for a base that is no longer there.
-  const baseThere = !!o.baseSha && git(o.cwd, "rev-parse", "--verify", "-q", `${o.baseSha}^{commit}`).code === 0
-  if (o.baseSha && !baseThere) {
-    const gap = `recorded base ${o.baseSha.slice(0, 12)} is not in this repo, so tests restore from HEAD`
-    o = { ...o, knownGaps: [o.knownGaps, gap].filter(Boolean).join("\n") }
-  }
   const clean = gitOk(o.cwd, "status", "--porcelain").trim() === ""
   const snapshot = !clean && o.snapshot === true
   const head = snapshot ? snapshotCommit(o.cwd) : gitOk(o.cwd, "rev-parse", "HEAD").trim()
-  const eff = baseThere ? effectiveBase(o.cwd, o.baseSha!, head) : null
-  const base = eff?.base
-  if (eff?.gap) o = { ...o, knownGaps: [o.knownGaps, eff.gap].filter(Boolean).join("\n") }
+
+  // A recorded base can be gone from this repo (a rebase, a gc, a fetch that pruned it). Verify against HEAD then
+  // and name the gap, instead of reporting the worker red for a base that is no longer there.
+  let base: string | undefined
+  let baseSha: string | null = o.baseSha ?? null
+  if (o.baseSha) {
+    const baseThere = git(o.cwd, "rev-parse", "--verify", "-q", `${o.baseSha}^{commit}`).code === 0
+    if (!baseThere) {
+      const gap = `recorded base ${o.baseSha.slice(0, 12)} is not in this repo, so tests restore from HEAD`
+      o = { ...o, knownGaps: [o.knownGaps, gap].filter(Boolean).join("\n") }
+    } else {
+      const eff = effectiveBase(o.cwd, o.baseSha, head)
+      base = eff.base
+      if (eff.gap) o = { ...o, knownGaps: [o.knownGaps, eff.gap].filter(Boolean).join("\n") }
+    }
+  } else {
+    const def = defaultBase(o.cwd)
+    if (def) {
+      base = def
+      baseSha = def
+    }
+  }
+
+  const intended = new Set(
+    (o.testsIntended ?? [])
+      .map((p) => p.trim().replace(/^\.\//, ""))
+      .filter((p) => p && !p.startsWith("/") && !p.split("/").includes("..") && !/[*?[\]]/.test(p)),
+  )
 
   const changed = base ? lines(gitOk(o.cwd, "diff", "--name-only", `${base}..${head}`)) : []
   const did: Record<string, any> = {
-    base_sha: o.baseSha ?? null,
-    ...(base && base !== o.baseSha ? { effective_base_sha: base } : {}),
+    base_sha: baseSha,
+    ...(base && base !== baseSha ? { effective_base_sha: base } : {}),
     head_sha: head,
     commits: lines(gitOk(o.cwd, "log", "--format=%H %s", base ? `${base}..${head}` : "-1")),
     diff_stat: base ? gitOk(o.cwd, "diff", "--stat", `${base}..${head}`).trim() : "",
     test_hashes: {} as Record<string, { base: string | null; head: string | null }>,
     tests_changed: [] as string[],
+    tests_intended: [...intended].sort(),
     ...(snapshot ? { snapshot: true } : {}),
   }
 
@@ -257,14 +290,18 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
     return store(db, o, head, "green", did, { clean, reruns: [], verdict: "green", reason: "docs only" })
 
   let restore: string[] = []
-  if (base && o.testGlobs?.length) {
-    restore = filesAt(o.cwd, base, o.testGlobs)
-    const all = new Set([...restore, ...filesAt(o.cwd, head, o.testGlobs)])
+  if (base) {
+    const globs = o.testGlobs?.length ? o.testGlobs : TEST_GLOBS
+    const baseTests = filesAt(o.cwd, base, globs)
+    const all = new Set([...baseTests, ...filesAt(o.cwd, head, globs)])
     for (const f of [...all].sort()) {
       const h = { base: blob(o.cwd, base, f), head: blob(o.cwd, head, f) }
       did.test_hashes[f] = h
       if (h.base !== h.head) did.tests_changed.push(f)
     }
+    // Restore base tests only when the caller asks for anti-cheat restore (worker verify passes testGlobs);
+    // keep the worker's version of files explicitly declared under TESTS-CHANGED.
+    if (o.testGlobs?.length) restore = baseTests.filter((f) => !intended.has(f))
   }
 
   const tmp = mkdtempSync(join(tmpdir(), "harness-verify-"))

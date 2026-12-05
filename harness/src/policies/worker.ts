@@ -6,11 +6,12 @@ import { basename, dirname, isAbsolute, join } from "node:path"
 import { ulid } from "../ledger/ulid.ts"
 import { upsertSession } from "../ledger/journal.ts"
 import { pushGate } from "../proof/gate.ts"
+import { TEST_GLOBS } from "../proof/verify.ts"
 import { git, hit, q1, type Env, type Out } from "./util.ts"
 import { isGeneral, isReadOnly } from "./spawn.ts"
 import { agentOf } from "./staleworker.ts"
 
-export const TEST_GLOBS = ["tests/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*", "**/test_*.py", "**/*_test.*", "**/conftest.py"]
+export { TEST_GLOBS }
 
 interface WorkerRow {
   id: string
@@ -49,6 +50,56 @@ export function parseAcceptance(prompt: string): string[] {
   return out
 }
 
+// Paths under TESTS-CHANGED: (comma-separated on the header line and/or following lines up to a blank line
+// or the next "SOME LABEL:" header). Exact repo-relative paths only: no globs, no "..", no absolute paths.
+export function parseTestsChanged(prompt: string): string[] {
+  const lines = prompt.split(/\r?\n/)
+  const at = lines.findIndex((l) => /^TESTS-CHANGED:/.test(l))
+  if (at < 0) return []
+  const out = new Set<string>()
+  const take = (raw: string) => {
+    for (const part of raw.split(",")) {
+      const p = part
+        .replace(/^\s*(?:[-*]|\d+[.)])\s+/, "")
+        .replace(/\s+\([^()]*\)\s*$/, "")
+        .trim()
+        .replace(/^`([^`]+)`$/, "$1")
+        .replace(/^["']([^"']+)["']$/, "$1")
+        .trim()
+        .replace(/^\.\//, "")
+      if (!p || /^none$/i.test(p) || /^n\/a$/i.test(p)) continue
+      if (p.startsWith("/") || p.split("/").includes("..") || /[*?[\]]/.test(p)) continue
+      out.add(p)
+    }
+  }
+  const first = lines[at].replace(/^TESTS-CHANGED:/, "").trim()
+  if (first) take(first)
+  for (const l of lines.slice(at + 1)) {
+    if (!l.trim() || /^[A-Z][A-Z0-9 _-]{2,}:/.test(l)) break
+    take(l)
+  }
+  return [...out]
+}
+
+function encodeAcceptance(prompt: string): string {
+  const commands = parseAcceptance(prompt)
+  const testsChanged = parseTestsChanged(prompt)
+  return JSON.stringify(testsChanged.length ? { commands, testsChanged } : commands)
+}
+
+export function parseWorkerAcceptance(raw: string | null): { commands: string[]; testsIntended: string[] } {
+  const parsed = JSON.parse(raw ?? "[]") as unknown
+  if (Array.isArray(parsed)) return { commands: parsed.filter((x): x is string => typeof x === "string"), testsIntended: [] }
+  if (parsed && typeof parsed === "object") {
+    const o = parsed as { commands?: unknown; testsChanged?: unknown }
+    return {
+      commands: Array.isArray(o.commands) ? o.commands.filter((x): x is string => typeof x === "string") : [],
+      testsIntended: Array.isArray(o.testsChanged) ? o.testsChanged.filter((x): x is string => typeof x === "string") : [],
+    }
+  }
+  return { commands: [], testsIntended: [] }
+}
+
 // Blob ids of the test files at HEAD: the baseline the verify step compares against.
 function testHashes(cwd: string): Record<string, string> {
   const ls = git(["ls-tree", "-r", "HEAD"], cwd)
@@ -81,7 +132,7 @@ export function recordWorker(env: Env): void {
       typeof i.model === "string" ? i.model : null,
       head.ok ? head.out : null,
       JSON.stringify(head.ok ? testHashes(cwd) : {}),
-      JSON.stringify(parseAcceptance(String(i.prompt ?? ""))),
+      encodeAcceptance(String(i.prompt ?? "")),
     )
   } catch {
     // no row: the tool.after step finds nothing to verify
@@ -100,8 +151,8 @@ export function startVerify(env: Env): { context: string; workerId: string } | n
     const pending = db
       .query("select id, acceptance from workers where parent_session_id = ? and worker_session_id is null and last_activity is null order by id")
       .all(ev.session) as WorkerRow[]
-    const mine = parseAcceptance(String(i.prompt ?? ""))
-    const row = pending.find((w) => w.acceptance === JSON.stringify(mine)) ?? pending[0]
+    const mine = encodeAcceptance(String(i.prompt ?? ""))
+    const row = pending.find((w) => w.acceptance === mine) ?? pending[0]
     if (!row) return null
     // A background subagent (OpenCode always, Claude Code with run_in_background or an async launch) returns
     // at launch. Track its session or agent id; the verify starts when it stops (verifyFinishedWorker).
