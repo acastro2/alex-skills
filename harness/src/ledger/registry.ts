@@ -1,6 +1,5 @@
 import type { Database } from "bun:sqlite"
 import { getMeta, setMeta } from "./db.ts"
-import { isOff } from "./authority.ts"
 import { append } from "./journal.ts"
 
 export type Mode = "enforce" | "advise" | "inject" | "off"
@@ -53,9 +52,10 @@ export const RULES: Rule[] = [
 ]
 
 const WRONG_LIMIT = 3
+const RULES_BY_ID = new Map(RULES.map((r) => [r.id, r]))
 
 function known(id: string): Rule {
-  const r = RULES.find((x) => x.id === id)
+  const r = RULES_BY_ID.get(id)
   if (!r) throw new Error(`unknown rule: ${id}`)
   return r
 }
@@ -100,12 +100,28 @@ export function raiseDefaults(db: Database): string[] {
   return changed
 }
 
+let disableEnv: string | undefined
+let disableSet = new Set<string>()
+
+function isDisabledByEnv(id: string): boolean {
+  const raw = process.env.HARNESS_DISABLE ?? ""
+  if (raw !== disableEnv) {
+    disableEnv = raw
+    disableSet = new Set(raw ? raw.split(",").map((s) => s.trim()).filter(Boolean) : [])
+  }
+  return disableSet.size > 0 && disableSet.has(id)
+}
+
 export function mode(db: Database, id: string): Mode {
   const r = known(id)
-  const disabled = (process.env.HARNESS_DISABLE ?? "").split(",").map((s) => s.trim())
-  if (disabled.includes(id) || isOff(db)) return "off"
-  const row = db.query("select mode from rules where id = ?").get(id) as { mode: Mode } | null
-  return row ? row.mode : r.default_mode
+  if (isDisabledByEnv(id)) return "off"
+  const row = db
+    .query(
+      "select (select value from schema_meta where key = 'harness_off') as off, (select mode from rules where id = ?) as mode",
+    )
+    .get(id) as { off: string | null; mode: Mode | null } | null
+  if (row?.off === "1") return "off"
+  return row?.mode ?? r.default_mode
 }
 
 export function setMode(db: Database, id: string, to: Mode): void {
