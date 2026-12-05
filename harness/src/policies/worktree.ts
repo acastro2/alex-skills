@@ -104,15 +104,35 @@ function gitWriteDirs(command: string, cwd: string): string[] {
 
 const under = (p: string, root: string) => p === root || p.startsWith(root + sep)
 
+function worktreeTop(dir: string): string | null {
+  if (process.env.GIT_DIR || process.env.GIT_WORK_TREE) {
+    const top = git(["rev-parse", "--show-toplevel"], dir)
+    return top.ok && top.out ? top.out : null
+  }
+  let cur: string
+  try {
+    cur = realpathSync(dir)
+  } catch {
+    return null
+  }
+  if (/(?:^|\/)\.git(?:\/|$)/.test(cur)) return null
+  for (;;) {
+    if (existsSync(join(cur, ".git"))) return cur
+    const parent = dirname(cur)
+    if (parent === cur) return null
+    cur = parent
+  }
+}
+
 // A worktree made by hand under ~/.worktrees/ is recorded on the first write in it. Returns its new id.
 function lazyRegister(env: Env, dir: string | null): string | null {
   if (!dir || !under(resolve(dir), worktreesRoot())) return null
   const known = q1(env.db, "select 1 as x from worktrees where substr(?, 1, length(path) + 1) = path || '/' or path = ?", dir, dir)
   if (known) return null
-  const top = git(["rev-parse", "--show-toplevel"], dir)
-  if (!top.ok || !top.out || !under(top.out, worktreesRoot())) return null
+  const top = worktreeTop(dir)
+  if (!top || !under(top, worktreesRoot())) return null
   try {
-    const r = register(env.db, { session: env.ev.session, path: top.out })
+    const r = register(env.db, { session: env.ev.session, path: top })
     return r.registered ? r.id : null
   } catch {
     return null
