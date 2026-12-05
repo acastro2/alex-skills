@@ -158,10 +158,10 @@ function hasWaitOwn(text: string): boolean {
 export function classifyFinishFallback(text: string): FinishClass {
   const trimmed = text.trim()
   if (!trimmed) return "done"
-  if (ASK_GO.test(trimmed)) return "ask_go"
+  const tail = lastTwoSentences(trimmed)
+  if (ASK_GO.test(tail)) return "ask_go"
   if (hasWaitOwn(trimmed)) return "wait_own"
   const endsWithQ = /\?\s*$/.test(trimmed)
-  const tail = lastTwoSentences(trimmed)
   if (!endsWithQ && !ALEX_ONLY.test(trimmed) && ANNOUNCED_ACTION.test(tail) && !FUTURE_TRIGGER.test(tail)) return "announced"
   if (
     ALEX_ONLY.test(trimmed) ||
