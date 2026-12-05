@@ -75,6 +75,7 @@ export function openLedger(path?: string): Database {
   if (fresh) db.exec("PRAGMA auto_vacuum = INCREMENTAL") // D87 needs it for incremental_vacuum.
   const journalMode = String((db.query("PRAGMA journal_mode").get() as { journal_mode?: string } | null)?.journal_mode ?? "")
   if (journalMode.toLowerCase() !== "wal") db.exec("PRAGMA journal_mode = WAL")
+  db.exec("PRAGMA synchronous = NORMAL")
   db.exec("PRAGMA foreign_keys = ON")
   migrate(db)
   return db
