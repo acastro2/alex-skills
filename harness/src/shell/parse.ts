@@ -1129,25 +1129,14 @@ function emit(raw: string[], out: Parsed, depth: number): string[] | null {
   }
 }
 
-const PARSE_CACHE_MAX = 32
-const parseCache = new Map<string, Parsed>()
-
 export function parse(line: string): Parsed {
-  const key = String(line ?? "")
-  const cached = parseCache.get(key)
-  if (cached) return cached
   const out: Parsed = { commands: [], programs: [], redirects: [], dirs: [], redirectDirs: [], decodedShell: false, cwd: [], inline: [], nest: 0, codes: [], opaque: [], vars: new Map(), tame: new Set(), loops: new Map() }
   try {
     // ${IFS} and $IFS are whitespace in practice: `rm${IFS}-rf${IFS}/x` is `rm -rf /x`.
-    scan(key.replace(/\$\{IFS\}|\$IFS(?![A-Za-z0-9_])/g, " "), out, 0)
+    scan(String(line ?? "").replace(/\$\{IFS\}|\$IFS(?![A-Za-z0-9_])/g, " "), out, 0)
   } catch {
     // keep what we have
   }
-  if (parseCache.size >= PARSE_CACHE_MAX) {
-    const oldest = parseCache.keys().next().value
-    if (oldest !== undefined) parseCache.delete(oldest)
-  }
-  parseCache.set(key, out)
   return out
 }
 
