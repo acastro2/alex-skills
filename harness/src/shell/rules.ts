@@ -27,7 +27,7 @@ const MSG = {
   "merge-in-shell": "Use the `approve_command` tool (it shows Alex the exact `gh` command and runs it on his Yes). To update a branch, rebase: `git rebase origin/main`.",
   "destructive-git": "Destructive git is blocked. Use a safe form, or ask Alex.",
   "harness-self": "Only Alex runs harness commands. Ask Alex.",
-  "ledger-write": LEDGER_MSG,
+  "ledger-write": `${LEDGER_MSG} To read the ledger, run sqlite3 -readonly -safe <db> "<query>".`,
   "harness-config-write": CONFIG_MSG,
   "long-wait": "Drive, don't wait: do not block more than 60 s. Run it in the background (shell background: true) and do other work, check back with one short read, or prove it a faster way (a direct API call, one targeted check). If it is slow by nature, fix what makes it slow.",
   "local-iac": "Do not run tofu or terraform on this machine: init, plan, validate, and test load it too much. CI runs them. Prove IaC with the CI plan on the PR, or say \"not run locally\".",
@@ -553,6 +553,16 @@ interface Writes {
   code: string[] // argv of interpreters run with inline code
 }
 
+// sqlite3 -readonly -safe blocks writes and dangerous dot-commands; only -init runs before safe mode.
+function sqliteReadSafe(args: string[]): boolean {
+  const f = beforeDD(args)
+  return (
+    (f.includes("-readonly") || f.includes("--readonly")) &&
+    (f.includes("-safe") || f.includes("--safe")) &&
+    !f.some((a) => /^--?(?:init|unsafe-testing)(?:=|$)/.test(a))
+  )
+}
+
 function writes(P: Parsed): Writes {
   const all: Target[] = P.redirects.map((path, n) => ({ path, dirs: P.redirectDirs[n] }))
   const code: string[] = [...P.inline.map((b) => b.code), ...P.codes.map((k) => k.code)]
@@ -570,6 +580,7 @@ function writes(P: Parsed): Writes {
         if (pos.length) targets.push(pos[pos.length - 1])
       }
     } else if (ALL_ARGS.has(prog)) {
+      if ((prog === "sqlite3" || prog === "sqlite") && sqliteReadSafe(args)) continue
       targets.push(...positionals(args, prog === "truncate" ? set("-s", "-r", "--size", "--reference") : set()))
     } else if (prog === "dd") {
       for (const a of args) if (a.startsWith("of=")) targets.push(a.slice(3))
