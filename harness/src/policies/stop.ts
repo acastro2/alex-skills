@@ -162,9 +162,10 @@ export function classifyFinishFallback(text: string): FinishClass {
   if (ASK_GO.test(tail)) return "ask_go"
   if (hasWaitOwn(trimmed)) return "wait_own"
   const endsWithQ = /\?\s*$/.test(trimmed)
-  if (!endsWithQ && !ALEX_ONLY.test(trimmed) && ANNOUNCED_ACTION.test(tail) && !FUTURE_TRIGGER.test(tail)) return "announced"
+  const alexOnly = ALEX_ONLY.test(trimmed)
+  if (!endsWithQ && !alexOnly && ANNOUNCED_ACTION.test(tail) && !FUTURE_TRIGGER.test(tail)) return "announced"
   if (
-    ALEX_ONLY.test(trimmed) ||
+    alexOnly ||
     REVIEW_BY_PERSON.test(trimmed) ||
     HAND_CMD.test(trimmed) ||
     (/\b(only you|yours)\b/i.test(trimmed) && (COPY_CMD.test(trimmed) || hasShellFence(trimmed)))
@@ -202,6 +203,12 @@ const SELF_DO_Q: Question = {
 }
 
 async function finishCheck(c: StopCtx): Promise<Check | null> {
+  const state = c.reply.slice(-FINISH_STATE_CHARS)
+  if (!state.trim()) {
+    c.data.finish_class = "done"
+    c.data.finish_source = "fallback"
+    return null
+  }
   const asked = q1(
     c.env.db,
     "select 1 as x from journal where session_id = ? and turn = ? and event = 'question.asked' limit 1",
@@ -209,12 +216,6 @@ async function finishCheck(c: StopCtx): Promise<Check | null> {
     c.env.turn,
   )
   if (asked) return null
-  const state = c.reply.slice(-FINISH_STATE_CHARS)
-  if (!state.trim()) {
-    c.data.finish_class = "done"
-    c.data.finish_source = "fallback"
-    return null
-  }
   // Speculative fan-out: ask both questions in one Jev call and read `self_do` only when `cls` is `needs_alex`.
   const answers = await judge({ cls: FINISH_Q, self_do: SELF_DO_Q }, state, { timeoutMs: FINISH_TIMEOUT_MS, failFast: true })
   const clsAns = answers.cls!
