@@ -95,7 +95,7 @@ const COPY_CMD = /```(?!mermaid\b)|`[^`\n]+`|(?:^|\n)\s*(!\s*|\$\s*)?(gh|git|cur
 const HAND_CMD = /\b(run this|please run|you (need to|must|should) run|run (it|the following|these) yourself)\b/i
 const HUMAN_ONLY_STEP =
   /\b(HARNESS-OK|log ?in|sign ?in|2fa|mfa|passkey|captcha|your (call|decision|tap)|decision|decide|which (one|option|approach)|prefer|rotate\b[^\n.!?]{0,30}\b(?:key|secret|token|password|credential))\b/i
-const SELF_DO_CMD = /```(?!mermaid\b)|\b(gh |git |curl\b|delete\b|push\b|merge\b|apply\b)/i
+const SELF_DO_CMD = /```(?:ba?sh|sh|zsh|shell|console)?\s*\n|\b(?:gh|git|curl)\s+[a-z-]/i
 
 const SEND_BACK: Record<Exclude<FinishClass, "needs_alex" | "done">, string> = {
   announced: "You said what you will do next but stopped. Do it now, in this turn.",
