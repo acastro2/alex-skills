@@ -60,11 +60,16 @@ export interface GateReportData {
   date: string
   since: number
   until: number
+  nextRun: string
   gates: Record<GateEventName, GateSummary>
   nudge: {
     current: NudgeStats
     previous: NudgeStats
     deltaPp: number | null
+    firstRun: boolean
+    rawCurrent?: NudgeStats
+    rawPrevious?: NudgeStats
+    rawDeltaPp?: number | null
   }
   outcomes: {
     refusals: OutcomeResult[]
@@ -300,25 +305,103 @@ function dedupeTargets(list: ApprovalTarget[]): ApprovalTarget[] {
   return [...seen.values()]
 }
 
-export function countNudges(db: Database, since: number, until: number): NudgeStats {
+const MACHINE_SESSION_PREFIXES = [
+  "You are a subagent",
+  "Make exactly these tool call",
+  "Calls: [",
+  "OBJECTIVE:",
+  "<task",
+]
+
+const MACHINE_PROMPT_PREFIXES = [
+  "<background-result",
+  "Harness verified worker",
+  "[stop-",
+  "State restored after compaction",
+  "Workstream has no objective",
+  "<system-reminder",
+  "<conversation-checkpoint",
+]
+
+export function isMachineSessionFirstPrompt(raw: string): boolean {
+  const t = raw.trim()
+  if (!t) return false
+  return MACHINE_SESSION_PREFIXES.some((p) => t.startsWith(p)) || t.includes("HARNESS-CONTRACT")
+}
+
+export function isMachinePrompt(raw: string): boolean {
+  const t = raw.trim()
+  return MACHINE_PROMPT_PREFIXES.some((p) => t.startsWith(p))
+}
+
+function findMachineSessions(db: Database, sessionIds: string[]): Set<string> {
+  const excluded = new Set<string>()
+  const unique = [...new Set(sessionIds)]
+  const seen = new Set<string>()
+  // Chunk IN-clauses to stay well under SQLite's variable limit.
+  for (let i = 0; i < unique.length; i += 400) {
+    const chunk = unique.slice(i, i + 400)
+    const placeholders = chunk.map(() => "?").join(",")
+    const rows = db
+      .query(
+        `select session_id, prompt_text from journal
+         where event = 'prompt' and session_id in (${placeholders})
+           and prompt_text is not null and trim(prompt_text) != ''
+         order by seq`,
+      )
+      .all(...chunk) as { session_id: string; prompt_text: string }[]
+    for (const r of rows) {
+      if (seen.has(r.session_id)) continue
+      seen.add(r.session_id)
+      if (isMachineSessionFirstPrompt(r.prompt_text)) excluded.add(r.session_id)
+    }
+  }
+  return excluded
+}
+
+function makeNudgeStats(nudges: number, total: number): NudgeStats {
+  return { nudges, total, rate: total > 0 ? Math.round((nudges / total) * 10000) / 10000 : null }
+}
+
+export function countNudgesWithRaw(db: Database, since: number, until: number): { filtered: NudgeStats; raw: NudgeStats } {
   const rows = db
     .query(
-      `select j.prompt_text from journal j
+      `select j.session_id, j.prompt_text from journal j
        left join sessions s on s.id = j.session_id
        where j.event = 'prompt' and j.time >= ? and j.time < ?
          and s.parent_session_id is null`,
     )
-    .all(since, until) as { prompt_text: string | null }[]
+    .all(since, until) as { session_id: string | null; prompt_text: string | null }[]
 
-  let total = 0
-  let nudges = 0
+  const sessionIds = rows.map((r) => r.session_id).filter((id): id is string => typeof id === "string" && id.length > 0)
+  const machineSessions = findMachineSessions(db, sessionIds)
+
+  let rawTotal = 0
+  let rawNudges = 0
+  let filtTotal = 0
+  let filtNudges = 0
+
   for (const r of rows) {
     const text = (r.prompt_text ?? "").trim()
     if (!text) continue
-    total++
-    if (isNudgePrompt(text)) nudges++
+    const nudge = isNudgePrompt(text)
+    rawTotal++
+    if (nudge) rawNudges++
+
+    if (r.session_id && machineSessions.has(r.session_id)) continue
+    if (isMachinePrompt(text)) continue
+    filtTotal++
+    if (nudge) filtNudges++
   }
-  return { nudges, total, rate: total > 0 ? Math.round((nudges / total) * 10000) / 10000 : null }
+
+  return {
+    filtered: makeNudgeStats(filtNudges, filtTotal),
+    raw: makeNudgeStats(rawNudges, rawTotal),
+  }
+}
+
+export function countNudges(db: Database, since: number, until: number): NudgeStats {
+  return countNudgesWithRaw(db, since, until).filtered
 }
 
 // ---- seeded sample ----
@@ -726,12 +809,37 @@ function evaluateTargetOutcome(
 const isoDate = (t: number) => new Date(t).toISOString().slice(0, 10)
 const isoTs = (t: number) => new Date(t).toISOString().slice(0, 16) + "Z"
 const fmtPct = (r: number | null) => (r === null ? "n/a" : `${(r * 100).toFixed(1)}%`)
+const fmtDelta = (d: number | null) => (d === null ? "n/a" : `${d >= 0 ? "+" : ""}${d.toFixed(1)} pp`)
+
+const CHICAGO_FMT = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Chicago",
+  weekday: "short",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+})
+
+export function nextFridayChicago(now: number): string {
+  // Step forward in whole hours strictly after `now` to the next Friday 18:00 America/Chicago.
+  const startHour = Math.floor(now / 3_600_000) * 3_600_000 + 3_600_000
+  for (let i = 0; i < 8 * 24; i++) {
+    const t = startHour + i * 3_600_000
+    const parts = Object.fromEntries(CHICAGO_FMT.formatToParts(new Date(t)).map((p) => [p.type, p.value]))
+    if (parts.weekday === "Fri" && parts.hour === "18") {
+      return `Friday ${parts.year}-${parts.month}-${parts.day} 18:00 America/Chicago`
+    }
+  }
+  return "Friday 18:00 America/Chicago"
+}
 
 export function renderGateReport(d: GateReportData): string {
   const lines: string[] = [
     `# Weekly Approval Gate Report (${d.date})`,
     "",
-    `Window: ${isoTs(d.since)} to ${isoTs(d.until)} (7 days).`,
+    `Window: ${isoTs(d.since)} to ${isoTs(d.until)} (7 days). Next run: ${d.nextRun}.`,
     "",
     "## Gate Decisions",
     "",
@@ -792,18 +900,26 @@ export function renderGateReport(d: GateReportData): string {
     }
   }
 
-  const deltaStr =
-    d.nudge.deltaPp === null ? "n/a" : `${d.nudge.deltaPp >= 0 ? "+" : ""}${d.nudge.deltaPp.toFixed(1)} pp`
-  lines.push(
-    "",
-    '## Alex "Continue" Nudge Rate',
-    "",
-    "| Window | Nudges | Total Prompts | Rate | Delta vs Prior 7d |",
-    "| --- | ---: | ---: | ---: | ---: |",
-    `| Last 7 days | ${d.nudge.current.nudges} | ${d.nudge.current.total} | ${fmtPct(d.nudge.current.rate)} | ${deltaStr} |`,
-    `| Previous 7 days | ${d.nudge.previous.nudges} | ${d.nudge.previous.total} | ${fmtPct(d.nudge.previous.rate)} | — |`,
-    "",
-  )
+  lines.push("", '## Alex "Continue" Nudge Rate', "")
+  if (d.nudge.firstRun && d.nudge.rawCurrent && d.nudge.rawPrevious) {
+    lines.push(
+      "| Series | Window | Nudges | Total Prompts | Rate | Delta vs Prior 7d |",
+      "| --- | --- | ---: | ---: | ---: | ---: |",
+      `| Filtered (Alex only) | Last 7 days | ${d.nudge.current.nudges} | ${d.nudge.current.total} | ${fmtPct(d.nudge.current.rate)} | ${fmtDelta(d.nudge.deltaPp)} |`,
+      `| Filtered (Alex only) | Previous 7 days | ${d.nudge.previous.nudges} | ${d.nudge.previous.total} | ${fmtPct(d.nudge.previous.rate)} | — |`,
+      `| Raw (all root prompts, first-run baseline) | Last 7 days | ${d.nudge.rawCurrent.nudges} | ${d.nudge.rawCurrent.total} | ${fmtPct(d.nudge.rawCurrent.rate)} | ${fmtDelta(d.nudge.rawDeltaPp ?? null)} |`,
+      `| Raw (all root prompts, first-run baseline) | Previous 7 days | ${d.nudge.rawPrevious.nudges} | ${d.nudge.rawPrevious.total} | ${fmtPct(d.nudge.rawPrevious.rate)} | — |`,
+      "",
+    )
+  } else {
+    lines.push(
+      "| Window | Nudges | Total Prompts | Rate | Delta vs Prior 7d |",
+      "| --- | ---: | ---: | ---: | ---: |",
+      `| Last 7 days | ${d.nudge.current.nudges} | ${d.nudge.current.total} | ${fmtPct(d.nudge.current.rate)} | ${fmtDelta(d.nudge.deltaPp)} |`,
+      `| Previous 7 days | ${d.nudge.previous.nudges} | ${d.nudge.previous.total} | ${fmtPct(d.nudge.previous.rate)} | — |`,
+      "",
+    )
+  }
   return lines.join("\n")
 }
 
@@ -822,12 +938,16 @@ export async function runGateReport(db: Database, opts: GateReportOpts = {}): Pr
   const date = isoDate(now)
 
   const { gates, refusals, passTargets } = summarizeGates(db, since, now)
-  const currentNudge = countNudges(db, since, now)
-  const previousNudge = countNudges(db, prevSince, since)
-  const deltaPp =
-    currentNudge.rate !== null && previousNudge.rate !== null
-      ? Math.round((currentNudge.rate - previousNudge.rate) * 1000) / 10
-      : null
+  const firstRun = !db.query("select 1 as x from journal where event = 'report.gate' limit 1").get()
+  const curNudge = countNudgesWithRaw(db, since, now)
+  const prevNudge = countNudgesWithRaw(db, prevSince, since)
+  const currentNudge = curNudge.filtered
+  const previousNudge = prevNudge.filtered
+  const calcDelta = (a: NudgeStats, b: NudgeStats) =>
+    a.rate !== null && b.rate !== null ? Math.round((a.rate - b.rate) * 1000) / 10 : null
+  const deltaPp = calcDelta(currentNudge, previousNudge)
+  const rawDeltaPp = calcDelta(curNudge.raw, prevNudge.raw)
+  const nextRun = nextFridayChicago(now)
 
   const seed = opts.sampleSeed ?? Number.parseInt(date.replace(/-/g, ""), 10)
   const sampledPass = sampleSeeded(passTargets, PASS_SAMPLE_MAX, seed)
@@ -868,8 +988,15 @@ export async function runGateReport(db: Database, opts: GateReportOpts = {}): Pr
     date,
     since,
     until: now,
+    nextRun,
     gates,
-    nudge: { current: currentNudge, previous: previousNudge, deltaPp },
+    nudge: {
+      current: currentNudge,
+      previous: previousNudge,
+      deltaPp,
+      firstRun,
+      ...(firstRun ? { rawCurrent: curNudge.raw, rawPrevious: prevNudge.raw, rawDeltaPp } : {}),
+    },
     outcomes: {
       refusals: refusalOutcomes,
       passSample: passOutcomes,
@@ -905,7 +1032,12 @@ export async function runGateReport(db: Database, opts: GateReportOpts = {}): Pr
       until: now,
       report_path: reportPath,
       gates,
-      nudge: { current: currentNudge, previous: previousNudge, delta_pp: deltaPp },
+      nudge: {
+        current: currentNudge,
+        previous: previousNudge,
+        delta_pp: deltaPp,
+        ...(firstRun ? { raw_current: curNudge.raw, raw_previous: prevNudge.raw, raw_delta_pp: rawDeltaPp } : {}),
+      },
       outcomes: {
         refusals: countOutcomes(refusalOutcomes),
         pass_sample: countOutcomes(passOutcomes),
