@@ -91,11 +91,39 @@ const FUTURE_TRIGGER =
 const ANNOUNCED_ACTION = /\b(I['’]?ll|I will|I now|[Nn]ow I|[Nn]ext,? I|[Tt]hen I|[Ff]irst I['’]?ll|I run|I commit|I extend|I validate)\b/
 const REVIEW_BY_PERSON =
   /\b[Rr]eview(?:er)?(?:\s+approval)?\s*(?:\([A-Z][a-z]+[^)]*\)|(?:from|by)\s+[A-Z][a-z]+)|\b[A-Z][a-z]+['’]s\s+review\b|\b(?:[Nn]eed(?:s)?|[Ww]aiting\s+(?:on|for))\s+(?:a|one|\d+)\s+(?:peer\s+|code\s+)?review\b/
-const COPY_CMD = /```(?!mermaid\b)|`[^`\n]+`|(?:^|\n)\s*(!\s*|\$\s*)?(gh|git|curl)\s/m
+const SHELL_FENCE_LANG = /^(?:ba?sh|sh|zsh|shell|console)?$/i
+const SHELL_CMD_LINE = /^\s*(?:[$!]\s*)?(?:gh|git|curl|cd|kubectl|docker|bun|npm|pnpm|python3?|uv|pytest|rm|mv|cp|mkdir|chmod|aws|tofu|terraform|brew|mise|ssh|scp|rsync|kill|pkill)\b/
+
+function hasShellFence(text: string): boolean {
+  const lines = text.split("\n")
+  let inFence = false
+  let checkBody = false
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!
+    const t = raw.trim()
+    if (t.startsWith("```")) {
+      if (inFence) {
+        inFence = false
+        checkBody = false
+      } else {
+        const lang = t.slice(3).trim().split(/\s+/)[0] ?? ""
+        if (!lang && !lines.slice(i + 1).some((l) => l.trim().startsWith("```"))) continue
+        inFence = true
+        if (lang && SHELL_FENCE_LANG.test(lang)) return true
+        checkBody = !lang
+      }
+      continue
+    }
+    if (checkBody && SHELL_CMD_LINE.test(raw)) return true
+  }
+  return false
+}
+
+const COPY_CMD = /`[^`\n]+`|(?:^|\n)\s*(!\s*|\$\s*)?(gh|git|curl)\s/m
 const HAND_CMD = /\b(run this|please run|you (need to|must|should) run|run (it|the following|these) yourself)\b/i
 const HUMAN_ONLY_STEP =
   /\b(HARNESS-OK|log ?in|sign ?in|2fa|mfa|passkey|captcha|your (call|decision|tap)|decision|decide|which (one|option|approach)|prefer|rotate\b[^\n.!?]{0,30}\b(?:key|secret|token|password|credential))\b/i
-const SELF_DO_CMD = /```(?:ba?sh|sh|zsh|shell|console)?\s*\n|\b(?:gh|git|curl)\s+[a-z-]/i
+const SELF_DO_CMD = /\b(?:gh|git|curl)\s+[a-z-]/i
 
 const SEND_BACK: Record<Exclude<FinishClass, "needs_alex" | "done">, string> = {
   announced: "You said what you will do next but stopped. Do it now, in this turn.",
@@ -139,7 +167,7 @@ export function classifyFinishFallback(text: string): FinishClass {
     ALEX_ONLY.test(trimmed) ||
     REVIEW_BY_PERSON.test(trimmed) ||
     HAND_CMD.test(trimmed) ||
-    (/\b(only you|yours)\b/i.test(trimmed) && COPY_CMD.test(trimmed))
+    (/\b(only you|yours)\b/i.test(trimmed) && (COPY_CMD.test(trimmed) || hasShellFence(trimmed)))
   ) {
     return "needs_alex"
   }
@@ -148,7 +176,7 @@ export function classifyFinishFallback(text: string): FinishClass {
 
 export function selfDoFallback(text: string): number {
   if (HUMAN_ONLY_STEP.test(text) || REVIEW_BY_PERSON.test(text)) return 0
-  return SELF_DO_CMD.test(text) ? 1 : 0
+  return SELF_DO_CMD.test(text) || hasShellFence(text) ? 1 : 0
 }
 
 const FINISH_Q: ChoiceQuestion = {
