@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite"
-import { resolve } from "node:path"
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
 import { parse, type Dirs } from "../shell/parse.ts"
 import { bundleFor } from "./bundle.ts"
 import { git } from "./verify.ts"
@@ -119,25 +120,109 @@ function findPush(P: ReturnType<typeof parse>, cwd: string): Push | null {
 
 const lines = (s: string) => s.split("\n").filter(Boolean)
 
+const HEX40 = /^[0-9a-f]{40}$/i
+
+interface GitDirs {
+  gitDir: string
+  commonDir: string
+  packed?: Map<string, string>
+}
+
+function findGitDirs(cwd: string): GitDirs | null {
+  if (process.env.GIT_DIR || process.env.GIT_WORK_TREE) return null
+  let cur: string
+  try {
+    cur = realpathSync(cwd)
+  } catch {
+    return null
+  }
+  if (/(?:^|\/)\.git(?:\/|$)/.test(cur)) return null
+  for (;;) {
+    const dotGit = join(cur, ".git")
+    try {
+      const st = statSync(dotGit)
+      if (st.isDirectory()) return { gitDir: dotGit, commonDir: dotGit }
+      if (st.isFile()) {
+        const line = readFileSync(dotGit, "utf8").trim()
+        if (line.startsWith("gitdir:")) {
+          const gitDir = resolve(cur, line.slice(7).trim())
+          let commonDir = gitDir
+          const cf = join(gitDir, "commondir")
+          if (existsSync(cf)) commonDir = resolve(gitDir, readFileSync(cf, "utf8").trim())
+          return { gitDir, commonDir }
+        }
+      }
+    } catch {}
+    const parent = dirname(cur)
+    if (parent === cur) return null
+    cur = parent
+  }
+}
+
+function resolveRef(dirs: GitDirs, ref: string, depth = 0): string | null {
+  if (depth > 4) return null
+  try {
+    const raw = readFileSync(join(dirs.commonDir, ref), "utf8").trim()
+    if (HEX40.test(raw)) return raw
+    if (raw.startsWith("ref:")) return resolveRef(dirs, raw.slice(4).trim(), depth + 1)
+  } catch {}
+  if (!dirs.packed) {
+    dirs.packed = new Map()
+    try {
+      for (const l of readFileSync(join(dirs.commonDir, "packed-refs"), "utf8").split("\n")) {
+        if (!l || l[0] === "#" || l[0] === "^") continue
+        const sp = l.indexOf(" ")
+        if (sp === 40) dirs.packed.set(l.slice(41).trim(), l.slice(0, 40))
+      }
+    } catch {}
+  }
+  return dirs.packed.get(ref) ?? null
+}
+
+function readHeadAndBranch(cwd: string, dirs: GitDirs | null): { sha: string; branch: string } | null {
+  if (dirs) {
+    try {
+      const raw = readFileSync(join(dirs.gitDir, "HEAD"), "utf8").trim()
+      if (HEX40.test(raw)) return { sha: raw, branch: "" }
+      if (raw.startsWith("ref:")) {
+        const ref = raw.slice(4).trim()
+        const sha = resolveRef(dirs, ref)
+        if (sha) return { sha, branch: ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "" }
+      }
+    } catch {}
+  }
+  const rev = git(cwd, "rev-parse", "HEAD", "--abbrev-ref", "HEAD")
+  if (rev.code !== 0) return null
+  const [sha = "", rawBranch = ""] = rev.out.trim().split("\n")
+  if (!sha) return null
+  return { sha, branch: rawBranch === "HEAD" ? "" : rawBranch }
+}
+
 // What this push adds: a diff against the remote copy of the target, else against main, else the parent.
-function pushedFiles(cwd: string, head: string, targets: string[]): string[] | null {
+function pushedFiles(cwd: string, head: string, targets: string[], dirs: GitDirs | null): string[] | null {
   const ok = (rev: string) => git(cwd, "rev-parse", "--verify", "--quiet", `${rev}^{commit}`).out.trim()
+  const refSha = (ref: string, rev: string) => (dirs ? resolveRef(dirs, ref) ?? "" : ok(rev))
   let base = ""
   for (const t of targets) {
     if (!t) continue
-    const sha = ok(`origin/${t}`)
+    const sha = refSha(`refs/remotes/origin/${t}`, `origin/${t}`)
     if (sha && sha !== head) {
       base = sha
       break
     }
   }
-  if (!base) {
+  if (!base && !dirs) {
     const up = ok("@{upstream}")
     if (up && up !== head) base = up
   }
   if (!base) {
-    for (const m of ["origin/main", "origin/master", "main", "master"]) {
-      const sha = ok(m)
+    for (const [ref, rev] of [
+      ["refs/remotes/origin/main", "origin/main"],
+      ["refs/remotes/origin/master", "origin/master"],
+      ["refs/heads/main", "main"],
+      ["refs/heads/master", "master"],
+    ] as const) {
+      const sha = refSha(ref, rev)
       if (!sha || sha === head) continue
       const mb = git(cwd, "merge-base", head, sha).out.trim()
       if (mb && mb !== head) {
@@ -169,13 +254,16 @@ export function pushGate(db: Database, o: { cwd: string; command: string }): { r
         break
       }
     }
+    if (push.refspecs.length) {
+      const explicit = push.refspecs.map((r) => r.replace(/^\+/, "").split(":").pop()!.replace(/^refs\/heads\//, ""))
+      if (explicit.every((t) => t && t !== "HEAD" && !MAIN.has(t)) && hasDraftPrCreate(P)) return null
+    }
   }
 
-  const rev = git(push.cwd, "rev-parse", "HEAD", "--abbrev-ref", "HEAD")
-  if (rev.code !== 0) return null // no commit, nothing to prove
-  const [sha = "", rawBranch = ""] = rev.out.trim().split("\n")
-  if (!sha) return null
-  const current = rawBranch === "HEAD" ? "" : rawBranch
+  const dirs = findGitDirs(push.cwd)
+  const hb = readHeadAndBranch(push.cwd, dirs)
+  if (!hb) return null // no commit, nothing to prove
+  const { sha, branch: current } = hb
   const targets = push.refspecs.length
     ? push.refspecs.map((r) => {
         const dst = r.replace(/^\+/, "").split(":").pop() as string
@@ -191,7 +279,7 @@ export function pushGate(db: Database, o: { cwd: string; command: string }): { r
     if (!push.everything && !targets.some((t) => MAIN.has(t))) return null
   }
 
-  const files = pushedFiles(push.cwd, sha, targets)
+  const files = pushedFiles(push.cwd, sha, targets, dirs)
   if (files && files.length && files.every((f) => f.endsWith(".md"))) return null
 
   return { ruleId: "push-gate" as const, message: MESSAGE }
