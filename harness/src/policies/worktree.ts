@@ -46,35 +46,47 @@ function scratch(dir: string): boolean {
   return scratchRoots(home).some((r) => dir === r || dir.startsWith(r.endsWith("/") ? r : `${r}/`))
 }
 
+const MAIN_CACHE_TTL_MS = 5000
+const mainCheckoutCache = new Map<string, { at: number; val: boolean }>()
+
 function inMainCheckout(dir: string): boolean {
-  if (scratch(resolve(dir))) return false
+  const abs = resolve(dir)
+  if (scratch(abs)) return false
   if (process.env.GIT_DIR || process.env.GIT_WORK_TREE) {
     const r = git(["rev-parse", "--path-format=absolute", "--is-inside-work-tree", "--git-dir", "--git-common-dir"], dir)
     const [inside, gitDir, common] = r.out.split("\n")
     return r.ok && inside === "true" && !!gitDir && gitDir === common
   }
+  const now = Date.now()
+  const hitCache = mainCheckoutCache.get(abs)
+  if (hitCache && now - hitCache.at < MAIN_CACHE_TTL_MS) return hitCache.val
+  const save = (val: boolean) => {
+    if (mainCheckoutCache.size >= 128) mainCheckoutCache.clear()
+    mainCheckoutCache.set(abs, { at: now, val })
+    return val
+  }
   let cur: string
   try {
-    cur = realpathSync(dir)
+    cur = realpathSync(abs)
   } catch {
-    return false
+    return save(false)
   }
-  if (/(?:^|\/)\.git(?:\/|$)/.test(cur)) return false
+  if (/(?:^|\/)\.git(?:\/|$)/.test(cur)) return save(false)
   for (;;) {
     const dotGit = join(cur, ".git")
     try {
       const st = statSync(dotGit)
-      if (st.isDirectory()) return true
+      if (st.isDirectory()) return save(true)
       if (st.isFile()) {
         const line = readFileSync(dotGit, "utf8").trim()
         if (line.startsWith("gitdir:")) {
           const gitDir = resolve(cur, line.slice(7).trim())
-          return !existsSync(join(gitDir, "commondir"))
+          return save(!existsSync(join(gitDir, "commondir")))
         }
       }
     } catch {}
     const parent = dirname(cur)
-    if (parent === cur) return false
+    if (parent === cur) return save(false)
     cur = parent
   }
 }
