@@ -1,0 +1,436 @@
+// Jev approval gates in approve_command: merge (all PR target forms), deployment approvals, and PR review approvals.
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import type { Database } from "bun:sqlite"
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { join } from "node:path"
+import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
+import type { judge } from "../src/judgment.ts"
+import { openLedger } from "../src/ledger/db.ts"
+import { verifyChain } from "../src/ledger/journal.ts"
+import { approveCommand } from "../src/worktree/command.ts"
+import type { Gh } from "../src/worktree/merge.ts"
+
+let dir: string
+let db: Database
+
+beforeEach(() => {
+  mkdirSync("/tmp/opencode", { recursive: true })
+  dir = mkdtempSync(join("/tmp/opencode", "harness-approval-gates-"))
+  process.env.HARNESS_STATE_DIR = dir
+  db = openLedger()
+})
+
+afterEach(() => {
+  db.close()
+  delete process.env.HARNESS_STATE_DIR
+  rmSync(dir, { recursive: true, force: true })
+})
+
+function makeQuestionServer(name = "opencode"): Server {
+  return {
+    getClientVersion: () => ({ name, version: "1.0.0" }),
+    getClientCapabilities: () => ({}),
+  } as unknown as Server
+}
+
+function makeElicitServer(onMessage: (msg: string) => void): Server {
+  return {
+    getClientVersion: () => ({ name: "other-client", version: "1.0.0" }),
+    getClientCapabilities: () => ({ elicitation: { form: {} } }),
+    elicitInput: async (params: { message: string }) => {
+      onMessage(params.message)
+      return { action: "accept", content: { confirm: true } }
+    },
+  } as unknown as Server
+}
+
+function gateRows(event: "ci.gate" | "deploy.gate" | "review.gate"): Array<{ outcome: string; data: Record<string, unknown> }> {
+  const rows = db
+    .query("select outcome, data_json from journal where event = ? order by seq asc")
+    .all(event) as { outcome: string; data_json: string }[]
+  return rows.map((r) => ({ outcome: r.outcome, data: JSON.parse(r.data_json) }))
+}
+
+test("merge by PR URL extracts repo and PR number, runs CI gate, and refuses at 0.9", async () => {
+  const seenCalls: string[][] = []
+  const fakeJudge: typeof judge = async () => ({ matters: { value: 0.9, source: "jev" } })
+  const fakeGh: Gh = (args) => {
+    seenCalls.push(args)
+    if (args[0] === "pr" && args[1] === "checks") {
+      return {
+        code: 1,
+        stdout: JSON.stringify([{ name: "test", state: "FAILURE", bucket: "fail", workflow: "CI" }]),
+        stderr: "",
+      }
+    }
+    if (args[0] === "pr" && args[1] === "view") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({ title: "Fix billing", files: [{ path: "src/billing.ts" }] }),
+        stderr: "",
+      }
+    }
+    return { code: 0, stdout: "", stderr: "" }
+  }
+
+  const out = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: "gh pr merge https://github.com/acme/app/pull/412 --squash" },
+    fakeGh,
+    undefined,
+    fakeJudge,
+  )
+
+  expect(out.ok).toBe(false)
+  expect(out.needs_question).toBeUndefined()
+  expect(out.message).toStartWith("Refused: CI ")
+  expect(out.message).toContain("0.90")
+  expect(seenCalls.some((a) => a[0] === "pr" && a[1] === "checks" && a.includes("412") && a.includes("acme/app"))).toBe(true)
+  expect(seenCalls.some((a) => a[0] === "pr" && a[1] === "merge")).toBe(false)
+
+  const rows = gateRows("ci.gate")
+  expect(rows).toHaveLength(1)
+  expect(rows[0]!.outcome).toBe("deny")
+  expect(rows[0]!.data).toMatchObject({ pr: 412, repo: "acme/app", p: 0.9, decision: "refuse" })
+  expect(verifyChain(db).ok).toBe(true)
+})
+
+test("merge by branch name and no target resolve PR via gh pr view, refuse at 0.9, and warn when resolution fails", async () => {
+  const fakeJudge: typeof judge = async () => ({ matters: { value: 0.9, source: "jev" } })
+  const fakeGh: Gh = (args) => {
+    if (args[0] === "pr" && args[1] === "view" && args.includes("number")) {
+      return { code: 0, stdout: JSON.stringify({ number: 518 }), stderr: "" }
+    }
+    if (args[0] === "pr" && args[1] === "checks") {
+      return {
+        code: 1,
+        stdout: JSON.stringify([{ name: "unit", state: "FAILURE", bucket: "fail", workflow: "CI" }]),
+        stderr: "",
+      }
+    }
+    if (args[0] === "pr" && args[1] === "view") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({ title: "Refactor auth", files: [{ path: "src/auth.ts" }] }),
+        stderr: "",
+      }
+    }
+    return { code: 0, stdout: "", stderr: "" }
+  }
+
+  // Branch name target
+  const byBranch = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: "gh pr merge feat/auth -R acme/app --squash" },
+    fakeGh,
+    undefined,
+    fakeJudge,
+  )
+  expect(byBranch.ok).toBe(false)
+  expect(byBranch.needs_question).toBeUndefined()
+  expect(byBranch.message).toStartWith("Refused: CI ")
+
+  // No target (current branch)
+  const current = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: "gh pr merge --squash" },
+    fakeGh,
+    undefined,
+    fakeJudge,
+  )
+  expect(current.ok).toBe(false)
+  expect(current.needs_question).toBeUndefined()
+  expect(current.message).toStartWith("Refused: CI ")
+
+  // Failed resolution -> existing CI state unknown warn line
+  const failGh: Gh = (args) => {
+    if (args[0] === "pr" && args[1] === "view") {
+      return { code: 1, stdout: "", stderr: "no pull requests found for branch" }
+    }
+    return { code: 0, stdout: "", stderr: "" }
+  }
+  const unresolved = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: "gh pr merge ghost-branch -R acme/app --squash" },
+    failGh,
+    undefined,
+    fakeJudge,
+  )
+  expect(unresolved.needs_question).toBe(true)
+  const firstLine = unresolved.questions![0]!.question.split("\n")[0]!
+  expect(firstLine).toBe("CI: state unknown, Jev unsure (n/a): check before you tap Yes")
+
+  const rows = gateRows("ci.gate")
+  expect(rows).toHaveLength(3)
+  expect(rows[0]!.data).toMatchObject({ pr: 518, repo: "acme/app", decision: "refuse" })
+  expect(rows[1]!.data).toMatchObject({ pr: 518, repo: null, decision: "refuse" })
+  expect(rows[2]!.data).toMatchObject({ decision: "unsure", unknown: true })
+  expect(verifyChain(db).ok).toBe(true)
+})
+
+function makeDeployGh(opts: {
+  planLog: string
+  pullRequests?: number[]
+  prListNum?: number
+}): Gh {
+  return (args) => {
+    const endpoint = args[0] === "api" ? args[1] ?? "" : ""
+    if (args[0] === "api" && endpoint === "repos/acme/infra/actions/runs/9001") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          head_branch: "feat/add-bucket",
+          head_sha: "abc1234",
+          pull_requests: opts.pullRequests ?? [88],
+        }),
+        stderr: "",
+      }
+    }
+    if (args[0] === "pr" && args[1] === "list") {
+      return {
+        code: 0,
+        stdout: JSON.stringify(opts.prListNum ? [{ number: opts.prListNum }] : []),
+        stderr: "",
+      }
+    }
+    if (args[0] === "pr" && args[1] === "view") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          title: "Add analytics S3 bucket",
+          files: [{ path: "infra/s3.tf" }],
+        }),
+        stderr: "",
+      }
+    }
+    if (args[0] === "api" && endpoint === "repos/acme/infra/actions/runs/9001/jobs") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          jobs: [
+            { id: 101, name: "Lint" },
+            { id: 102, name: "Terraform Plan (prod)" },
+          ],
+        }),
+        stderr: "",
+      }
+    }
+    if (args[0] === "api" && endpoint === "repos/acme/infra/actions/jobs/102/logs") {
+      return { code: 0, stdout: opts.planLog, stderr: "" }
+    }
+    return { code: 0, stdout: "{}", stderr: "" }
+  }
+}
+
+test("deployment approval refuses at 0.9, passes with 'matches' and plan summary at 0.1, warns on missing plan, warns on judge timeout", async () => {
+  const sampleLog = [
+    "2026-12-05T10:00:01.1234567Z \x1b[1m# aws_s3_bucket.analytics will be created\x1b[0m",
+    "2026-12-05T10:00:01.2234567Z \x1b[31m# aws_rds_cluster.prod will be destroyed\x1b[0m",
+    "2026-12-05T10:00:02.0000000Z \x1b[0m\x1b[1mPlan: 1 to add, 0 to change, 1 to destroy.\x1b[0m",
+    "2026-12-05T10:00:02.1000000Z noise line that must not be kept",
+  ].join("\n")
+
+  const deployCmd = "gh api repos/acme/infra/actions/runs/9001/pending_deployments -f state=approved -F 'environment_ids[]=12'"
+
+  // 1. Refuse at 0.9 (also exercises pr list fallback when pull_requests is empty)
+  let seenState = ""
+  const refuseOut = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: deployCmd },
+    makeDeployGh({ planLog: sampleLog, pullRequests: [], prListNum: 88 }),
+    undefined,
+    async (_qs, state) => {
+      seenState = state
+      return { matters: { value: 0.9, source: "jev" } }
+    },
+  )
+  expect(refuseOut.ok).toBe(false)
+  expect(refuseOut.needs_question).toBeUndefined()
+  expect(refuseOut.message).toStartWith("Refused:")
+  expect(refuseOut.message).toContain("0.90")
+  expect(refuseOut.message).toContain("1 to add, 0 to change, 1 to destroy")
+  const parsed = JSON.parse(seenState)
+  expect(parsed.title).toBe("Add analytics S3 bucket")
+  expect(parsed.files).toEqual(["infra/s3.tf"])
+  expect(parsed.plan).toEqual([
+    "# aws_s3_bucket.analytics will be created",
+    "# aws_rds_cluster.prod will be destroyed",
+    "Plan: 1 to add, 0 to change, 1 to destroy.",
+  ])
+
+  // 2. Pass at 0.1 -> question starts with Plan summary + "matches"
+  const passOut = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: deployCmd },
+    makeDeployGh({ planLog: sampleLog }),
+    undefined,
+    async () => ({ matters: { value: 0.1, source: "jev" } }),
+  )
+  expect(passOut.needs_question).toBe(true)
+  const passLine = passOut.questions![0]!.question.split("\n")[0]!
+  expect(passLine).toContain("Plan: 1 to add, 0 to change, 1 to destroy")
+  expect(passLine).toContain("matches")
+  expect(passLine).toContain("0.10")
+
+  // 3. No plan lines found -> unsure warn "Plan: not found in run 9001"
+  let judgeCalled = 0
+  const noPlanOut = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: deployCmd },
+    makeDeployGh({ planLog: "2026-12-05T10:00:01Z Initializing provider plugins...\n" }),
+    undefined,
+    async () => {
+      judgeCalled++
+      return { matters: { value: 0.9, source: "jev" } }
+    },
+  )
+  expect(noPlanOut.needs_question).toBe(true)
+  const noPlanLine = noPlanOut.questions![0]!.question.split("\n")[0]!
+  expect(noPlanLine).toContain("Plan: not found in run 9001")
+  expect(noPlanLine).toContain("Jev unsure (n/a)")
+  expect(noPlanLine).toContain("check before you tap Yes")
+  expect(judgeCalled).toBe(0)
+
+  // 4. Judge timeout/error -> unsure warn still showing Plan summary
+  const timeoutOut = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: deployCmd },
+    makeDeployGh({ planLog: sampleLog }),
+    undefined,
+    async () => {
+      throw new Error("jev timed out")
+    },
+  )
+  expect(timeoutOut.needs_question).toBe(true)
+  const timeoutLine = timeoutOut.questions![0]!.question.split("\n")[0]!
+  expect(timeoutLine).toContain("Plan: 1 to add, 0 to change, 1 to destroy")
+  expect(timeoutLine).toContain("Jev unsure (n/a)")
+  expect(timeoutLine).toContain("check before you tap Yes")
+
+  const rows = gateRows("deploy.gate")
+  expect(rows).toHaveLength(4)
+  expect(rows[0]!.outcome).toBe("deny")
+  expect(rows[0]!.data).toMatchObject({ repo: "acme/infra", run_id: 9001, decision: "refuse", p: 0.9 })
+  expect(rows[1]!.outcome).toBe("allow")
+  expect(rows[1]!.data).toMatchObject({ decision: "match", p: 0.1 })
+  expect(rows[2]!.data).toMatchObject({ decision: "unsure", unknown: true, p: null })
+  expect(rows[3]!.data).toMatchObject({ decision: "unsure", p: null })
+  expect(verifyChain(db).ok).toBe(true)
+})
+
+test("non-approval gh api calls (state=rejected, GET) skip the deployment gate", async () => {
+  let judgeCalls = 0
+  const fakeJudge: typeof judge = async () => {
+    judgeCalls++
+    return { matters: { value: 0.9, source: "jev" } }
+  }
+  const ghCalls: string[][] = []
+  const fakeGh: Gh = (args) => {
+    ghCalls.push(args)
+    return { code: 0, stdout: "{}", stderr: "" }
+  }
+
+  // state=rejected: still requires Alex's approval, but skips deploy gate
+  let shown: string | null = null
+  const rejOut = await approveCommand(
+    makeElicitServer((m) => (shown = m)),
+    db,
+    { session: "s1", command: "gh api repos/acme/infra/actions/runs/9001/pending_deployments -f state=rejected -F 'environment_ids[]=12'" },
+    fakeGh,
+    undefined,
+    fakeJudge,
+  )
+  expect(rejOut.ok).toBe(true)
+  expect(shown).not.toContain("Plan:")
+  expect(judgeCalls).toBe(0)
+  expect(ghCalls).toHaveLength(1)
+
+  // GET call: allowed in shell, returns Not needed, skips gate
+  const getOut = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: "gh api repos/acme/infra/actions/runs/9001/pending_deployments" },
+    fakeGh,
+    undefined,
+    fakeJudge,
+  )
+  expect(getOut.ok).toBe(false)
+  expect(getOut.message).toStartWith("Not needed")
+  expect(judgeCalls).toBe(0)
+  expect(gateRows("deploy.gate")).toHaveLength(0)
+})
+
+test("PR approval refuses at 0.9, warns at 0.5, and journals review.gate", async () => {
+  const fakeGh: Gh = (args) => {
+    if (args[0] === "pr" && args[1] === "view") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          title: "Update README typo",
+          files: [{ path: "README.md" }, { path: ".env.prod" }],
+        }),
+        stderr: "",
+      }
+    }
+    if (args[0] === "pr" && args[1] === "checks") {
+      return {
+        code: 1,
+        stdout: JSON.stringify([{ name: "secret-scan", state: "FAILURE", bucket: "fail", workflow: "Security" }]),
+        stderr: "",
+      }
+    }
+    return { code: 0, stdout: "", stderr: "" }
+  }
+
+  // Refuse at 0.9
+  let seenState = ""
+  const refuseOut = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: "gh pr review 42 -R acme/app --approve" },
+    fakeGh,
+    undefined,
+    async (_qs, state) => {
+      seenState = state
+      return { matters: { value: 0.9, source: "jev" } }
+    },
+  )
+  expect(refuseOut.ok).toBe(false)
+  expect(refuseOut.needs_question).toBeUndefined()
+  expect(refuseOut.message).toStartWith("Refused:")
+  expect(refuseOut.message).toContain("0.90")
+  const parsed = JSON.parse(seenState)
+  expect(parsed.title).toBe("Update README typo")
+  expect(parsed.files).toEqual(["README.md", ".env.prod"])
+  expect(parsed.failing).toEqual(["secret-scan"])
+
+  // Warn at 0.5 (also test -a short flag + PR URL)
+  const warnOut = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: "gh pr review https://github.com/acme/app/pull/42 -a" },
+    fakeGh,
+    undefined,
+    async () => ({ matters: { value: 0.5, source: "jev" } }),
+  )
+  expect(warnOut.needs_question).toBe(true)
+  const warnLine = warnOut.questions![0]!.question.split("\n")[0]!
+  expect(warnLine).toContain("Jev unsure (0.50)")
+  expect(warnLine).toContain("check before you tap Yes")
+
+  const rows = gateRows("review.gate")
+  expect(rows).toHaveLength(2)
+  expect(rows[0]!.outcome).toBe("deny")
+  expect(rows[0]!.data).toMatchObject({ pr: 42, repo: "acme/app", decision: "refuse", p: 0.9 })
+  expect(rows[1]!.outcome).toBe("allow")
+  expect(rows[1]!.data).toMatchObject({ pr: 42, repo: "acme/app", decision: "unsure", p: 0.5 })
+  expect(verifyChain(db).ok).toBe(true)
+})

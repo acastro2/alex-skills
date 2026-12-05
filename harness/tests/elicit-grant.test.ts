@@ -222,6 +222,7 @@ test("(e) a client other than Claude Code or OpenCode gets a required confirm fi
   const calls: string[][] = []
   const fakeGh: Gh = (args) => {
     if (args[0] === "pr" && args[1] === "checks") return { code: 0, stdout: JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass", workflow: "CI" }]), stderr: "" } // the merge CI gate reads checks first; all green
+    if (args[0] === "pr" && args[1] === "view" && args.includes("title,files")) return { code: 0, stdout: JSON.stringify({ title: "Fix", files: [{ path: "a.ts" }] }), stderr: "" } // the review gate reads PR meta
     calls.push(args)
     return { code: 0, stdout: "{}", stderr: "" }
   }

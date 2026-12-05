@@ -128,7 +128,7 @@ test("approve_command parses gh flags regardless of order, glued -R, host prefix
     }
 
     expect(out.ok, c.command).toBe(true)
-    const firstLine = shown!.split("\n")[0]!
+    const firstLine = shown!.split("\n").find((l) => l && !/^(?:CI|Review|Plan):/.test(l))!
     for (const s of c.contains ?? []) expect(firstLine, c.command).toContain(s)
     for (const s of c.notContains ?? []) expect(firstLine, c.command).not.toContain(s)
     if (c.account === "acastro2") {
