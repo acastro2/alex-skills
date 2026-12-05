@@ -609,17 +609,32 @@ const CI_JUDGE_TIMEOUT_MS = 3000
 const CI_REFUSE_P = 0.8
 const CI_UNRELATED_P = 0.2
 
-const CI_MATTERS_Q: NoulQuestion = {
-  q: "Could any of these failing or unfinished CI checks catch a real problem in THIS change, so merging now risks breaking main or prod?",
-  fallback: () => 0.5,
+const noul = (q: string): NoulQuestion => ({ q, fallback: () => 0.5 })
+type GateFactor = { label: string; question: NoulQuestion }
+
+const CI_MATTERS_Q = noul(
+  "Could any of these failing or unfinished CI checks catch a real problem in THIS change, so merging now risks breaking main or prod?",
+)
+const CI_FACTORS: Record<string, GateFactor> = {
+  covers: { label: "covers the change", question: noul("Does a failing or running check test the code or infra in the files this PR changes?") },
+  flaky: { label: "looks flaky/infra", question: noul("Does the failure look like infrastructure or flakiness (timeout, runner, network, quota, rate limit) rather than the change itself?") },
+  prod: { label: "gates prod", question: noul("Does a failing or running check gate a production plan or deploy?") },
 }
-const DEPLOY_RISK_Q: NoulQuestion = {
-  q: "Does this deployment plan create, change or destroy something the PR (title + changed files) does not explain, so approving risks prod?",
-  fallback: () => 0.5,
+const DEPLOY_RISK_Q = noul(
+  "Does this deployment plan create, change or destroy something the PR (title + changed files) does not explain, so approving risks prod?",
+)
+const DEPLOY_FACTORS: Record<string, GateFactor> = {
+  destroy: { label: "unexplained destroy/replace", question: noul("Does the plan destroy or replace something the PR does not mention?") },
+  scope: { label: "outside the PR", question: noul("Does the plan touch resources outside what the PR title and changed files describe?") },
+  data: { label: "prod data store", question: noul("Does the plan change a data store (database, bucket, queue, table) in production?") },
 }
-const REVIEW_RISK_Q: NoulQuestion = {
-  q: "Is there a concrete reason not to approve this PR now (failing CI that covers it, changes outside what the title says, secrets or credentials in the changed files)?",
-  fallback: () => 0.5,
+const REVIEW_RISK_Q = noul(
+  "Is there a concrete reason not to approve this PR now (failing CI that covers it, changes outside what the title says, secrets or credentials in the changed files)?",
+)
+const REVIEW_FACTORS: Record<string, GateFactor> = {
+  ci: { label: "CI covers it", question: noul("Does failing CI cover the files this PR changes?") },
+  drift: { label: "outside the title", question: noul("Does the PR change files outside what its title says?") },
+  secret: { label: "secrets", question: noul("Do the changed files look like they hold secrets or credentials?") },
 }
 
 const PR_URL_RE = /^https?:\/\/[^/\s]+\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/
@@ -739,28 +754,54 @@ async function evalGateBand(
   session: string,
   event: GateEvent,
   question: NoulQuestion,
+  factors: Record<string, GateFactor>,
   state: string,
   runJudge: typeof judge,
   data: Record<string, unknown>,
   passDecision: string,
   fmt: { refuse: (p: number) => string; pass: (p: number) => string; unsure: (score: string) => string },
 ): Promise<CiGateResult> {
+  const qs: Record<string, NoulQuestion> = { matters: question }
+  for (const [k, f] of Object.entries(factors)) qs[k] = f.question
+
   let p: number | null = null
+  const factorValues: Record<string, number> = {}
+  const scored: Array<[string, number]> = []
   try {
-    const ans = (await runJudge({ matters: question }, state, { timeoutMs: CI_JUDGE_TIMEOUT_MS, failFast: true })).matters
+    const res = await runJudge(qs, state, { timeoutMs: CI_JUDGE_TIMEOUT_MS, failFast: true })
+    const ans = res.matters
     if (ans?.source === "jev" && typeof ans.value === "number" && Number.isFinite(ans.value)) p = ans.value
+    for (const [k, f] of Object.entries(factors)) {
+      const fa = res[k]
+      if (fa?.source === "jev" && typeof fa.value === "number" && Number.isFinite(fa.value)) {
+        factorValues[k] = fa.value
+        scored.push([f.label, fa.value])
+      }
+    }
   } catch {}
+
+  const whyLine = scored.length
+    ? `Why ${p !== null ? p.toFixed(2) : "n/a"}: ${scored
+        .sort((a, b) => b[1] - a[1])
+        .map(([label, v]) => `${label} ${v.toFixed(2)}`)
+        .join(", ")}`
+    : null
+  const rowData = scored.length ? { ...data, p, factors: factorValues } : { ...data, p }
+
   if (p !== null && p >= CI_REFUSE_P) {
-    const msg = fmt.refuse(p)
-    recordGate(db, session, event, "refuse", { ...data, p }, msg)
+    const base = fmt.refuse(p)
+    const msg = whyLine ? `${base}\n${whyLine}` : base
+    recordGate(db, session, event, "refuse", rowData, msg)
     return { kind: "refuse", message: msg }
   }
   if (p !== null && p <= CI_UNRELATED_P) {
-    recordGate(db, session, event, passDecision, { ...data, p })
-    return { kind: "warn", line: fmt.pass(p) }
+    const base = fmt.pass(p)
+    recordGate(db, session, event, passDecision, rowData)
+    return { kind: "warn", line: whyLine ? `${base}\n${whyLine}` : base }
   }
-  recordGate(db, session, event, "unsure", { ...data, p })
-  return { kind: "warn", line: fmt.unsure(p !== null ? p.toFixed(2) : "n/a") }
+  const base = fmt.unsure(p !== null ? p.toFixed(2) : "n/a")
+  recordGate(db, session, event, "unsure", rowData)
+  return { kind: "warn", line: whyLine ? `${base}\n${whyLine}` : base }
 }
 
 function resolvePrTarget(repo: string | null, prTarget: string | null, run: Gh): { pr: string; repo: string | null } | null {
@@ -799,7 +840,7 @@ async function checkMergeCi(
 
   const state = JSON.stringify({ title: meta.title, failing, pending, ...(workflows.length ? { workflows } : {}), no_checks_ran: none, files: meta.files })
   const label = allNames.length > 0 ? formatCheckNames(allNames) : "no checks ran"
-  return evalGateBand(db, session, "ci.gate", CI_MATTERS_Q, state, runJudge, { pr, repo, failing, pending, none }, "unrelated", {
+  return evalGateBand(db, session, "ci.gate", CI_MATTERS_Q, CI_FACTORS, state, runJudge, { pr, repo, failing, pending, none }, "unrelated", {
     refuse: (p) => `Refused: CI ${label} covers this change (Jev ${p.toFixed(2)}). Fix it or wait for green, then ask again.`,
     pass: (p) => `CI: ${ciSummary}, Jev: unrelated to this change (${p.toFixed(2)})`,
     unsure: (s) => `CI: ${ciSummary}, Jev unsure (${s}): check before you tap Yes`,
@@ -882,7 +923,7 @@ async function checkDeployApproval(
     ...(headSha ? { head_sha: headSha } : {}),
     files: prMeta?.files ?? [],
   })
-  return evalGateBand(db, session, "deploy.gate", DEPLOY_RISK_Q, state, runJudge, { repo, run_id: runIdNum, pr: prNum, plan_summary: planSummary, plan_lines: planLines.length }, "match", {
+  return evalGateBand(db, session, "deploy.gate", DEPLOY_RISK_Q, DEPLOY_FACTORS, state, runJudge, { repo, run_id: runIdNum, pr: prNum, plan_summary: planSummary, plan_lines: planLines.length }, "match", {
     refuse: (p) => `Refused: Plan (${planSummary}) has changes the PR does not explain (Jev ${p.toFixed(2)}). Check the plan before approving.`,
     pass: (p) => `Plan: ${planSummary}. Jev: matches the PR (${p.toFixed(2)})`,
     unsure: (s) => `Plan: ${planSummary}. Jev unsure (${s}): check before you tap Yes`,
@@ -923,7 +964,7 @@ async function checkPrApproval(
     ...(checks === null ? { ci_unknown: true } : { failing, pending, passing: summary!.passing, ...(summary!.workflows.length ? { workflows: summary!.workflows } : {}), no_checks_ran: none }),
     files: meta.files,
   })
-  return evalGateBand(db, session, "review.gate", REVIEW_RISK_Q, state, runJudge, { pr, repo: resolved.repo, failing, pending, none }, "clean", {
+  return evalGateBand(db, session, "review.gate", REVIEW_RISK_Q, REVIEW_FACTORS, state, runJudge, { pr, repo: resolved.repo, failing, pending, none }, "clean", {
     refuse: (p) => `Refused: PR #${pr} has a reason not to approve (${reviewSummary}, Jev ${p.toFixed(2)}). Check the PR before approving.`,
     pass: (p) => `Review: ${reviewSummary}. Jev: looks clean (${p.toFixed(2)})`,
     unsure: (s) => `Review: ${reviewSummary}, Jev unsure (${s}): check before you tap Yes`,

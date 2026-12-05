@@ -434,3 +434,70 @@ test("PR approval refuses at 0.9, warns at 0.5, and journals review.gate", async
   expect(rows[1]!.data).toMatchObject({ pr: 42, repo: "acme/app", decision: "unsure", p: 0.5 })
   expect(verifyChain(db).ok).toBe(true)
 })
+
+test("gate factors render sorted Why line on unsure and refuse and journal factors", async () => {
+  const fakeGh: Gh = (args) => {
+    if (args[0] === "pr" && args[1] === "checks") {
+      return {
+        code: 1,
+        stdout: JSON.stringify([{ name: "prod-plan", state: "FAILURE", bucket: "fail", workflow: "Deploy" }]),
+        stderr: "",
+      }
+    }
+    if (args[0] === "pr" && args[1] === "view") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({ title: "Update prod IAM", files: [{ path: "infra/iam.tf" }] }),
+        stderr: "",
+      }
+    }
+    return { code: 0, stdout: "", stderr: "" }
+  }
+
+  let seenKeys: string[] = []
+  const unsureOut = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: "gh pr merge 88 -R acme/infra --squash" },
+    fakeGh,
+    undefined,
+    async (qs) => {
+      seenKeys = Object.keys(qs)
+      return {
+        matters: { value: 0.55, source: "jev" },
+        covers: { value: 0.7, source: "jev" },
+        flaky: { value: 0.4, source: "jev" },
+        prod: { value: 0.9, source: "jev" },
+      }
+    },
+  )
+  expect(seenKeys).toEqual(["matters", "covers", "flaky", "prod"])
+  expect(unsureOut.needs_question).toBe(true)
+  const lines = unsureOut.questions![0]!.question.split("\n")
+  expect(lines[1]).toBe("Why 0.55: gates prod 0.90, covers the change 0.70, looks flaky/infra 0.40")
+  expect(lines[2]).toBe("")
+
+  const refuseOut = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: "gh pr merge 88 -R acme/infra --squash" },
+    fakeGh,
+    undefined,
+    async () => ({
+      matters: { value: 0.9, source: "jev" },
+      covers: { value: 0.8, source: "jev" },
+      flaky: { value: 0.1, source: "jev" },
+      prod: { value: 0.95, source: "jev" },
+    }),
+  )
+  expect(refuseOut.ok).toBe(false)
+  expect(refuseOut.needs_question).toBeUndefined()
+  expect(refuseOut.message).toContain("Why")
+  expect(refuseOut.message.split("\n")[1]).toBe("Why 0.90: gates prod 0.95, covers the change 0.80, looks flaky/infra 0.10")
+
+  const rows = gateRows("ci.gate")
+  expect(rows).toHaveLength(2)
+  expect(rows[0]!.data).toMatchObject({ p: 0.55, decision: "unsure", factors: { covers: 0.7, flaky: 0.4, prod: 0.9 } })
+  expect(rows[1]!.data).toMatchObject({ p: 0.9, decision: "refuse", factors: { covers: 0.8, flaky: 0.1, prod: 0.95 } })
+  expect(verifyChain(db).ok).toBe(true)
+})
