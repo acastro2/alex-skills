@@ -1087,8 +1087,6 @@ function scanLoopsAndTimeouts(line: string, depth = 0): boolean {
     if (f.count === null) return false
     const total = f.count * f.bodySleepSec
     if (total <= LONG_WAIT_SEC) return false
-    // Bounded short-interval polling loop with an early break (e.g. async query status check).
-    if (f.hasBreak && f.bodySleepSec <= 5 && total <= 120) return false
     return true
   }
 
