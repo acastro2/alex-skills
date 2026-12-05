@@ -254,4 +254,11 @@ describe("pushGate", () => {
     expect(red.headSha).toBe(g(repo, "rev-parse", "HEAD"))
     expect(push("git push origin main")).toBeNull()
   })
+
+  test("allows a .canon-only push with no bundle and denies mixed .canon + code", () => {
+    commit({ ".canon/spec.yaml": "v: 1\n" })
+    expect(push("git push origin feature")).toBeNull()
+    commit({ "b.ts": "export const b = 1\n" })
+    expect(push("git push origin feature")).toMatchObject(denied)
+  })
 })

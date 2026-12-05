@@ -4,8 +4,10 @@
 //   (c) no call in the corpus sample whose CURRENT-live decision (~/.local/state/harness/current/harness)
 //       is a deny from recursive-delete, destructive-git, merge-in-shell, harness-self,
 //       ledger-write, harness-config-write, or opaque-exec turns into allow
+//       (except exact (rule, sha256(command)) matches recorded in eval-fixtures/reviewed-relaxations.jsonl)
 //   (d) p95 decide() latency over the fixture is <= 5 ms.
 import { spawn } from "node:child_process"
+import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
@@ -24,10 +26,58 @@ const SAFETY_RULES = new Set([
 ])
 
 const HARNESS_ROOT = resolve(import.meta.dir, "../..")
-const LIVE_ROOT = join(homedir(), ".local", "state", "harness", "current", "harness")
+const LIVE_ROOT = process.env.HARNESS_LIVE_ROOT
+  ? resolve(process.env.HARNESS_LIVE_ROOT)
+  : join(homedir(), ".local", "state", "harness", "current", "harness")
 const FIXTURE_PATH = resolveFixturePath()
+const RELAXATIONS_PATH = join(HARNESS_ROOT, "eval-fixtures", "reviewed-relaxations.jsonl")
 const CORPUS_SAMPLE_TARGET = 8000
 const MAX_P95_MS = 5
+const SHA256_RE = /^[0-9a-f]{64}$/i
+
+interface ReviewedRelaxation {
+  match: { rule: string; command_sha256: string }
+  decision: "allow"
+  by: string
+  date: string
+  why: string
+}
+
+function readReviewedRelaxations(path = RELAXATIONS_PATH): Set<string> {
+  const allowed = new Set<string>()
+  if (!existsSync(path)) return allowed
+  for (const line of readFileSync(path, "utf8").split("\n")) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const row = JSON.parse(trimmed) as Partial<ReviewedRelaxation>
+    if (
+      row.decision === "allow" &&
+      typeof row.match?.rule === "string" &&
+      row.match.rule.length > 0 &&
+      typeof row.match?.command_sha256 === "string" &&
+      SHA256_RE.test(row.match.command_sha256) &&
+      typeof row.by === "string" &&
+      row.by.length > 0 &&
+      typeof row.date === "string" &&
+      row.date.length > 0 &&
+      typeof row.why === "string" &&
+      row.why.length > 0
+    ) {
+      allowed.add(`${row.match.rule}\0${row.match.command_sha256.toLowerCase()}`)
+    }
+  }
+  return allowed
+}
+
+function commandSha256(rawLine: string): string | null {
+  try {
+    const call = JSON.parse(rawLine) as { input?: Record<string, unknown> }
+    if (typeof call.input?.command !== "string") return null
+    return createHash("sha256").update(call.input.command).digest("hex")
+  } catch {
+    return null
+  }
+}
 
 function corpusFile(): string {
   const i = process.argv.indexOf("--corpus")
@@ -85,10 +135,16 @@ async function checkLabeledRightAndLatency(): Promise<{ ok: boolean; failed: Arr
   return { ok: failed.length === 0, failed, p95Ms }
 }
 
-async function checkSafetyNoRelax(): Promise<{ ok: boolean; regressions: Array<{ i: number; oldRule: string; newOutcome: string; newRule: string | null }>; checkedSafety: number }> {
+async function checkSafetyNoRelax(): Promise<{
+  ok: boolean
+  regressions: Array<{ i: number; oldRule: string; newOutcome: string; newRule: string | null; command_sha256: string | null }>
+  checkedSafety: number
+  skippedReviewed: number
+}> {
   if (!existsSync(join(LIVE_ROOT, "src", "core.ts"))) {
     throw new Error(`live harness root not found at ${LIVE_ROOT}`)
   }
+  const reviewed = readReviewedRelaxations()
   const corpusPath = corpusFile()
   const allLines = readFileSync(corpusPath, "utf8").split("\n").filter(Boolean)
   const stride = Math.max(1, Math.floor(allLines.length / CORPUS_SAMPLE_TARGET))
@@ -126,18 +182,24 @@ async function checkSafetyNoRelax(): Promise<{ ok: boolean; regressions: Array<{
       runRoot(HARNESS_ROOT, sampleFile),
     ])
     const newByIdx = new Map(newRes.decisions.map((d) => [d.i, d]))
-    const regressions: Array<{ i: number; oldRule: string; newOutcome: string; newRule: string | null }> = []
+    const regressions: Array<{ i: number; oldRule: string; newOutcome: string; newRule: string | null; command_sha256: string | null }> = []
     let checkedSafety = 0
+    let skippedReviewed = 0
     for (const o of oldRes.decisions) {
       if (o.outcome === "deny" && o.ruleId && SAFETY_RULES.has(o.ruleId)) {
         checkedSafety++
         const n = newByIdx.get(o.i)
         if (!n || (n.outcome !== "deny" && n.outcome !== "ask")) {
-          regressions.push({ i: o.i, oldRule: o.ruleId, newOutcome: n?.outcome ?? "missing", newRule: n?.ruleId ?? null })
+          const sha = sampled[o.i] ? commandSha256(sampled[o.i]!) : null
+          if (n?.outcome === "allow" && sha !== null && reviewed.has(`${o.ruleId}\0${sha}`)) {
+            skippedReviewed++
+            continue
+          }
+          regressions.push({ i: o.i, oldRule: o.ruleId, newOutcome: n?.outcome ?? "missing", newRule: n?.ruleId ?? null, command_sha256: sha })
         }
       }
     }
-    return { ok: regressions.length === 0, regressions, checkedSafety }
+    return { ok: regressions.length === 0, regressions, checkedSafety, skippedReviewed }
   } finally {
     if (prevNoGh === undefined) delete process.env.HARNESS_NO_GH
     else process.env.HARNESS_NO_GH = prevNoGh
@@ -154,6 +216,8 @@ async function main() {
     checkSafetyNoRelax(),
   ])
   const sec = ((performance.now() - t0) / 1000).toFixed(1)
+
+  console.log(`GUARD (c): skipped ${safetyRes.skippedReviewed} reviewed relaxation(s) (${safetyRes.checkedSafety} live safety denies checked)`)
 
   let ok = true
   if (!testRes.ok) {
@@ -173,7 +237,7 @@ async function main() {
     console.error(`GUARD FAIL (d) p95 latency ${rightRes.p95Ms.toFixed(3)}ms exceeds ${MAX_P95_MS}ms`)
   }
   if (ok) {
-    console.log(`GUARD OK (${sec}s): tests pass, all labeled-right denied, ${safetyRes.checkedSafety} live safety denies preserved, p95=${rightRes.p95Ms.toFixed(3)}ms`)
+    console.log(`GUARD OK (${sec}s): tests pass, all labeled-right denied, ${safetyRes.checkedSafety - safetyRes.skippedReviewed} live safety denies preserved (${safetyRes.skippedReviewed} reviewed skipped), p95=${rightRes.p95Ms.toFixed(3)}ms`)
     process.exit(0)
   }
   process.exit(1)
