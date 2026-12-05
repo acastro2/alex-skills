@@ -175,18 +175,28 @@ test("merge by branch name and no target resolve PR via gh pr view, refuse at 0.
 function makeDeployGh(opts: {
   planLog: string
   pullRequests?: number[]
+  commitPullNum?: number | null
   prListNum?: number
+  headSha?: string
 }): Gh {
+  const headSha = opts.headSha ?? "abc1234567"
   return (args) => {
-    const endpoint = args[0] === "api" ? args[1] ?? "" : ""
+    const endpoint = args[0] === "api" ? args.slice(1).find((a) => a.startsWith("repos/")) ?? "" : ""
     if (args[0] === "api" && endpoint === "repos/acme/infra/actions/runs/9001") {
       return {
         code: 0,
         stdout: JSON.stringify({
           head_branch: "feat/add-bucket",
-          head_sha: "abc1234",
+          head_sha: headSha,
           pull_requests: opts.pullRequests ?? [88],
         }),
+        stderr: "",
+      }
+    }
+    if (args[0] === "api" && endpoint === `repos/acme/infra/commits/${headSha}/pulls`) {
+      return {
+        code: 0,
+        stdout: JSON.stringify(opts.commitPullNum ?? null),
         stderr: "",
       }
     }
@@ -220,6 +230,9 @@ function makeDeployGh(opts: {
       }
     }
     if (args[0] === "api" && endpoint === "repos/acme/infra/actions/jobs/102/logs") {
+      if (!args.includes("--allow-escape-sequences")) {
+        return { code: 1, stdout: "", stderr: "response contains escape sequences" }
+      }
       return { code: 0, stdout: opts.planLog, stderr: "" }
     }
     return { code: 0, stdout: "{}", stderr: "" }
@@ -326,6 +339,54 @@ test("deployment approval refuses at 0.9, passes with 'matches' and plan summary
   expect(verifyChain(db).ok).toBe(true)
 })
 
+test("deployment approval resolves push-to-main PR via commits/<sha>/pulls and warns without calling Jev when no PR exists", async () => {
+  const sampleLog = [
+    "2026-12-05T10:00:01.1234567Z \x1b[1m# aws_s3_bucket.analytics will be created\x1b[0m",
+    "2026-12-05T10:00:02.0000000Z \x1b[0m\x1b[1mPlan: 1 to add, 0 to change, 0 to destroy.\x1b[0m",
+  ].join("\n")
+  const deployCmd = "gh api repos/acme/infra/actions/runs/9001/pending_deployments -f state=approved -F 'environment_ids[]=12'"
+
+  // (b) pull_requests [] resolves PR via commits/<sha>/pulls
+  let seenState = ""
+  const resolvedOut = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: deployCmd },
+    makeDeployGh({ planLog: sampleLog, pullRequests: [], commitPullNum: 91 }),
+    undefined,
+    async (_qs, state) => {
+      seenState = state
+      return { matters: { value: 0.1, source: "jev" } }
+    },
+  )
+  expect(resolvedOut.needs_question).toBe(true)
+  expect(JSON.parse(seenState)).toMatchObject({ pr: 91, title: "Add analytics S3 bucket", files: ["infra/s3.tf"] })
+
+  // (c) no PR anywhere -> warn line "No PR found", judge not called
+  let judgeCalls = 0
+  const noPrOut = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: deployCmd },
+    makeDeployGh({ planLog: sampleLog, pullRequests: [], commitPullNum: null, headSha: "deadbeef1234" }),
+    undefined,
+    async () => {
+      judgeCalls++
+      return { matters: { value: 0.9, source: "jev" } }
+    },
+  )
+  expect(noPrOut.needs_question).toBe(true)
+  expect(judgeCalls).toBe(0)
+  const warnLine = noPrOut.questions![0]!.question.split("\n")[0]!
+  expect(warnLine).toBe("Plan: 1 to add, 0 to change, 0 to destroy. No PR found for deadbee: check the plan before you tap Yes")
+
+  const rows = gateRows("deploy.gate")
+  expect(rows).toHaveLength(2)
+  expect(rows[0]!.data).toMatchObject({ pr: 91, decision: "match", p: 0.1 })
+  expect(rows[1]!.data).toMatchObject({ pr: null, decision: "unsure", p: null, no_pr: true })
+  expect(verifyChain(db).ok).toBe(true)
+})
+
 test("non-approval gh api calls (state=rejected, GET) skip the deployment gate", async () => {
   let judgeCalls = 0
   const fakeJudge: typeof judge = async () => {
@@ -338,20 +399,19 @@ test("non-approval gh api calls (state=rejected, GET) skip the deployment gate",
     return { code: 0, stdout: "{}", stderr: "" }
   }
 
-  // state=rejected: still requires Alex's approval, but skips deploy gate
-  let shown: string | null = null
+  // state=rejected: shell guard allows rejecting a deployment, so approve_command returns Not needed
   const rejOut = await approveCommand(
-    makeElicitServer((m) => (shown = m)),
+    makeQuestionServer("opencode"),
     db,
     { session: "s1", command: "gh api repos/acme/infra/actions/runs/9001/pending_deployments -f state=rejected -F 'environment_ids[]=12'" },
     fakeGh,
     undefined,
     fakeJudge,
   )
-  expect(rejOut.ok).toBe(true)
-  expect(shown).not.toContain("Plan:")
+  expect(rejOut.ok).toBe(false)
+  expect(rejOut.message).toStartWith("Not needed")
   expect(judgeCalls).toBe(0)
-  expect(ghCalls).toHaveLength(1)
+  expect(ghCalls).toHaveLength(0)
 
   // GET call: allowed in shell, returns Not needed, skips gate
   const getOut = await approveCommand(

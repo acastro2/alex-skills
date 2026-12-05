@@ -532,6 +532,76 @@ function ghApiWrites(args: string[]): boolean {
   return false
 }
 
+const REJECT_DEPLOY_PATH =
+  /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/(?:[\w.-]+|:[a-z]+|\{(?:owner|repo)\})\/(?:[\w.-]+|:[a-z]+|\{(?:owner|repo)\})\/actions\/runs\/\d+\/pending_deployments$/
+const GH_API_SAFE_VAL_FLAGS = set("-H", "--header", "-q", "--jq", "-t", "--template", "-p", "--preview", "--hostname", "--cache", "-R", "--repo")
+const GH_API_SAFE_BOOL_FLAGS = set("-i", "--include", "--silent", "--verbose", "--paginate", "--slurp", "--allow-escape-sequences", "-h", "--help")
+
+// True only when `gh api` POSTs to repos/<o>/<r>/actions/runs/<id>/pending_deployments with an unambiguous literal
+// `state=rejected` and no `--input`, duplicate `state`, variable/file state, or unknown flags. Fail closed when unsure.
+function ghApiPendingDeployRejected(args: string[], apiPath: string): boolean {
+  if (!REJECT_DEPLOY_PATH.test(apiPath) || apiPath.includes("..")) return false
+  let stateCount = 0
+  let pathCount = 0
+  let method: string | null = null
+  let sawApi = false
+
+  const checkField = (kv: string): boolean => {
+    const eq = kv.indexOf("=")
+    if (eq <= 0) return false
+    const key = kv.slice(0, eq)
+    const val = kv.slice(eq + 1)
+    if (/[$`]/.test(key)) return false
+    if (/^state(?:$|\[)/i.test(key)) {
+      if (key !== "state" || val !== "rejected") return false
+      stateCount++
+      if (stateCount > 1) return false
+    }
+    return true
+  }
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (!sawApi && a === "api") {
+      sawApi = true
+      continue
+    }
+    if (a === "--") return false
+    if (a === "--input" || a.startsWith("--input=")) return false
+    if (a === "-X" || a === "--method") {
+      const m = args[++i]
+      if (!m || m.toUpperCase() !== "POST") return false
+      method = "POST"
+      continue
+    }
+    const mm = /^(?:--method=|-X=?)(.+)$/.exec(a)
+    if (mm) {
+      if (mm[1].toUpperCase() !== "POST") return false
+      method = "POST"
+      continue
+    }
+    if (a === "-f" || a === "-F" || a === "--raw-field" || a === "--field") {
+      const kv = args[++i]
+      if (kv === undefined || !checkField(kv)) return false
+      continue
+    }
+    const fm = /^(?:--raw-field=|--field=|-[fF]=?)(.+)$/.exec(a)
+    if (fm) {
+      if (!checkField(fm[1])) return false
+      continue
+    }
+    if (GH_API_SAFE_VAL_FLAGS.has(a)) {
+      if (++i >= args.length) return false
+      continue
+    }
+    if (/^--(?:header|jq|template|preview|hostname|cache|repo)=/.test(a) || /^-[HqtpR]./.test(a)) continue
+    if (GH_API_SAFE_BOOL_FLAGS.has(a) || /^--(?:include|silent|verbose|paginate|slurp|allow-escape-sequences|help)=(?:true|false)$/.test(a)) continue
+    if (a.startsWith("-")) return false
+    if (a !== apiPath || ++pathCount > 1) return false
+  }
+  return sawApi && (method === null || method === "POST") && pathCount === 1 && stateCount === 1
+}
+
 // The HTTP method of a curl, wget or httpie command line, upper case, or null when the line sets none.
 function httpMethod(prog: string, args: string[]): string | null {
   for (let i = 0; i < args.length; i++) {
@@ -572,7 +642,7 @@ function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
         const joined = args.join(" ")
         const apiPath = positionals(args, GH_API_VAL_FLAGS)[1] ?? ""
         if (args.some((a) => MERGE_URL.test(a)) || MERGE_GRAPHQL.test(joined) || REVIEW_APPROVE_GRAPHQL.test(joined)) return true
-        if (PENDING_DEPLOY_URL.test(apiPath) && ghApiWrites(args)) return true
+        if (PENDING_DEPLOY_URL.test(apiPath) && ghApiWrites(args) && !ghApiPendingDeployRejected(args, apiPath)) return true
         if (REVIEW_URL.test(apiPath) && ghApiWrites(args) && /\bAPPROVE\b/.test(joined)) return true
       }
     } else if (c[0] === "git") {

@@ -879,6 +879,10 @@ async function checkDeployApproval(
   const headSha = typeof info?.head_sha === "string" && info.head_sha ? cleanLine(info.head_sha) : null
   const rawPr = Array.isArray(info?.pull_requests) ? info.pull_requests[0] : null
   let prNum = typeof rawPr === "number" && Number.isInteger(rawPr) && rawPr > 0 ? rawPr : null
+  if (prNum === null && headSha) {
+    const n = ghJson(repo, ["api", `repos/${repo}/commits/${headSha}/pulls`, "--jq", "[.[]|select(.merged_at!=null)][0].number"], run)
+    if (typeof n === "number" && Number.isInteger(n) && n > 0) prNum = n
+  }
   if (prNum === null && headBranch) {
     const list = ghJson(repo, ["pr", "list", "-R", repo, "--head", headBranch, "--json", "number"], run) as Array<{ number?: unknown }> | null
     const n = Array.isArray(list) ? list[0]?.number : null
@@ -893,7 +897,7 @@ async function checkDeployApproval(
     if (planLines.length >= DEPLOY_MAX_PLAN_LINES || !job || typeof job !== "object") continue
     const { name, id } = job as { name?: unknown; id?: unknown }
     if (typeof name !== "string" || !/plan/i.test(name) || (typeof id !== "number" && typeof id !== "string")) continue
-    const logRes = safeRunGh(repo, ["api", `repos/${repo}/actions/jobs/${id}/logs`], run)
+    const logRes = safeRunGh(repo, ["api", "--allow-escape-sequences", `repos/${repo}/actions/jobs/${id}/logs`], run)
     if (logRes.code !== 0) continue
     for (const raw of logRes.stdout.split(/\r?\n/)) {
       if (planLines.length >= DEPLOY_MAX_PLAN_LINES) break
@@ -914,6 +918,11 @@ async function checkDeployApproval(
     if (s && !summaries.includes(s)) summaries.push(s)
   }
   const planSummary = summaries.length ? summaries.join("; ") : `${planLines.length} resource change${planLines.length === 1 ? "" : "s"}`
+  if (prNum === null) {
+    const sha7 = headSha ? headSha.slice(0, 7) : "unknown"
+    recordGate(db, session, "deploy.gate", "unsure", { repo, run_id: runIdNum, pr: null, plan_summary: planSummary, plan_lines: planLines.length, p: null, no_pr: true })
+    return { kind: "warn", line: `Plan: ${planSummary}. No PR found for ${sha7}: check the plan before you tap Yes` }
+  }
   const state = JSON.stringify({
     title: prMeta?.title ?? "",
     plan_summary: planSummary,
