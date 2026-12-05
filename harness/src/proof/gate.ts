@@ -247,7 +247,7 @@ function pushedFiles(cwd: string, head: string, targets: string[], dirs: GitDirs
 
 // Spec D44. The core decides the mode (registry push-gate, default advise); this only says what it would deny.
 export function pushGate(db: Database, o: { cwd: string; command: string }): { ruleId: "push-gate"; message: string } | null {
-  if (!o.command.includes("push")) return null
+  if (!o.command.includes("git") || !o.command.includes("push")) return null
   const P = parse(o.command)
   const push = findPush(P, o.cwd)
   if (!push) return null
