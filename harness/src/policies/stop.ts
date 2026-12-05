@@ -87,7 +87,7 @@ const WAIT_OWN =
   /\b((once|when)\b[^\n.!?]{0,40}\b(ci|deploy|apply|plan|build|test|run)\b[^\n.!?]*\b(green|done|finish\w*|pass\w*)|when\b[^\n.!?]*\bfinishes|i'?ll report (the result|back))/i
 const WAITING_ON_LINE = /(?:^|\n)\s*waiting\s+on\s+(?!you\b|alex\b)/i
 const FUTURE_TRIGGER =
-  /\b(?:when|once|after|before|if|until|at merge time)\b|\b(?:paste|approve|tell me|in your terminal|or merge)\b[\s\S]{0,80}\b(?:and|then)\s+I(?:'ll|’ll| will|\s+\w+)/i
+  /\b(?:when|once|after|before|if|until|at merge time)\b|\b(?:paste|approve|tell me|in your terminal|or merge)\b[\s\S]{0,80}\b(?:and|then)\s+I(?:'ll|’ll| will|\s+\w+)|\b(?:list|note|track|put|file|record)\b[^\n.!?]{0,25}\b(?:under|in)\s+Later\b/i
 const ANNOUNCED_ACTION = /\b(I['’]?ll|I will|I now|[Nn]ow I|[Nn]ext,? I|[Tt]hen I|[Ff]irst I['’]?ll|I run|I commit|I extend|I validate)\b/
 const REVIEW_BY_PERSON =
   /\b[Rr]eview(?:er)?(?:\s+approval)?\s*(?:\([A-Z][a-z]+[^)]*\)|(?:from|by)\s+[A-Z][a-z]+)|\b[A-Z][a-z]+['’]s\s+review\b|\b(?:[Nn]eed(?:s)?|[Ww]aiting\s+(?:on|for))\s+(?:a|one|\d+)\s+(?:peer\s+|code\s+)?review\b/
