@@ -291,7 +291,7 @@ export function pushGate(db: Database, o: { cwd: string; command: string }): { r
   if (chainedNonDoc) return { ruleId: "push-gate" as const, message: MESSAGE }
 
   const files = pushedFiles(push.cwd, sha, targets, dirs)
-  if (files && files.length && files.every(isDocPath)) return null
+  if (files && files.length && files.every((f) => f.endsWith(".md"))) return null
 
   return { ruleId: "push-gate" as const, message: MESSAGE }
 }
