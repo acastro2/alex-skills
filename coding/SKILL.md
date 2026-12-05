@@ -103,3 +103,4 @@ Read in full the reference that matches the task, before you start that part of 
 | Writing an allowed test, or fixing an existing one | [Test shapes](references/test-shapes.md) |
 | Finishing a change that added or changed tests | [The prune](references/prune-tests.md) |
 | Defending or changing a rule in part 3 | [Verify and test evidence](references/verify-and-test-evidence.md), [real-work tracking](references/real-work-tracking.md) |
+| Writing or updating repo docs (README, specs, ADRs, runbooks, references) | [Docs standards](references/docs.md) |
