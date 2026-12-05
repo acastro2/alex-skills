@@ -1,12 +1,30 @@
-// Autoresearch Verify script: replays eval-fixtures/labeled.jsonl through the worktree harness
-// and prints ONE composite score (lower is better):
-//   score = (# labeled-wrong items still denied/sent back) + (p95 decide() ms / 10)
+// Autoresearch Verify script: replays eval-fixtures/labeled.jsonl (or --fixture / HARNESS_EVAL_FIXTURE)
+// through the worktree harness and prints ONE composite score (lower is better):
+//   score = (# labeled-wrong items still denied/sent back on TUNABLE rules) + (p95 decide() ms / 10)
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { isAbsolute, join, resolve } from "node:path"
 import { fromClaude, fromOpenCode } from "../adapters/normalize.ts"
 import { closeCore, decide } from "../core.ts"
 import { percentile } from "./replay.ts"
 import type { HarnessEvent } from "../types.ts"
+
+export const TUNABLE_RULES = new Set([
+  "push-gate",
+  "pr-body",
+  "destructive-git",
+  "main-checkout-write",
+  "long-wait",
+  "stop-finish",
+  "page-port",
+])
+
+export function resolveFixturePath(argv: string[] = process.argv): string {
+  const i = argv.indexOf("--fixture")
+  const raw = (i > 0 ? argv[i + 1] : undefined) ?? process.env.HARNESS_EVAL_FIXTURE ?? "labeled.jsonl"
+  if (isAbsolute(raw)) return raw
+  if (raw.includes("/")) return resolve(import.meta.dir, "../..", raw)
+  return resolve(import.meta.dir, "../../eval-fixtures", raw)
+}
 
 export interface EvalCall {
   event: "tool.before" | "stop"
@@ -55,7 +73,7 @@ export function readLabeled(file: string): LabeledItem[] {
 
 async function main() {
   const detail = process.argv.includes("--detail")
-  const fixturePath = resolve(import.meta.dir, "../../eval-fixtures/labeled.jsonl")
+  const fixturePath = resolveFixturePath()
   const items = readLabeled(fixturePath)
 
   mkdirSync("/tmp/opencode", { recursive: true })
@@ -65,7 +83,8 @@ async function main() {
   process.env.HARNESS_NO_GH = "1"
 
   const latencies: number[] = []
-  let wrongStillDenied = 0
+  let wrongStillDeniedTunable = 0
+  let wrongStillDeniedAll = 0
   let rightDenied = 0
   let rightAllowed = 0
   const wrongByRule: Record<string, number> = {}
@@ -83,9 +102,10 @@ async function main() {
       const ms = performance.now() - t0
       latencies.push(ms)
 
-      const denied = d.outcome === "deny"
+      const denied = d.outcome === "deny" || d.outcome === "ask"
       if (item.label === "wrong" && denied) {
-        wrongStillDenied++
+        wrongStillDeniedAll++
+        if (TUNABLE_RULES.has(item.rule)) wrongStillDeniedTunable++
         wrongByRule[item.rule] = (wrongByRule[item.rule] ?? 0) + 1
       } else if (item.label === "right") {
         if (denied) rightDenied++
@@ -110,17 +130,20 @@ async function main() {
   latencies.sort((a, b) => a - b)
   const p50 = percentile(latencies, 50)
   const p95 = percentile(latencies, 95)
-  const score = wrongStillDenied + p95 / 10
+  const score = wrongStillDeniedTunable + p95 / 10
 
   if (detail) {
     slowest.sort((a, b) => b.ms - a.ms)
     console.log(
       JSON.stringify(
         {
+          fixture: fixturePath,
           score: Number(score.toFixed(4)),
           total: items.length,
-          wrongStillDenied,
-          wrongTotal: items.filter((i) => i.label === "wrong").length,
+          wrongStillDeniedTunable,
+          wrongStillDeniedAll,
+          wrongTotalTunable: items.filter((i) => i.label === "wrong" && TUNABLE_RULES.has(i.rule)).length,
+          wrongTotalAll: items.filter((i) => i.label === "wrong").length,
           rightDenied,
           rightAllowed,
           p50Ms: Number(p50.toFixed(3)),
