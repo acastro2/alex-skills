@@ -644,6 +644,8 @@ const GHA_TS_RE = /^\ufeff?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+/
 const PLAN_COUNTS_RE = /\bPlan:\s*(\d+\s+to\s+add,\s*\d+\s+to\s+change,\s*\d+\s+to\s+destroy)\b/
 const NO_CHANGES_RE = /\bNo changes\./
 const PLAN_RESOURCE_RE = /^#\s+\S+.*\b(?:will be created|will be updated in-place|will be destroyed|must be replaced)\b/
+const DEPLOY_JOB_RE = /plan|apply|tofu|terraform|deploy/i
+const LOG_EXPIRED_RE = /BlobNotFound|\b(?:404|410)\b/i
 
 type GateEvent = "ci.gate" | "deploy.gate" | "review.gate"
 type CiGateResult =
@@ -891,14 +893,19 @@ async function checkDeployApproval(
   const prMeta = prNum !== null ? parsePrMeta(safeRunGh(repo, ["pr", "view", String(prNum), "-R", repo, "--json", "title,files"], run)) : null
 
   const planLines: string[] = []
+  let logExpired = false
   const jobsPayload = ghJson(repo, ["api", `repos/${repo}/actions/runs/${runId}/jobs`], run) as { jobs?: unknown } | unknown[] | null
   const jobs = Array.isArray(jobsPayload) ? jobsPayload : Array.isArray(jobsPayload?.jobs) ? jobsPayload.jobs : []
   for (const job of jobs) {
-    if (planLines.length >= DEPLOY_MAX_PLAN_LINES || !job || typeof job !== "object") continue
+    if (planLines.length >= DEPLOY_MAX_PLAN_LINES) break
+    if (!job || typeof job !== "object") continue
     const { name, id } = job as { name?: unknown; id?: unknown }
-    if (typeof name !== "string" || !/plan/i.test(name) || (typeof id !== "number" && typeof id !== "string")) continue
+    if (typeof name !== "string" || !DEPLOY_JOB_RE.test(name) || (typeof id !== "number" && typeof id !== "string")) continue
     const logRes = safeRunGh(repo, ["api", "--allow-escape-sequences", `repos/${repo}/actions/jobs/${id}/logs`], run)
-    if (logRes.code !== 0) continue
+    if (logRes.code !== 0) {
+      if (LOG_EXPIRED_RE.test(`${logRes.stderr}\n${logRes.stdout}`)) logExpired = true
+      continue
+    }
     for (const raw of logRes.stdout.split(/\r?\n/)) {
       if (planLines.length >= DEPLOY_MAX_PLAN_LINES) break
       const line = cleanLine(raw.replace(ANSI_RE, "").replace(GHA_TS_RE, ""))
@@ -907,8 +914,22 @@ async function checkDeployApproval(
   }
 
   if (planLines.length === 0) {
-    recordGate(db, session, "deploy.gate", "unsure", { repo, run_id: runIdNum, pr: prNum, plan_summary: null, plan_lines: 0, p: null, unknown: true })
-    return { kind: "warn", line: `Plan: not found in run ${runId}, Jev unsure (n/a): check before you tap Yes` }
+    recordGate(db, session, "deploy.gate", "unsure", {
+      repo,
+      run_id: runIdNum,
+      pr: prNum,
+      plan_summary: null,
+      plan_lines: 0,
+      p: null,
+      unknown: true,
+      ...(logExpired ? { log_expired: true } : {}),
+    })
+    return {
+      kind: "warn",
+      line: logExpired
+        ? `Plan: log expired for run ${runId}, Jev unsure (n/a): check before you tap Yes`
+        : `Plan: not found in run ${runId}, Jev unsure (n/a): check before you tap Yes`,
+    }
   }
 
   const summaries: string[] = []
