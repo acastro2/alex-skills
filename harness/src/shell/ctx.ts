@@ -1,6 +1,8 @@
 // The real-world ShellCtx for a cwd: repo root, branch, allowlist roots and the git
 // tracked-or-ignored test. Shared by guard-lite, the adapters' failure mode and the core.
+import { readFileSync, realpathSync, statSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
+import { dirname, join, resolve } from "node:path"
 import type { ShellCtx } from "./rules"
 
 function git(args: string[], cwd: string, stdin?: Uint8Array): { ok: boolean; out: string; buf: Uint8Array } {
@@ -123,11 +125,54 @@ function mergedLocal(repoRoot: string, branch: string): boolean {
 
 export const DESTRUCTIVE = ["recursive-delete", "merge-in-shell", "destructive-git", "opaque-exec"] as const
 
+// Fast in-process equivalent of `git rev-parse --show-toplevel` + `git symbolic-ref --short -q HEAD`.
+// Falls back to spawning git only when GIT_DIR/GIT_WORK_TREE overrides are set or cwd is inside `.git`.
+function probeRepo(cwd: string): { repoRoot: string | null; branch: string | undefined } {
+  if (process.env.GIT_DIR || process.env.GIT_WORK_TREE) {
+    const top = git(["rev-parse", "--show-toplevel"], cwd)
+    const br = git(["symbolic-ref", "--short", "-q", "HEAD"], cwd)
+    return { repoRoot: top.ok && top.out ? top.out : null, branch: br.ok && br.out ? br.out : undefined }
+  }
+  let dir: string
+  try {
+    dir = realpathSync(cwd)
+  } catch {
+    return { repoRoot: null, branch: undefined }
+  }
+  if (/(?:^|\/)\.git(?:\/|$)/.test(dir)) {
+    const top = git(["rev-parse", "--show-toplevel"], cwd)
+    const br = git(["symbolic-ref", "--short", "-q", "HEAD"], cwd)
+    return { repoRoot: top.ok && top.out ? top.out : null, branch: br.ok && br.out ? br.out : undefined }
+  }
+  for (;;) {
+    const dotGit = join(dir, ".git")
+    try {
+      const st = statSync(dotGit)
+      let gitDir: string | null = null
+      if (st.isDirectory()) {
+        gitDir = dotGit
+      } else if (st.isFile()) {
+        const line = readFileSync(dotGit, "utf8").trim()
+        if (line.startsWith("gitdir:")) gitDir = resolve(dir, line.slice(7).trim())
+      }
+      if (gitDir) {
+        let branch: string | undefined
+        try {
+          const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim()
+          if (head.startsWith("ref: refs/heads/")) branch = head.slice("ref: refs/heads/".length).trim() || undefined
+        } catch {}
+        return { repoRoot: dir, branch }
+      }
+    } catch {}
+    const parent = dirname(dir)
+    if (parent === dir) return { repoRoot: null, branch: undefined }
+    dir = parent
+  }
+}
+
 export function shellCtx(cwd: string, only?: readonly string[]): ShellCtx {
   const home = process.env.HOME || homedir()
-  const top = git(["rev-parse", "--show-toplevel"], cwd)
-  const repoRoot = top.ok && top.out ? top.out : null
-  const branch = git(["symbolic-ref", "--short", "-q", "HEAD"], cwd)
+  const { repoRoot, branch } = probeRepo(cwd)
   const roots = [tmpdir(), "/tmp", `${home}/.agents/skill-workspace`]
   if (process.env.TMPDIR) roots.push(process.env.TMPDIR)
   return {
@@ -135,7 +180,7 @@ export function shellCtx(cwd: string, only?: readonly string[]): ShellCtx {
     home,
     repoRoot,
     allowRoots: roots,
-    branch: branch.ok && branch.out ? branch.out : undefined,
+    branch,
     isTrackedOrIgnored: (p) =>
       !!repoRoot && (git(["ls-files", "--error-unmatch", "--", p], repoRoot).ok || git(["check-ignore", "-q", "--", p], repoRoot).ok),
     isMergedRemote: (remote, b) => !!repoRoot && mergedOnRemote(repoRoot, remote, b),
