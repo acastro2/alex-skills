@@ -6,7 +6,7 @@ import { closeCore, decide } from "../src/core.ts"
 import type { HarnessEvent } from "../src/types.ts"
 
 const LONG_WAIT_MSG =
-  "Do not block more than 60 s. Run it in the background (shell background: true) and do other work, check back with one short read, or prove it a faster way (a direct API call, one targeted check). If it is slow by nature, fix what makes it slow."
+  "Drive, don't wait: do not block more than 60 s. Run it in the background (shell background: true) and do other work, check back with one short read, or prove it a faster way (a direct API call, one targeted check). If it is slow by nature, fix what makes it slow."
 
 let dir: string
 let prevStateDir: string | undefined
