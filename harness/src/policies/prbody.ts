@@ -8,7 +8,8 @@ export const PR_BODY_MSG =
 
 const BODY_FLAG = /^(?:--body(?:-file)?|-b|-F)(?:=|$)/
 const BODY_FILE_FLAG = /^(?:--body-file|-F)(?:=|$)/
-const STRUCTURED_BODY = /(?:^##\s+Why\b[\s\S]*^##\s+(?:What|Proof|Before)\b|```mermaid\b|\bvoice_check\.py\b)/im
+// A body written in the same command with the standard sections counts as read standards. `--draft`, a mermaid fence or the text `voice_check.py` alone do not: they are easy to add without reading (Alex, 2026-12-05).
+const STRUCTURED_BODY = /^##\s+Why\b[\s\S]*^##\s+(?:What|Proof|Before)\b/im
 
 // gh pr create always writes a body; gh pr edit only with a body flag. Real commands only: text in a heredoc
 // or a quoted string (a doc or a test that mentions `gh pr create`) is not a command.
@@ -18,7 +19,7 @@ export function writesPrBody(command: string): boolean {
     const pos = c.slice(1).filter((a, i, all) => !a.startsWith("-") && !["-R", "--repo"].includes(all[i - 1] ?? ""))
     if (pos[0] !== "pr") continue
     const hasBodyFile = c.some((a) => BODY_FILE_FLAG.test(a))
-    if (hasBodyFile && (c.includes("--draft") || STRUCTURED_BODY.test(command))) continue
+    if (hasBodyFile && STRUCTURED_BODY.test(command)) continue
     if (pos[1] === "create") return true
     if (pos[1] === "edit" && c.some((a) => BODY_FLAG.test(a))) return true
   }
