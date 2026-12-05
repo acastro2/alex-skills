@@ -10,8 +10,12 @@ const BODY_FLAG = /^(?:--body(?:-file)?|-b|-F)(?:=|$)/
 const BODY_FILE_FLAG = /^(?:--body-file|-F)(?:=|$)/
 // A body written in the same command with the standard sections counts as read standards. `--draft`, a mermaid fence or the text `voice_check.py` alone do not: they are easy to add without reading (Alex, 2026-12-05).
 const WHY_SECTION = /^##\s+Why\b[^\n]*\n+(?!##)\S/im
+const PROOF_SECTION = /^##\s+(?:Proof|How\s+(?:it|the\s+safety|this)\s+was\s+(?:proven|tested))\b[^\n]*\n+(?!##)\S/im
 const DETAIL_SECTION = /^##\s+(?:What|Proof|Before|The\s+fix|How\s+(?:it|the\s+safety|this)\s+was\s+(?:proven|tested))\b[^\n]*\n+(?!##)\S/im
-const hasStructuredBody = (text: string) => WHY_SECTION.test(text) && DETAIL_SECTION.test(text)
+const NONEMPTY_H2 = /^##\s+\S[^\n]*\n+(?!##)\S/gm
+const hasStructuredBody = (text: string) =>
+  (WHY_SECTION.test(text) && DETAIL_SECTION.test(text)) ||
+  (PROOF_SECTION.test(text) && (text.match(NONEMPTY_H2)?.length ?? 0) >= 3)
 
 // gh pr create always writes a body; gh pr edit only with a body flag. Real commands only: text in a heredoc
 // or a quoted string (a doc or a test that mentions `gh pr create`) is not a command.
