@@ -1282,7 +1282,25 @@ function scanLoopsAndTimeouts(line: string, depth = 0): boolean {
   return false
 }
 
+function isBoundedCursorBgLauncher(P: Parsed, line: string): boolean {
+  const trimmed = line.trim()
+  if (!trimmed.startsWith("cursor_job='") || !/\nprintf '\\n__CURSOR_BACKGROUND_SHELL__%s:%s:%s\\n' [^\n]+$/.test(trimmed)) {
+    return false
+  }
+  const stripped = trimmed.replace(/cat >"\$cursor_job\/command\.sh" <<'(CURSOR_COMMAND_[0-9a-f]+)'[^\n]*\n[\s\S]*?\n\1(?:\n|$)/, "")
+  if (stripped === trimmed) return false
+  if (!stripped.includes('nohup "$cursor_runner" "$cursor_job/runner.sh"')) return false
+  const dm = /\bcursor_deadline\s+(\d+)\s+start-expired\b/.exec(stripped)
+  if (!dm || Number(dm[1]) > LONG_WAIT_SEC) return false
+  if (P.programs.includes("watch") || P.commands.some(isWatcherCmd)) return false
+  // Ensure the wrapper itself only contains its known bounded sleeps (`sleep "$1"` and `sleep 0.05`).
+  const withoutKnown = stripped.replace(/\bsleep\s+"\$1"/g, "").replace(/\bsleep\s+0\.05\b/g, "")
+  if (/\bsleep\b/.test(withoutKnown)) return false
+  return true
+}
+
 function longWait(P: Parsed, line: string, ctx: ShellCtx): boolean {
+  if (isBoundedCursorBgLauncher(P, line)) return false
   if (P.programs.includes("watch")) return true
   for (const c of P.commands) {
     if (c[0] === "sleep") {
