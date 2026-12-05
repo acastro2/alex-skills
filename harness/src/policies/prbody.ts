@@ -48,7 +48,6 @@ function readStructuredBodyFile(fileArg: string, dir: string): boolean {
 // gh pr create always writes a body; gh pr edit only with a body flag. Real commands only: text in a heredoc
 // or a quoted string (a doc or a test that mentions `gh pr create`) is not a command.
 export function writesPrBody(command: string, cwd?: string): boolean {
-  if (!command.includes("gh") || !command.includes("pr")) return false
   const P = parse(command)
   for (const [n, c] of P.commands.entries()) {
     if (c[0] !== "gh") continue
