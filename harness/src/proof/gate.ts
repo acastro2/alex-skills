@@ -11,7 +11,6 @@ interface Push {
   cwd: string
   refspecs: string[]
   everything: boolean
-  docsOnlyCommit: boolean
 }
 
 const GIT_OPT_WITH_ARG = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"])
@@ -28,54 +27,27 @@ export function cdDir(dirs: Dirs | undefined, cwd: string): string {
   return dir
 }
 
-function gitSub(a: string[], baseCwd: string): { dir: string; sub: string | undefined; idx: number } {
-  let dir = baseCwd
-  let i = 1
-  for (; i < a.length; i++) {
-    if (a[i] === "-C" && a[i + 1] !== undefined) dir = resolve(dir, a[++i]!)
-    else if (GIT_OPT_WITH_ARG.has(a[i]!)) i++
-    else if (!a[i]!.startsWith("-")) break
-  }
-  return { dir, sub: a[i], idx: i }
-}
-
-const DOC_ONLY_PATH = /\.md$/i
-
 function findPush(command: string, cwd: string): Push | null {
   const P = parse(command)
-  const addedInDir = new Map<string, string[]>()
-  const committedDocsOnly = new Set<string>()
   for (const [n, a] of P.commands.entries()) {
     if (a[0] !== "git") continue
-    const { dir, sub, idx } = gitSub(a, cdDir(P.dirs[n], cwd))
-    if (sub === "add") {
-      const rest = a.slice(idx + 1)
-      const broad = rest.some((w) => w === "-A" || w === "--all" || w === "-u" || w === "--update" || w === "." || w === "./")
-      const paths = rest.filter((w) => w !== "--" && !w.startsWith("-"))
-      const prev = addedInDir.get(dir) ?? []
-      addedInDir.set(dir, broad || !paths.length ? ["*"] : [...prev, ...paths])
-      continue
+    let dir = cdDir(P.dirs[n], cwd)
+    let i = 1
+    for (; i < a.length; i++) {
+      if (a[i] === "-C" && a[i + 1] !== undefined) dir = resolve(dir, a[++i])
+      else if (GIT_OPT_WITH_ARG.has(a[i])) i++
+      else if (!a[i].startsWith("-")) break
     }
-    if (sub === "commit") {
-      const rest = a.slice(idx + 1)
-      const allFlag = rest.some((w) => w === "-a" || w === "--all" || /^-[A-Za-z]*a[A-Za-z]*$/.test(w))
-      const dd = rest.indexOf("--")
-      const explicit = dd >= 0 ? rest.slice(dd + 1) : []
-      const files = explicit.length ? explicit : (addedInDir.get(dir) ?? [])
-      if (!allFlag && files.length > 0 && files.every((f) => DOC_ONLY_PATH.test(f))) committedDocsOnly.add(dir)
-      else committedDocsOnly.delete(dir)
-      continue
-    }
-    if (sub !== "push") continue
+    if (a[i] !== "push") continue
     const pos: string[] = []
     let everything = false
-    for (let i = idx + 1; i < a.length; i++) {
-      const w = a[i]!
+    for (i++; i < a.length; i++) {
+      const w = a[i]
       if (w === "--all" || w === "--mirror") everything = true
       if (PUSH_OPT_WITH_ARG.has(w)) i++
       else if (!w.startsWith("-")) pos.push(w)
     }
-    return { cwd: dir, refspecs: pos.slice(1), everything, docsOnlyCommit: committedDocsOnly.has(dir) } // pos[0] is the remote
+    return { cwd: dir, refspecs: pos.slice(1), everything } // pos[0] is the remote
   }
   return null
 }
@@ -104,7 +76,6 @@ function pushedFiles(cwd: string, head: string, targets: string[]): string[] | n
 export function pushGate(db: Database, o: { cwd: string; command: string }): { ruleId: "push-gate"; message: string } | null {
   const push = findPush(o.command, o.cwd)
   if (!push) return null
-  if (push.docsOnlyCommit) return null
   const head = git(push.cwd, "rev-parse", "HEAD")
   if (head.code !== 0) return null // no commit, nothing to prove
   const sha = head.out.trim()
