@@ -120,17 +120,34 @@ const lines = (s: string) => s.split("\n").filter(Boolean)
 // What this push adds: a diff against the remote copy of the target, else against main, else the parent.
 function pushedFiles(cwd: string, head: string, targets: string[]): string[] | null {
   const ok = (rev: string) => git(cwd, "rev-parse", "--verify", "--quiet", `${rev}^{commit}`).out.trim()
-  const bases: (string | null)[] = [
-    ...targets.map((t) => ok(`origin/${t}`) || null),
-    ok("@{upstream}") || null,
-  ]
-  for (const m of ["origin/main", "origin/master", "main", "master"]) {
-    const sha = ok(m)
-    if (!sha || sha === head) continue
-    bases.push(git(cwd, "merge-base", head, sha).out.trim() || null)
+  let base = ""
+  for (const t of targets) {
+    if (!t) continue
+    const sha = ok(`origin/${t}`)
+    if (sha && sha !== head) {
+      base = sha
+      break
+    }
   }
-  bases.push(ok("HEAD^") || null)
-  const base = bases.find((b) => b && b !== head)
+  if (!base) {
+    const up = ok("@{upstream}")
+    if (up && up !== head) base = up
+  }
+  if (!base) {
+    for (const m of ["origin/main", "origin/master", "main", "master"]) {
+      const sha = ok(m)
+      if (!sha || sha === head) continue
+      const mb = git(cwd, "merge-base", head, sha).out.trim()
+      if (mb && mb !== head) {
+        base = mb
+        break
+      }
+    }
+  }
+  if (!base) {
+    const parent = ok("HEAD^")
+    if (parent && parent !== head) base = parent
+  }
   if (!base) return null
   return lines(git(cwd, "diff", "--name-only", `${base}..${head}`).out)
 }
@@ -152,10 +169,11 @@ export function pushGate(db: Database, o: { cwd: string; command: string }): { r
     }
   }
 
-  const head = git(push.cwd, "rev-parse", "HEAD")
-  if (head.code !== 0) return null // no commit, nothing to prove
-  const sha = head.out.trim()
-  const current = git(push.cwd, "branch", "--show-current").out.trim()
+  const rev = git(push.cwd, "rev-parse", "HEAD", "--abbrev-ref", "HEAD")
+  if (rev.code !== 0) return null // no commit, nothing to prove
+  const [sha = "", rawBranch = ""] = rev.out.trim().split("\n")
+  if (!sha) return null
+  const current = rawBranch === "HEAD" ? "" : rawBranch
   const targets = push.refspecs.length
     ? push.refspecs.map((r) => {
         const dst = r.replace(/^\+/, "").split(":").pop() as string
@@ -165,12 +183,14 @@ export function pushGate(db: Database, o: { cwd: string; command: string }): { r
 
   if (!push.everything && targets.length > 0 && targets.every((t) => t && !MAIN.has(t)) && hasDraftPrCreate(P)) return null
 
+  const b = bundleFor(db, sha, { preferGreen: true })
+  if (b) {
+    if (b.verdict === "green") return null
+    if (!push.everything && !targets.some((t) => MAIN.has(t))) return null
+  }
+
   const files = pushedFiles(push.cwd, sha, targets)
   if (files && files.length && files.every((f) => f.endsWith(".md"))) return null
 
-  const deny = { ruleId: "push-gate" as const, message: MESSAGE }
-  const b = bundleFor(db, sha, { preferGreen: true })
-  if (!b) return deny
-  if (b.verdict === "green") return null
-  return push.everything || targets.some((t) => MAIN.has(t)) ? deny : null
+  return { ruleId: "push-gate" as const, message: MESSAGE }
 }
