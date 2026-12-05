@@ -645,6 +645,7 @@ const PLAN_COUNTS_RE = /\bPlan:\s*(\d+\s+to\s+add,\s*\d+\s+to\s+change,\s*\d+\s+
 const NO_CHANGES_RE = /\bNo changes\./
 const PLAN_RESOURCE_RE = /^#\s+\S+.*\b(?:will be created|will be updated in-place|will be destroyed|must be replaced)\b/
 const DEPLOY_JOB_RE = /plan|apply|tofu|terraform|deploy/i
+const IAC_JOB_RE = /tofu|terraform|plan/i
 const LOG_EXPIRED_RE = /BlobNotFound|\b(?:404|410)\b/i
 
 type GateEvent = "ci.gate" | "deploy.gate" | "review.gate"
@@ -894,12 +895,20 @@ async function checkDeployApproval(
 
   const planLines: string[] = []
   let logExpired = false
+  let hasIacJob = false
+  let firstNonSkippedJob: string | null = null
   const jobsPayload = ghJson(repo, ["api", `repos/${repo}/actions/runs/${runId}/jobs`], run) as { jobs?: unknown } | unknown[] | null
   const jobs = Array.isArray(jobsPayload) ? jobsPayload : Array.isArray(jobsPayload?.jobs) ? jobsPayload.jobs : []
   for (const job of jobs) {
     if (planLines.length >= DEPLOY_MAX_PLAN_LINES) break
     if (!job || typeof job !== "object") continue
-    const { name, id } = job as { name?: unknown; id?: unknown }
+    const { name, id, conclusion } = job as { name?: unknown; id?: unknown; conclusion?: unknown }
+    if (typeof conclusion === "string" && conclusion.toLowerCase() === "skipped") continue
+    if (typeof name === "string") {
+      const cleanedName = cleanLine(name)
+      if (!firstNonSkippedJob && cleanedName) firstNonSkippedJob = cleanedName
+      if (IAC_JOB_RE.test(name)) hasIacJob = true
+    }
     if (typeof name !== "string" || !DEPLOY_JOB_RE.test(name) || (typeof id !== "number" && typeof id !== "string")) continue
     const logRes = safeRunGh(repo, ["api", "--allow-escape-sequences", `repos/${repo}/actions/jobs/${id}/logs`], run)
     if (logRes.code !== 0) {
@@ -914,6 +923,7 @@ async function checkDeployApproval(
   }
 
   if (planLines.length === 0) {
+    const noIac = !logExpired && !hasIacJob && firstNonSkippedJob !== null
     recordGate(db, session, "deploy.gate", "unsure", {
       repo,
       run_id: runIdNum,
@@ -923,12 +933,15 @@ async function checkDeployApproval(
       p: null,
       unknown: true,
       ...(logExpired ? { log_expired: true } : {}),
+      ...(noIac ? { no_iac: true } : {}),
     })
     return {
       kind: "warn",
       line: logExpired
         ? `Plan: log expired for run ${runId}, Jev unsure (n/a): check before you tap Yes`
-        : `Plan: not found in run ${runId}, Jev unsure (n/a): check before you tap Yes`,
+        : noIac
+          ? `Deploy: no IaC plan in this run (${firstNonSkippedJob}), Jev not asked: check the run before you tap Yes`
+          : `Plan: not found in run ${runId}, Jev unsure (n/a): check before you tap Yes`,
     }
   }
 

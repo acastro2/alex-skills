@@ -562,14 +562,18 @@ test("gate factors render sorted Why line on unsure and refuse and journal facto
   expect(verifyChain(db).ok).toBe(true)
 })
 
-test("deployment approval reads plan from job named 'apply' and reports expired log on BlobNotFound/404", async () => {
+test("deployment approval reads plan from 'apply', reports expired log on ran job, skips skipped jobs, and labels non-IaC runs", async () => {
   const deployCmd = "gh api repos/acme/infra/actions/runs/9001/pending_deployments -f state=approved -F 'environment_ids[]=12'"
   const sampleLog = [
     "2026-12-05T10:00:01.1234567Z # aws_s3_bucket.analytics will be created",
     "2026-12-05T10:00:02.0000000Z Plan: 1 to add, 0 to change, 0 to destroy.",
   ].join("\n")
 
-  const makeJobGh = (logRes: { code: number; stdout: string; stderr: string }): Gh => (args) => {
+  const makeJobGh = (
+    jobs: Array<{ id: number; name: string; conclusion?: string | null }>,
+    logRes: { code: number; stdout: string; stderr: string },
+    onLogCall?: (id: string) => void,
+  ): Gh => (args) => {
     const endpoint = args[0] === "api" ? args.slice(1).find((a) => a.startsWith("repos/")) ?? "" : ""
     if (args[0] === "api" && endpoint === "repos/acme/infra/actions/runs/9001") {
       return { code: 0, stdout: JSON.stringify({ head_branch: "main", head_sha: "abc1234", pull_requests: [88] }), stderr: "" }
@@ -578,18 +582,23 @@ test("deployment approval reads plan from job named 'apply' and reports expired 
       return { code: 0, stdout: JSON.stringify({ title: "Add analytics bucket", files: [{ path: "infra/s3.tf" }] }), stderr: "" }
     }
     if (args[0] === "api" && endpoint === "repos/acme/infra/actions/runs/9001/jobs") {
-      return { code: 0, stdout: JSON.stringify({ jobs: [{ id: 201, name: "apply" }] }), stderr: "" }
+      return { code: 0, stdout: JSON.stringify({ jobs }), stderr: "" }
     }
-    if (args[0] === "api" && endpoint === "repos/acme/infra/actions/jobs/201/logs") return logRes
+    const logMatch = /^repos\/acme\/infra\/actions\/jobs\/(\d+)\/logs$/.exec(endpoint)
+    if (args[0] === "api" && logMatch) {
+      onLogCall?.(logMatch[1]!)
+      return logRes
+    }
     return { code: 0, stdout: "{}", stderr: "" }
   }
 
+  // 1. Plan found in job named "apply"
   let seenState = ""
   const applyOut = await approveCommand(
     makeQuestionServer("opencode"),
     db,
     { session: "s1", command: deployCmd },
-    makeJobGh({ code: 0, stdout: sampleLog, stderr: "" }),
+    makeJobGh([{ id: 201, name: "apply", conclusion: "success" }], { code: 0, stdout: sampleLog, stderr: "" }),
     undefined,
     async (_qs, state) => {
       seenState = state
@@ -603,12 +612,16 @@ test("deployment approval reads plan from job named 'apply' and reports expired 
     "Plan: 1 to add, 0 to change, 0 to destroy.",
   ])
 
+  // 2. Real 404/BlobNotFound on a job that ran -> log expired
   let judgeCalls = 0
   const expiredOut = await approveCommand(
     makeQuestionServer("opencode"),
     db,
     { session: "s1", command: deployCmd },
-    makeJobGh({ code: 1, stdout: "", stderr: "gh: HTTP 404 <Error><Code>BlobNotFound</Code></Error>" }),
+    makeJobGh(
+      [{ id: 201, name: "apply", conclusion: "success" }],
+      { code: 1, stdout: "", stderr: "gh: HTTP 404 <Error><Code>BlobNotFound</Code></Error>" },
+    ),
     undefined,
     async () => {
       judgeCalls++
@@ -621,9 +634,59 @@ test("deployment approval reads plan from job named 'apply' and reports expired 
     "Plan: log expired for run 9001, Jev unsure (n/a): check before you tap Yes",
   )
 
+  // 3. Skipped "apply" job is skipped before log read and never labeled expired
+  const skippedLogCalls: string[] = []
+  const skippedOut = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: deployCmd },
+    makeJobGh(
+      [
+        { id: 200, name: "guard", conclusion: "success" },
+        { id: 201, name: "apply", conclusion: "skipped" },
+      ],
+      { code: 1, stdout: "", stderr: "gh: HTTP 404 <Error><Code>BlobNotFound</Code></Error>" },
+      (id) => skippedLogCalls.push(id),
+    ),
+    undefined,
+    async () => {
+      judgeCalls++
+      return { matters: { value: 0.9, source: "jev" } }
+    },
+  )
+  expect(skippedOut.needs_question).toBe(true)
+  expect(skippedLogCalls).toEqual([])
+  expect(skippedOut.questions![0]!.question.split("\n")[0]).toBe(
+    "Deploy: no IaC plan in this run (guard), Jev not asked: check the run before you tap Yes",
+  )
+
+  // 4. ECS-style run with job "deploy production" and no plan lines -> no-IaC line
+  const ecsOut = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: deployCmd },
+    makeJobGh(
+      [{ id: 301, name: "deploy production", conclusion: "success" }],
+      { code: 0, stdout: "2026-12-05T10:00:01Z Rolling out ECS service...\n", stderr: "" },
+    ),
+    undefined,
+    async () => {
+      judgeCalls++
+      return { matters: { value: 0.9, source: "jev" } }
+    },
+  )
+  expect(ecsOut.needs_question).toBe(true)
+  expect(judgeCalls).toBe(0)
+  expect(ecsOut.questions![0]!.question.split("\n")[0]).toBe(
+    "Deploy: no IaC plan in this run (deploy production), Jev not asked: check the run before you tap Yes",
+  )
+
   const rows = gateRows("deploy.gate")
-  expect(rows).toHaveLength(2)
+  expect(rows).toHaveLength(4)
   expect(rows[0]!.data).toMatchObject({ decision: "match", p: 0.1 })
   expect(rows[1]!.data).toMatchObject({ decision: "unsure", unknown: true, log_expired: true, p: null })
+  expect(rows[2]!.data).toMatchObject({ decision: "unsure", unknown: true, no_iac: true, p: null })
+  expect(rows[2]!.data.log_expired).toBeUndefined()
+  expect(rows[3]!.data).toMatchObject({ decision: "unsure", unknown: true, no_iac: true, p: null })
   expect(verifyChain(db).ok).toBe(true)
 })
