@@ -20,9 +20,9 @@ const REAL_WORK_TOOL = /^(?:mcp:harness:)?(?:harness_apply|approve_command|verif
 const OUTCOME_TIMEOUT_MS = 3000
 const OUTCOME_REFUSE_AT = 0.2
 const OUTCOME_Q =
-  "Does this proof show the outcome the user asked for, observed in the real system (a real call or run, a log of the user's own request, the user's confirmation), not only reads of code, config or resource state?"
+  "Does this proof show the outcome the user asked for, live in production and observed there (the deployed service, the applied change, the merged and live config, checked with a real call, a log of the user's own request, or the user's confirmation)? Answer no if the work is only local, only in a branch or an open PR, only in dev, or the proof only reads code, config or resource state."
 const OUTCOME_REFUSE_MSG =
-  "Prove the outcome first: your proof only reads code or config. Run the real check (the user's own request, its log, or a live call) and put its output in proof, then call wrap_up again."
+  "Not done: wrap up means the change is live in production and you saw it work there. Finishing locally, in a PR, or in dev is not a wrap-up. Ship it to prod (merge, apply, deploy, roll), run the real check there (the user's own request, its log, or a live call), put that output in proof, then call wrap_up again."
 const OUTCOME_FALLBACK_RE =
   /\b(?:exit(?:\s+code)?[\s:=]+\d+|rc=\d+|(?:HTTP(?:\/\d(?:\.\d)?)?\s+|status[\s:=]+)?(?:200|201|204|400|401|403|404|500|502|503)|returned|logs?\s+show|ran|passed|deny|allow|confirmed\s+by)\b/i
 

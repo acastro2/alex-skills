@@ -401,7 +401,7 @@ rl.on("line", (l) => {
   writeFileSync(outcomeFile, "0.05")
   const refused = await callWrapUp("s_root", meterArgs)
   expect(refused.ok).toBe(false)
-  expect(refused.message).toContain("Prove the outcome first")
+  expect(refused.message).toContain("wrap up means the change is live in production")
 
   expect(db.query("select 1 from journal where session_id = ? and event = 'session.wrapup'").all("s_root")).toHaveLength(0)
   const refusedRow = db
