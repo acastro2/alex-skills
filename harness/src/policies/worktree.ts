@@ -1,7 +1,7 @@
 // tool.before: lazy worktree registration (D37) and the main-checkout-write rule (Phase 5).
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve, sep } from "node:path"
+import { dirname, resolve, sep } from "node:path"
 import { mode } from "../ledger/registry.ts"
 import { parse } from "../shell/parse.ts"
 import { cdDir, isChainedDocCommit } from "../proof/gate.ts"
@@ -18,65 +18,29 @@ function existingDir(p: string): string | null {
   return existsSync(d) ? d : null
 }
 
-let scratchCache: { key: string; roots: string[] } | null = null
-
-function scratchRoots(home: string): string[] {
-  const key = `${home}\0${process.env.TMPDIR ?? ""}\0${process.env.HARNESS_SCRATCH_ROOTS ?? ""}`
-  if (scratchCache?.key === key) return scratchCache.roots
-  const given = (process.env.HARNESS_SCRATCH_ROOTS?.split(":") ?? [tmpdir(), "/tmp", process.env.TMPDIR, `${home}/.agents/skill-workspace`]).filter(Boolean) as string[]
-  // macOS: tmpdir() is /var/folders/..., but git reports /private/var/...; match both forms.
-  const roots = given.flatMap((r) => {
-    try {
-      const rp = realpathSync(r)
-      return rp === r ? [r] : [r, rp]
-    } catch {
-      return [r]
-    }
-  })
-  scratchCache = { key, roots }
-  return roots
-}
-
 // The main checkout is the one whose git dir is also the common git dir. A linked worktree has its own.
 // A clone under a temp or scratch folder is throwaway work, not a main checkout (seen live: 34 of 51 advise rows).
 function scratch(dir: string): boolean {
   const home = process.env.HOME ?? ""
   // Claude Code's own folders: its scratchpad under /tmp/claude-<uid>/ and its memory under ~/.claude/projects/.
   if (/^\/tmp\/claude-\d+(\/|$)/.test(dir) || (home && (dir === `${home}/.claude/projects` || dir.startsWith(`${home}/.claude/projects/`)))) return true
-  return scratchRoots(home).some((r) => dir === r || dir.startsWith(r.endsWith("/") ? r : `${r}/`))
+  const given = (process.env.HARNESS_SCRATCH_ROOTS?.split(":") ?? [tmpdir(), "/tmp", process.env.TMPDIR, `${home}/.agents/skill-workspace`]).filter(Boolean) as string[]
+  // macOS: tmpdir() is /var/folders/..., but git reports /private/var/...; match both forms.
+  const roots = given.flatMap((r) => {
+    try {
+      return [r, realpathSync(r)]
+    } catch {
+      return [r]
+    }
+  })
+  return roots.some((r) => dir === r || dir.startsWith(r.endsWith("/") ? r : `${r}/`))
 }
 
 function inMainCheckout(dir: string): boolean {
   if (scratch(resolve(dir))) return false
-  if (process.env.GIT_DIR || process.env.GIT_WORK_TREE) {
-    const r = git(["rev-parse", "--path-format=absolute", "--is-inside-work-tree", "--git-dir", "--git-common-dir"], dir)
-    const [inside, gitDir, common] = r.out.split("\n")
-    return r.ok && inside === "true" && !!gitDir && gitDir === common
-  }
-  let cur: string
-  try {
-    cur = realpathSync(dir)
-  } catch {
-    return false
-  }
-  if (/(?:^|\/)\.git(?:\/|$)/.test(cur)) return false
-  for (;;) {
-    const dotGit = join(cur, ".git")
-    try {
-      const st = statSync(dotGit)
-      if (st.isDirectory()) return true
-      if (st.isFile()) {
-        const line = readFileSync(dotGit, "utf8").trim()
-        if (line.startsWith("gitdir:")) {
-          const gitDir = resolve(cur, line.slice(7).trim())
-          return !existsSync(join(gitDir, "commondir"))
-        }
-      }
-    } catch {}
-    const parent = dirname(cur)
-    if (parent === cur) return false
-    cur = parent
-  }
+  const r = git(["rev-parse", "--path-format=absolute", "--is-inside-work-tree", "--git-dir", "--git-common-dir"], dir)
+  const [inside, gitDir, common] = r.out.split("\n")
+  return r.ok && inside === "true" && !!gitDir && gitDir === common
 }
 
 // Directories where this shell command runs git commit, checkout, merge or rebase.
