@@ -204,24 +204,10 @@ function readHeadAndBranch(cwd: string, dirs: GitDirs | null): { sha: string; br
   return { sha, branch: rawBranch === "HEAD" ? "" : rawBranch }
 }
 
-const GIT_SHA_CACHE_MAX = 64
-const mergeBaseCache = new Map<string, string>()
-const diffFilesCache = new Map<string, string[] | null>()
-
-function cacheSet<V>(m: Map<string, V>, k: string, v: V): V {
-  if (m.size >= GIT_SHA_CACHE_MAX) {
-    const oldest = m.keys().next().value
-    if (oldest !== undefined) m.delete(oldest)
-  }
-  m.set(k, v)
-  return v
-}
-
 // What this push adds: a diff against the remote copy of the target, else against main, else the parent.
 function pushedFiles(cwd: string, head: string, targets: string[], dirs: GitDirs | null): string[] | null {
   const ok = (rev: string) => git(cwd, "rev-parse", "--verify", "--quiet", `${rev}^{commit}`).out.trim()
   const refSha = (ref: string, rev: string) => (dirs ? resolveRef(dirs, ref) ?? "" : ok(rev))
-  const repoKey = dirs?.commonDir ?? ""
   let base = ""
   for (const t of targets) {
     if (!t) continue
@@ -246,8 +232,7 @@ function pushedFiles(cwd: string, head: string, targets: string[], dirs: GitDirs
       const sha = refSha(ref, rev)
       if (!sha || seen.has(sha)) continue
       seen.add(sha)
-      const mbKey = repoKey ? `${repoKey}\0${head}\0${sha}` : ""
-      const mb = mbKey && mergeBaseCache.has(mbKey) ? mergeBaseCache.get(mbKey)! : cacheSet(mergeBaseCache, mbKey || `${cwd}\0${head}\0${sha}`, git(cwd, "merge-base", head, sha).out.trim())
+      const mb = git(cwd, "merge-base", head, sha).out.trim()
       if (mb && mb !== head) {
         base = mb
         break
@@ -255,11 +240,9 @@ function pushedFiles(cwd: string, head: string, targets: string[], dirs: GitDirs
     }
   }
   const range = base ? `${base}..${head}` : "HEAD^..HEAD"
-  const diffKey = repoKey ? `${repoKey}\0${base || "HEAD^"}\0${head}` : ""
-  if (diffKey && diffFilesCache.has(diffKey)) return diffFilesCache.get(diffKey)!
   const diff = git(cwd, "diff", "--no-renames", "--name-only", range)
-  const out = diff.code !== 0 ? null : lines(diff.out)
-  return diffKey ? cacheSet(diffFilesCache, diffKey, out) : out
+  if (diff.code !== 0) return null
+  return lines(diff.out)
 }
 
 // Spec D44. The core decides the mode (registry push-gate, default advise); this only says what it would deny.
