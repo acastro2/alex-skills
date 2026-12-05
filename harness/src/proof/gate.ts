@@ -232,9 +232,10 @@ function pushedFiles(cwd: string, head: string, targets: string[], dirs: GitDirs
     }
   }
   if (!base) {
-    const r = git(cwd, "diff", "--name-only", `${head}^..${head}`)
-    return r.code === 0 ? lines(r.out) : null
+    const parent = ok("HEAD^")
+    if (parent && parent !== head) base = parent
   }
+  if (!base) return null
   return lines(git(cwd, "diff", "--name-only", `${base}..${head}`).out)
 }
 
