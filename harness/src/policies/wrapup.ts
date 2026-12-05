@@ -506,7 +506,8 @@ export async function wrapUp(
       proof,
       ...(verifiedDocs.length > 0 ? { docs_diff: docsDiff } : { no_docs_reason: noDocsReason }),
     }),
-    { timeoutMs: OUTCOME_TIMEOUT_MS, failFast: true },
+    // The doc diff is up to 6000 chars; the default 1500-char state cut would hide most of it (2026-12-05).
+    { timeoutMs: OUTCOME_TIMEOUT_MS, failFast: true, maxState: 7000 },
   )
 
   let docsScores: Record<string, number> | null = null

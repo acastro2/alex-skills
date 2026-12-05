@@ -34,6 +34,7 @@ async function callJev(
   questions: Record<string, Question>,
   state: string,
   deadline: number,
+  maxState = STATE_MAX,
 ): Promise<Record<string, { value: number; choice?: string }>> {
   const child = Bun.spawn([jevPath()], { stdin: "pipe", stdout: "pipe", stderr: "ignore" })
   const left = () => Math.max(1, deadline - Date.now())
@@ -93,7 +94,7 @@ async function callJev(
           ? { type: "choice", instructions: `Judging \`state\`: ${q.q}`, criteria: q.criteria }
           : { type: "noul", instructions: `Judging \`state\`: ${q.q}` }
     }
-    const res = await rpc("tools/call", { name: tool.name, arguments: { state: state.slice(0, STATE_MAX), questions: qs } })
+    const res = await rpc("tools/call", { name: tool.name, arguments: { state: state.slice(0, maxState), questions: qs } })
     if (res.isError) throw new Error(String(res.content?.[0]?.text ?? "jev failed").slice(0, 200))
     const answers = JSON.parse(res.content[0].text).answers as Record<string, { noul?: number; choice?: string; confidence?: number }>
     const out: Record<string, { value: number; choice?: string }> = {}
@@ -142,7 +143,7 @@ const clearBreaker = () => rmSync(breakerFile(), { force: true })
 export async function judge(
   qs: Record<string, string> | Record<string, Question>,
   summary: string,
-  opts: { timeoutMs?: number; failFast?: boolean } = {},
+  opts: { timeoutMs?: number; failFast?: boolean; maxState?: number } = {},
 ): Promise<Record<string, Answer>> {
   const specs: Record<string, Question> = {}
   for (const [id, v] of Object.entries(qs)) specs[id] = typeof v === "string" ? { q: v, fallback: () => 0 } : v
@@ -162,7 +163,7 @@ export async function judge(
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       jev = await Promise.race([
-        callJev(specs, summary, deadline),
+        callJev(specs, summary, deadline, opts.maxState),
         new Promise<never>((_, rej) => (timer = setTimeout(() => rej(new Error("jev timed out")), Math.max(1, deadline - Date.now())))),
       ])
       if (opts.failFast) clearBreaker()
