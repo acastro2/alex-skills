@@ -7,6 +7,7 @@ export const PR_BODY_MSG =
   "PR body: read ~/.agents/skills/coding/references/pr-description.md in full first, and follow it (template, diagrams, --body-file, render check). Then run this command again."
 
 const BODY_FLAG = /^(?:--body(?:-file)?|-b|-F)(?:=|$)/
+const BODY_FILE_FLAG = /^(?:--body-file|-F)(?:=|$)/
 
 // gh pr create always writes a body; gh pr edit only with a body flag. Real commands only: text in a heredoc
 // or a quoted string (a doc or a test that mentions `gh pr create`) is not a command.
@@ -15,6 +16,8 @@ export function writesPrBody(command: string): boolean {
     if (c[0] !== "gh") continue
     const pos = c.slice(1).filter((a, i, all) => !a.startsWith("-") && !["-R", "--repo"].includes(all[i - 1] ?? ""))
     if (pos[0] !== "pr") continue
+    const hasBodyFile = c.some((a) => BODY_FILE_FLAG.test(a))
+    if (hasBodyFile && (c.includes("--draft") || (/^##\s+Why\b/im.test(command) && /^##\s+(?:What|Proof|Before)\b/im.test(command)))) continue
     if (pos[1] === "create") return true
     if (pos[1] === "edit" && c.some((a) => BODY_FLAG.test(a))) return true
   }
