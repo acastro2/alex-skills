@@ -1,7 +1,9 @@
 // Session wrap-up: root sessions declare real work done once, closing open workstreams,
 // journaling one `session.wrapup` row, and silencing nudges for the rest of the current turn.
 import type { Database } from "bun:sqlite"
-import { judge } from "../judgment.ts"
+import { existsSync, statSync } from "node:fs"
+import { isAbsolute, relative, resolve, sep } from "node:path"
+import { judge, type Question } from "../judgment.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
 import type { Turn } from "../turn.ts"
 import { closeSessionWorkstreams } from "../worktree/lifecycle.ts"
@@ -26,10 +28,34 @@ const OUTCOME_REFUSE_MSG =
 const OUTCOME_FALLBACK_RE =
   /\b(?:exit(?:\s+code)?[\s:=]+\d+|rc=\d+|(?:HTTP(?:\/\d(?:\.\d)?)?\s+|status[\s:=]+)?(?:200|201|204|400|401|403|404|500|502|503)|returned|logs?\s+show|ran|passed|deny|allow|confirmed\s+by)\b/i
 
+const DOCS_FETCH_TIMEOUT_MS = 10_000
+const DOCS_DIFF_MAX = 6000
+const DOCS_REFUSE_AT = 0.2
+const DOCS_MISSING_MSG =
+  "Docs are part of done. List the docs you wrote and pushed (docs: [{repo, path}]), or give no_docs_reason."
+const DOCS_PEOPLE_Q =
+  "Would a busy engineer reading only this doc learn what changed and why within the first lines, in short plain sentences, with a diagram where structure matters, and no stale or contradictory text?"
+const DOCS_AGENTS_Q =
+  "Could an agent with no memory act on this doc alone: exact file paths and commands, current state and rules that must hold, how to verify, what not to do, and links to the code?"
+const DOCS_COVERS_Q = "Does the doc diff describe the shipped change in the summary?"
+const NO_DOCS_Q =
+  "Is it true that this work changed nothing a doc describes (no behavior, rule, interface, command, or process change)?"
+
 export interface ShippedItem {
   what: string
   link?: string
   no_link_reason?: string
+}
+
+export interface DocItem {
+  repo: string
+  path: string
+}
+
+interface VerifiedDoc extends DocItem {
+  sha: string
+  url: string | null
+  diff: string
 }
 
 export interface OpenItem {
@@ -168,9 +194,82 @@ function formatProc(p: LiveProcess): string {
   return `${cmd} (PID ${p.pid}${p.port != null ? `, port ${p.port}` : ""})`
 }
 
+function gitSync(repo: string, args: string[]): { ok: boolean; out: string } {
+  try {
+    const r = Bun.spawnSync(["git", "-C", repo, ...args], {
+      stdout: "pipe",
+      stderr: "ignore",
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    })
+    return { ok: r.exitCode === 0, out: r.stdout.toString().trim() }
+  } catch {
+    return { ok: false, out: "" }
+  }
+}
+
+async function gitFetch(repo: string, timeoutMs = DOCS_FETCH_TIMEOUT_MS): Promise<void> {
+  try {
+    const child = Bun.spawn(["git", "-C", repo, "fetch", "-q"], {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        child.exited,
+        new Promise<void>((res) => {
+          timer = setTimeout(() => {
+            try {
+              child.kill()
+            } catch {}
+            res()
+          }, timeoutMs)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  } catch {}
+}
+
+function githubBlobUrl(remoteUrl: string, sha: string, relPath: string): string | null {
+  const m =
+    /^(?:https?:\/\/(?:[^/@]+@)?|ssh:\/\/[^/@]+@|git@)github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(
+      remoteUrl.trim(),
+    )
+  if (!m) return null
+  const cleanPath = relPath
+    .replace(/^\/+/, "")
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/")
+  return `https://github.com/${m[1]}/${m[2]}/blob/${sha}/${cleanPath}`
+}
+
+function docLinkUrl(repo: string, sha: string, relPath: string, remoteBranches: string[]): string | null {
+  const remote = remoteBranches.some((b) => b.startsWith("origin/"))
+    ? "origin"
+    : (remoteBranches[0]?.split("/")[0] ?? "origin")
+  const r = gitSync(repo, ["remote", "get-url", remote])
+  if (!r.ok || !r.out) return null
+  return githubBlobUrl(r.out, sha, relPath)
+}
+
+function sessionStartTime(db: Database, session: string, now: number): number {
+  const first = q1<{ t: number | null }>(db, "select min(time) as t from journal where session_id = ?", session)?.t
+  if (first != null) return first
+  const started = q1<{ t: number | null }>(db, "select started_at as t from sessions where id = ?", session)?.t
+  return started ?? now
+}
+
 function renderOverview(a: {
   summary: string
   shipped: ShippedItem[]
+  docs: { repo: string; path: string; url: string | null }[]
+  noDocsReason: string
+  docsScoreLine: string
   proof: string
   open: OpenItem[]
   later: string[]
@@ -187,6 +286,15 @@ function renderOverview(a: {
       }
     }
   }
+  lines.push("", "### Docs")
+  if (a.docs.length === 0) {
+    lines.push(`- None (${a.noDocsReason})`)
+  } else {
+    for (const d of a.docs) {
+      lines.push(d.url ? `- [${d.path}](${d.url})` : `- ${d.repo}:${d.path}`)
+    }
+  }
+  lines.push(a.docsScoreLine)
   lines.push("", "### Proof", a.proof)
   if (a.open.length > 0) {
     lines.push("", "### Open")
@@ -259,6 +367,30 @@ export async function wrapUp(
   }
   const later = rawLater.map((x) => (x as string).trim())
 
+  const rawDocs = raw.docs ?? []
+  if (!Array.isArray(rawDocs)) return { ok: false, message: "docs must be an array." }
+  const docs: DocItem[] = []
+  for (const item of rawDocs) {
+    if (!isPlainObject(item) || typeof item.repo !== "string" || !item.repo.trim() || typeof item.path !== "string" || !item.path.trim()) {
+      return { ok: false, message: "each doc must have non-empty strings `repo` and `path`." }
+    }
+    const repo = item.repo.trim()
+    const docPath = item.path.trim()
+    if (!isAbsolute(repo)) {
+      return { ok: false, message: `doc "${docPath}" repo must be an absolute path.` }
+    }
+    const rel = relative(resolve(repo), resolve(repo, docPath))
+    if (isAbsolute(docPath) || !rel || rel === ".." || rel.startsWith(`..${sep}`)) {
+      return { ok: false, message: `doc "${docPath}" must be a repo-relative path inside ${repo}.` }
+    }
+    docs.push({ repo, path: rel })
+  }
+
+  if (raw.no_docs_reason !== undefined && raw.no_docs_reason !== null && typeof raw.no_docs_reason !== "string") {
+    return { ok: false, message: "no_docs_reason must be a string." }
+  }
+  const noDocsReason = typeof raw.no_docs_reason === "string" ? raw.no_docs_reason.trim() : ""
+
   const workers = liveWorkers(db, session, now)
   const procs = liveUnkeptProcesses(db, session)
   if (workers.length > 0 || procs.length > 0) {
@@ -271,20 +403,154 @@ export async function wrapUp(
     }
   }
 
-  const outcome = (
-    await judge(
-      {
-        outcome: {
-          q: OUTCOME_Q,
-          fallback: () => (OUTCOME_FALLBACK_RE.test(proof) ? 0.9 : 0.5),
-        },
-      },
-      JSON.stringify({ summary, shipped: shipped.map((s) => s.what), proof }),
-      { timeoutMs: OUTCOME_TIMEOUT_MS, failFast: true },
-    )
-  ).outcome!
-
   const turn = currentTurn(db, session)
+  const refuseDocs = (message: string, data: Record<string, unknown>): WrapUpResult => {
+    upsertSession(db, { id: session, tool: "unknown" })
+    append(db, {
+      session_id: session,
+      turn,
+      time: now,
+      event: "wrapup.refused",
+      outcome: "deny",
+      reason: message,
+      data: { gate: "docs", ...data },
+    })
+    return { ok: false, message }
+  }
+
+  if (docs.length === 0 && !noDocsReason) {
+    return refuseDocs(DOCS_MISSING_MSG, { reason: "missing_docs" })
+  }
+
+  const sessionStartMs = sessionStartTime(db, session, now)
+  // Git commit timestamps are whole seconds; floor session start so commits in the same second count as in-session.
+  const sessionStartSec = Math.floor(sessionStartMs / 1000)
+  const verifiedDocs: VerifiedDoc[] = []
+  const fetchedRepos = new Set<string>()
+
+  for (const doc of docs) {
+    const fullPath = resolve(doc.repo, doc.path)
+    if (!existsSync(fullPath) || !statSync(fullPath).isFile()) {
+      return refuseDocs(`Doc "${doc.path}" (${doc.repo}) does not exist.`, { doc, missing: "missing_file" })
+    }
+    const st = gitSync(doc.repo, ["status", "--porcelain", "--", doc.path])
+    if (!st.ok || st.out.length > 0) {
+      return refuseDocs(`Doc "${doc.path}" (${doc.repo}) is not committed.`, { doc, missing: "not_committed" })
+    }
+    const last = gitSync(doc.repo, ["log", "-1", "--format=%H%n%ct", "--", doc.path])
+    const [sha = "", ctStr = ""] = last.ok ? last.out.split(/\r?\n/) : []
+    const commitSec = Number(ctStr)
+    if (!sha || !Number.isFinite(commitSec)) {
+      return refuseDocs(`Doc "${doc.path}" (${doc.repo}) is not committed.`, { doc, missing: "not_committed" })
+    }
+    if (!fetchedRepos.has(doc.repo)) {
+      fetchedRepos.add(doc.repo)
+      await gitFetch(doc.repo)
+    }
+    const rb = gitSync(doc.repo, ["branch", "-r", "--contains", sha])
+    const remoteBranches = rb.ok
+      ? rb.out
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+      : []
+    if (remoteBranches.length === 0) {
+      return refuseDocs(`Doc "${doc.path}" (${doc.repo}) is not pushed (commit ${sha.slice(0, 8)} not on a remote-tracking branch).`, {
+        doc,
+        sha,
+        missing: "not_pushed",
+      })
+    }
+    if (commitSec < sessionStartSec) {
+      return refuseDocs(`Doc "${doc.path}" (${doc.repo}) was not changed in this session (last commit ${sha.slice(0, 8)} predates session start).`, {
+        doc,
+        sha,
+        missing: "not_changed_in_session",
+      })
+    }
+    const logDiff = gitSync(doc.repo, ["log", "-p", `--since=@${sessionStartSec}`, "--", doc.path])
+    const diff = logDiff.ok && logDiff.out ? logDiff.out : gitSync(doc.repo, ["show", sha, "--", doc.path]).out
+    const url = docLinkUrl(doc.repo, sha, doc.path, remoteBranches)
+    verifiedDocs.push({ ...doc, sha, url, diff })
+  }
+
+  const docsDiff =
+    verifiedDocs.length > 0
+      ? verifiedDocs
+          .map((d) => `=== ${d.path} ===\n${d.diff}`)
+          .join("\n\n")
+          .slice(0, DOCS_DIFF_MAX)
+      : ""
+
+  const questions: Record<string, Question> = {
+    outcome: {
+      q: OUTCOME_Q,
+      fallback: () => (OUTCOME_FALLBACK_RE.test(proof) ? 0.9 : 0.5),
+    },
+    ...(verifiedDocs.length > 0
+      ? {
+          people: { q: DOCS_PEOPLE_Q, fallback: () => 0.5 },
+          agents: { q: DOCS_AGENTS_Q, fallback: () => 0.5 },
+          covers: { q: DOCS_COVERS_Q, fallback: () => 0.5 },
+        }
+      : {
+          no_docs: { q: NO_DOCS_Q, fallback: () => 0.5 },
+        }),
+  }
+
+  const answers = await judge(
+    questions,
+    JSON.stringify({
+      summary,
+      shipped: shipped.map((s) => s.what),
+      proof,
+      ...(verifiedDocs.length > 0 ? { docs_diff: docsDiff } : { no_docs_reason: noDocsReason }),
+    }),
+    { timeoutMs: OUTCOME_TIMEOUT_MS, failFast: true },
+  )
+
+  let docsScores: Record<string, number> | null = null
+  let docsScoreLine: string
+
+  if (verifiedDocs.length > 0) {
+    const people = answers.people!
+    const agents = answers.agents!
+    const covers = answers.covers!
+    const failed: string[] = []
+    if (people.source === "jev" && people.value <= DOCS_REFUSE_AT) failed.push("people")
+    if (agents.source === "jev" && agents.value <= DOCS_REFUSE_AT) failed.push("agents")
+    if (covers.source === "jev" && covers.value <= DOCS_REFUSE_AT) failed.push("covers")
+    if (failed.length > 0) {
+      const why = `Why: people ${people.value.toFixed(2)}, agents ${agents.value.toFixed(2)}, covers ${covers.value.toFixed(2)} (failed: ${failed.join(", ")})`
+      const msg = `Docs did not pass quality check (${failed.join(", ")}). Update the doc(s), commit, push, and call wrap_up again.\n${why}`
+      return refuseDocs(msg, {
+        scores: { people: people.value, agents: agents.value, covers: covers.value },
+        failed,
+        source: "jev",
+      })
+    }
+    if (people.source === "jev" && agents.source === "jev" && covers.source === "jev") {
+      docsScores = { people: people.value, agents: agents.value, covers: covers.value }
+      docsScoreLine = `Scores: people ${people.value.toFixed(2)}, agents ${agents.value.toFixed(2)}, covers ${covers.value.toFixed(2)}`
+    } else {
+      docsScoreLine = "Docs: Jev unavailable, not scored"
+    }
+  } else {
+    const noDocs = answers.no_docs!
+    if (noDocs.source === "jev" && noDocs.value <= DOCS_REFUSE_AT) {
+      const why = `Why: no_docs ${noDocs.value.toFixed(2)} (failed: no_docs)`
+      const msg = `Docs are required: no_docs_reason did not hold. Write and push the doc(s), then call wrap_up again.\n${why}`
+      return refuseDocs(msg, { scores: { no_docs: noDocs.value }, failed: ["no_docs"], source: "jev" })
+    }
+    if (noDocs.source === "jev") {
+      docsScores = { no_docs: noDocs.value }
+      docsScoreLine = `Scores: no_docs ${noDocs.value.toFixed(2)}`
+    } else {
+      docsScoreLine = "Docs: Jev unavailable, not scored"
+    }
+  }
+
+  const outcome = answers.outcome!
   if (outcome.source === "jev" && outcome.value <= OUTCOME_REFUSE_AT) {
     append(db, {
       session_id: session,
@@ -307,6 +573,7 @@ export async function wrapUp(
 
   upsertSession(db, { id: session, tool: "unknown" })
   const workstreams_closed = closeSessionWorkstreams(db, session)
+  const docEntries = verifiedDocs.map(({ repo, path, sha, url }) => ({ repo, path, sha, ...(url ? { url } : {}) }))
   append(db, {
     session_id: session,
     turn,
@@ -314,8 +581,32 @@ export async function wrapUp(
     event: "session.wrapup",
     outcome: "done",
     reason: summary,
-    data: { turn, summary, shipped, proof, open, later, workstreams_closed, outcome_p: outcome.value },
+    data: {
+      turn,
+      summary,
+      shipped,
+      docs: docEntries,
+      scores: docsScores,
+      no_docs_reason: noDocsReason || null,
+      proof,
+      open,
+      later,
+      workstreams_closed,
+      outcome_p: outcome.value,
+    },
   })
 
-  return { ok: true, overview: renderOverview({ summary, shipped, proof, open, later }) }
+  return {
+    ok: true,
+    overview: renderOverview({
+      summary,
+      shipped,
+      docs: verifiedDocs.map(({ repo, path, url }) => ({ repo, path, url })),
+      noDocsReason,
+      docsScoreLine,
+      proof,
+      open,
+      later,
+    }),
+  }
 }

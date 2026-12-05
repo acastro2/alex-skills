@@ -65,6 +65,7 @@ const baseArgs = () => ({
     { what: "wrap_up MCP tool", link: "https://github.com/org/repo/pull/42" },
     { what: "Local commit on feat-wrap-up", no_link_reason: "local commit only, not pushed" },
   ],
+  no_docs_reason: "test fixture",
   proof: "bun test tests/wrap-up.test.ts -> all pass",
   open: [] as { what: string; owner: string }[],
   later: [] as string[],
@@ -393,6 +394,7 @@ rl.on("line", (l) => {
   const meterArgs = {
     summary: "No change was needed",
     shipped: [{ what: "Checked Dan's Meter access", no_link_reason: "no change was needed" }],
+    no_docs_reason: "no change was needed",
     proof: "The prod Cognito pool has the user ... ECS services run 1/1 ... URL returns 302 ... api/main.py:216 gives the reader role to any Hub user.",
     open: [],
     later: [],
@@ -422,4 +424,218 @@ rl.on("line", (l) => {
   expect(JSON.parse(row.data_json).outcome_p).toBe(0.95)
   const wsAfter = db.query("select state from workstreams where id = 'ws_meter'").get() as { state: string }
   expect(wsAfter.state).toBe("done")
+})
+
+function gitRun(cwd: string, args: string[], extraEnv: Record<string, string> = {}): string {
+  const r = Bun.spawnSync(["git", ...args], {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...extraEnv },
+  })
+  if (r.exitCode !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${r.stderr.toString()}`)
+  }
+  return r.stdout.toString().trim()
+}
+
+function makeTempRepo(root: string): { origin: string; work: string } {
+  const origin = join(root, "origin.git")
+  const work = join(root, "work")
+  mkdirSync(origin, { recursive: true })
+  gitRun(origin, ["init", "--bare", "-q", "-b", "main"])
+  gitRun(root, ["clone", "-q", origin, work])
+  gitRun(work, ["config", "user.email", "test@example.com"])
+  gitRun(work, ["config", "user.name", "Test User"])
+  return { origin, work }
+}
+
+function setupFakeJev(root: string): string {
+  const fakeJevPath = join(root, "fake-jev-docs.ts")
+  const answersFile = join(root, "jev-answers.json")
+  writeFileSync(
+    fakeJevPath,
+    `#!${process.execPath}
+const fs = require("node:fs")
+const rl = require("node:readline").createInterface({ input: process.stdin })
+const send = (id, result) => console.log(JSON.stringify({ jsonrpc: "2.0", id, result }))
+rl.on("line", (l) => {
+  const m = JSON.parse(l)
+  if (m.method === "initialize") send(m.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake-jev", version: "1" } })
+  else if (m.method === "tools/list") send(m.id, { tools: [{ name: "ask_jev" }] })
+  else if (m.method === "tools/call") {
+    const answers = JSON.parse(fs.readFileSync(${JSON.stringify(answersFile)}, "utf8"))
+    send(m.id, { content: [{ type: "text", text: JSON.stringify({ answers }) }] })
+  }
+})
+`,
+  )
+  chmodSync(fakeJevPath, 0o755)
+  process.env.HARNESS_JEV_MCP = fakeJevPath
+  delete process.env.HARNESS_JUDGE
+  return answersFile
+}
+
+test("docs gate refuses missing docs, uncommitted, committed-not-pushed, and old docs; passes pushed doc under Jev fallback", async () => {
+  const now = Date.now()
+  const oldSec = Math.floor(now / 1000) - 3600
+  const { work } = makeTempRepo(dir)
+
+  // Old doc committed and pushed before the session started.
+  mkdirSync(join(work, "docs"), { recursive: true })
+  writeFileSync(join(work, "docs/old.md"), "# Old\nPre-session doc.\n")
+  gitRun(work, ["add", "docs/old.md"])
+  gitRun(work, ["commit", "-q", "-m", "old doc"], {
+    GIT_AUTHOR_DATE: `@${oldSec} +0000`,
+    GIT_COMMITTER_DATE: `@${oldSec} +0000`,
+  })
+  gitRun(work, ["push", "-q", "-u", "origin", "main"])
+
+  await decide(ev({ event: "prompt", session: "s_root", prompt: "ship feature and docs", time: now }))
+
+  const coreArgs = {
+    summary: "Shipped wrap_up docs gate",
+    shipped: [{ what: "wrap_up docs gate", link: "https://github.com/org/repo/pull/99" }],
+    proof: "bun test tests/wrap-up.test.ts -> passed",
+  }
+
+  // 1. No docs and no no_docs_reason -> refused.
+  const noDocs = await callWrapUp("s_root", coreArgs)
+  expect(noDocs.ok).toBe(false)
+  expect(noDocs.message).toBe(
+    "Docs are part of done. List the docs you wrote and pushed (docs: [{repo, path}]), or give no_docs_reason.",
+  )
+
+  // 2. Doc committed & pushed before session -> refused as not changed in this session.
+  const oldDoc = await callWrapUp("s_root", { ...coreArgs, docs: [{ repo: work, path: "docs/old.md" }] })
+  expect(oldDoc.ok).toBe(false)
+  expect(oldDoc.message).toContain("docs/old.md")
+  expect(oldDoc.message).toContain("not changed in this session")
+
+  // 3. Uncommitted doc -> refused as not committed.
+  writeFileSync(join(work, "docs/guide.md"), "# Guide\nNew behavior and commands.\n")
+  const uncommitted = await callWrapUp("s_root", { ...coreArgs, docs: [{ repo: work, path: "docs/guide.md" }] })
+  expect(uncommitted.ok).toBe(false)
+  expect(uncommitted.message).toContain("docs/guide.md")
+  expect(uncommitted.message).toContain("not committed")
+
+  // 4. Committed locally but not pushed -> refused as not pushed.
+  gitRun(work, ["add", "docs/guide.md"])
+  gitRun(work, ["commit", "-q", "-m", "add guide"])
+  const notPushed = await callWrapUp("s_root", { ...coreArgs, docs: [{ repo: work, path: "docs/guide.md" }] })
+  expect(notPushed.ok).toBe(false)
+  expect(notPushed.message).toContain("docs/guide.md")
+  expect(notPushed.message).toContain("not pushed")
+
+  // 5. Pushed to origin under HARNESS_JUDGE=fallback -> passes without Jev refusal and notes Jev unavailable.
+  gitRun(work, ["push", "-q", "origin", "main"])
+  const fallbackOk = await callWrapUp("s_root", { ...coreArgs, docs: [{ repo: work, path: "docs/guide.md" }] })
+  expect(fallbackOk.ok).toBe(true)
+  expect(fallbackOk.overview).toContain("### Docs")
+  expect(fallbackOk.overview).toContain(`${work}:docs/guide.md`)
+  expect(fallbackOk.overview).toContain("Docs: Jev unavailable, not scored")
+
+  const row = db
+    .query("select data_json from journal where session_id = ? and event = 'session.wrapup'")
+    .get("s_root") as { data_json: string }
+  const data = JSON.parse(row.data_json)
+  expect(data.docs).toHaveLength(1)
+  expect(data.docs[0].path).toBe("docs/guide.md")
+  expect(data.scores).toBeNull()
+  expect(data.no_docs_reason).toBeNull()
+})
+
+test("docs gate refuses when fake Jev returns agents 0.1 and passes when scores are 0.9", async () => {
+  const answersFile = setupFakeJev(dir)
+  const now = Date.now()
+  const { work } = makeTempRepo(dir)
+
+  await decide(ev({ event: "prompt", session: "s_root", prompt: "ship feature and docs", time: now }))
+
+  mkdirSync(join(work, "docs"), { recursive: true })
+  writeFileSync(join(work, "docs/guide.md"), "# Guide\nWhat changed, why, paths, commands.\n")
+  gitRun(work, ["add", "docs/guide.md"])
+  gitRun(work, ["commit", "-q", "-m", "add guide"])
+  gitRun(work, ["push", "-q", "-u", "origin", "main"])
+  const sha = gitRun(work, ["rev-parse", "HEAD"])
+
+  const args = {
+    summary: "Shipped wrap_up docs gate",
+    shipped: [{ what: "wrap_up docs gate", link: "https://github.com/org/repo/pull/99" }],
+    docs: [{ repo: work, path: "docs/guide.md" }],
+    proof: "bun test tests/wrap-up.test.ts -> passed",
+  }
+
+  writeFileSync(
+    answersFile,
+    JSON.stringify({
+      outcome: { noul: 0.9 },
+      people: { noul: 0.9 },
+      agents: { noul: 0.1 },
+      covers: { noul: 0.9 },
+    }),
+  )
+  const refused = await callWrapUp("s_root", args)
+  expect(refused.ok).toBe(false)
+  const whyLine = refused.message!.split("\n").find((l) => l.startsWith("Why:"))
+  expect(whyLine).toBeDefined()
+  expect(whyLine).toContain("people 0.90, agents 0.10, covers 0.90")
+  expect(whyLine).toContain("agents")
+  expect(db.query("select 1 from journal where session_id = ? and event = 'session.wrapup'").all("s_root")).toHaveLength(0)
+
+  writeFileSync(
+    answersFile,
+    JSON.stringify({
+      outcome: { noul: 0.9 },
+      people: { noul: 0.9 },
+      agents: { noul: 0.9 },
+      covers: { noul: 0.9 },
+    }),
+  )
+  const passed = await callWrapUp("s_root", args)
+  expect(passed.ok).toBe(true)
+  expect(passed.overview).toContain("### Docs")
+  expect(passed.overview).toContain(`${work}:docs/guide.md`)
+  expect(passed.overview).toContain("people 0.90, agents 0.90, covers 0.90")
+
+  const row = db
+    .query("select data_json from journal where session_id = ? and event = 'session.wrapup'")
+    .get("s_root") as { data_json: string }
+  const data = JSON.parse(row.data_json)
+  expect(data.docs).toEqual([{ repo: work, path: "docs/guide.md", sha }])
+  expect(data.scores).toEqual({ people: 0.9, agents: 0.9, covers: 0.9 })
+  expect(data.no_docs_reason).toBeNull()
+})
+
+test("no_docs_reason is refused at 0.1 and accepted at 0.9", async () => {
+  const answersFile = setupFakeJev(dir)
+  const now = Date.now()
+  await decide(ev({ event: "prompt", session: "s_root", prompt: "typo fix", time: now }))
+
+  const args = {
+    summary: "Fixed comment typo",
+    shipped: [{ what: "Fixed typo in comment", link: "https://github.com/org/repo/pull/100" }],
+    no_docs_reason: "internal comment typo only; no behavior, rule, interface, command, or process change",
+    proof: "bun test -> passed",
+  }
+
+  writeFileSync(answersFile, JSON.stringify({ outcome: { noul: 0.9 }, no_docs: { noul: 0.1 } }))
+  const refused = await callWrapUp("s_root", args)
+  expect(refused.ok).toBe(false)
+  expect(refused.message).toContain("Why: no_docs 0.10")
+  expect(db.query("select 1 from journal where session_id = ? and event = 'session.wrapup'").all("s_root")).toHaveLength(0)
+
+  writeFileSync(answersFile, JSON.stringify({ outcome: { noul: 0.9 }, no_docs: { noul: 0.9 } }))
+  const passed = await callWrapUp("s_root", args)
+  expect(passed.ok).toBe(true)
+  expect(passed.overview).toContain("### Docs")
+  expect(passed.overview).toContain("no_docs 0.90")
+
+  const row = db
+    .query("select data_json from journal where session_id = ? and event = 'session.wrapup'")
+    .get("s_root") as { data_json: string }
+  const data = JSON.parse(row.data_json)
+  expect(data.docs).toEqual([])
+  expect(data.scores).toEqual({ no_docs: 0.9 })
+  expect(data.no_docs_reason).toBe(args.no_docs_reason)
 })
