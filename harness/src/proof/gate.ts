@@ -222,6 +222,7 @@ function pushedFiles(cwd: string, head: string, targets: string[], dirs: GitDirs
     if (up && up !== head) base = up
   }
   if (!base) {
+    const seen = new Set<string>([head])
     for (const [ref, rev] of [
       ["refs/remotes/origin/main", "origin/main"],
       ["refs/remotes/origin/master", "origin/master"],
@@ -229,7 +230,8 @@ function pushedFiles(cwd: string, head: string, targets: string[], dirs: GitDirs
       ["refs/heads/master", "master"],
     ] as const) {
       const sha = refSha(ref, rev)
-      if (!sha || sha === head) continue
+      if (!sha || seen.has(sha)) continue
+      seen.add(sha)
       const mb = git(cwd, "merge-base", head, sha).out.trim()
       if (mb && mb !== head) {
         base = mb
@@ -237,12 +239,10 @@ function pushedFiles(cwd: string, head: string, targets: string[], dirs: GitDirs
       }
     }
   }
-  if (!base) {
-    const parent = ok("HEAD^")
-    if (parent && parent !== head) base = parent
-  }
-  if (!base) return null
-  return lines(git(cwd, "diff", "--name-only", `${base}..${head}`).out)
+  const range = base ? `${base}..${head}` : "HEAD^..HEAD"
+  const diff = git(cwd, "diff", "--no-renames", "--name-only", range)
+  if (diff.code !== 0) return null
+  return lines(diff.out)
 }
 
 // Spec D44. The core decides the mode (registry push-gate, default advise); this only says what it would deny.
