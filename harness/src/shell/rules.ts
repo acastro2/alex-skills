@@ -30,6 +30,7 @@ const MSG = {
   "ledger-write": LEDGER_MSG,
   "harness-config-write": CONFIG_MSG,
   "long-wait": "Do not block more than 60 s. Run it in the background (shell background: true) and do other work, check back with one short read, or prove it a faster way (a direct API call, one targeted check). If it is slow by nature, fix what makes it slow.",
+  "local-iac": "Do not run tofu or terraform on this machine: init, plan, validate, and test load it too much. CI runs them. Prove IaC with the CI plan on the PR, or say \"not run locally\".",
   "opaque-exec": "The harness cannot see what this runs. Write the literal command (no variable as the program, no pipe into a shell, no built-up code), or ask Alex.",
 } as const
 
@@ -1152,6 +1153,15 @@ function longWait(P: Parsed, line: string, ctx: ShellCtx): boolean {
   return false
 }
 
+// ---- local-iac ----
+
+// Alex 2026-12-04: tofu and terraform (init, plan, validate, test) load the Mac too much. CI runs them.
+const IAC_PROGS = set("tofu", "terraform")
+
+function localIac(P: Parsed): boolean {
+  return P.programs.some((p) => IAC_PROGS.has(baseProg(p)))
+}
+
 // ---- entry ----
 
 export function checkShell(line: string, ctx: ShellCtx): ShellHit | null {
@@ -1170,6 +1180,7 @@ export function checkShell(line: string, ctx: ShellCtx): ShellHit | null {
     ["destructive-git", () => destructiveGit(P, line, ctx)],
     ["merge-in-shell", () => mergeInShell(P, ctx) || codeIs("merge-in-shell")()],
     ["recursive-delete", () => recursiveDelete(P, ctx)],
+    ["local-iac", () => localIac(P)],
     ["long-wait", () => longWait(P, line, ctx)],
     [
       "opaque-exec",

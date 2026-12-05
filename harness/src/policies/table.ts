@@ -33,7 +33,7 @@ function spawn(env: Env): Out | null {
 
 // The order here is the order of evaluation within a kind. The first deny wins (chain() in core.ts).
 export const GUARDS: Guard[] = [
-  { name: "shell", kinds: ["shell"], rules: ["recursive-delete", "merge-in-shell", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "long-wait", "opaque-exec"], run: guardShell },
+  { name: "shell", kinds: ["shell"], rules: ["recursive-delete", "merge-in-shell", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "local-iac", "long-wait", "opaque-exec"], run: guardShell },
   { name: "path", kinds: ["edit"], rules: ["ledger-write", "harness-config-write"], run: guardPath },
   { name: "spawn", kinds: ["subagent"], rules: ["spawn-model", "spawn-lane", "spawn-acceptance"], run: spawn },
   { name: "mcp", kinds: ["harness"], rules: ["mcp-session"], run: guardMcp },
@@ -45,7 +45,7 @@ export const GUARDS: Guard[] = [
   {
     name: "execute",
     kinds: ["other"],
-    rules: ["recursive-delete", "merge-in-shell", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "long-wait", "opaque-exec", "push-gate", "pr-body", "main-checkout-write", "page-port"],
+    rules: ["recursive-delete", "merge-in-shell", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "local-iac", "long-wait", "opaque-exec", "push-gate", "pr-body", "main-checkout-write", "page-port"],
     run: guardExecute,
   },
 ]
