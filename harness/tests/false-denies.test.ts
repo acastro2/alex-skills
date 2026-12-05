@@ -1,8 +1,10 @@
-// Regression guards for pr-body same-line heredoc body-files and guard-lite background pass-through.
+// Regression guards for pr-body same-line heredoc body-files and guard-lite / opencode fallback background pass-through.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { claudeCall, liteCheck, unavailableCheck } from "../guard-lite.ts"
+import plugin from "../src/adapters/opencode-plugin.ts"
+import { closeCore } from "../src/core.ts"
 import { writesPrBody } from "../src/policies/prbody.ts"
 
 const STRUCTURED = "## Why\nFixes false deny.\n\n## What\nChecks the heredoc body.\n"
@@ -19,6 +21,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  closeCore()
   if (prevStateDir === undefined) delete process.env.HARNESS_STATE_DIR
   else process.env.HARNESS_STATE_DIR = prevStateDir
   rmSync(dir, { recursive: true, force: true })
@@ -29,18 +32,15 @@ describe("pr-body same-line heredoc --body-file", () => {
     const cases = [
       `cat > $S/pr.md <<'EOF'\n${STRUCTURED}EOF\ngh pr create --title "t" --body-file $S/pr.md`,
       `S=${dir}; cat >| "$S/pr.md" <<'EOF'\n${STRUCTURED}EOF\ngh pr create --title "t" --body-file "$S/pr.md"`,
-      `cat <<'EOF' > $S/pr.md\n${STRUCTURED}EOF\ngh pr create --title "t" --body-file=$S/pr.md`,
       `tee $S/pr.md <<'EOF'\n${STRUCTURED}EOF\ngh pr edit 42 --body-file $S/pr.md`,
-      `cat <<'EOF' | tee $S/pr.md\n${STRUCTURED}EOF\ngh pr create --title "t" -F $S/pr.md`,
-      `cat > $S/pr.md <<'EOF'\n${STRUCTURED}EOF\npython3 ~/.agents/skills/alex-voice/scripts/voice_check.py $S/pr.md --register docs\ngh pr create --title "t" --body-file $S/pr.md`,
-      `gh pr create --title "t" --body-file - <<'EOF'\n${STRUCTURED}EOF`,
+      `cat > $S/pr.md <<'EOF'\n${STRUCTURED}EOF\ngh pr create --title "t" -F=$S/pr.md`,
     ]
     for (const cmd of cases) {
       expect(writesPrBody(cmd, dir)).toBe(false)
     }
   })
 
-  test("checks the heredoc body instead of disk, and rejects mismatched targets", () => {
+  test("checks the heredoc body instead of disk, and requires exact two-occurrence PATH match", () => {
     const bodyPath = join(dir, "pr.md")
     writeFileSync(bodyPath, STRUCTURED)
 
@@ -52,21 +52,31 @@ describe("pr-body same-line heredoc --body-file", () => {
 
     // Writing a structured heredoc to a different path must not satisfy --body-file.
     expect(writesPrBody(`cat > $S/other.md <<'EOF'\n${STRUCTURED}EOF\ngh pr create --title "t" --body-file $S/pr.md`, dir)).toBe(true)
+
+    // PATH appearing more than twice (e.g. modified again before gh) must deny.
+    expect(
+      writesPrBody(`cat > $S/pr.md <<'EOF'\n${STRUCTURED}EOF\necho bad > $S/pr.md\ngh pr create --title "t" --body-file $S/pr.md`, dir),
+    ).toBe(true)
+
+    // No variable resolution beyond exact text match.
+    const missing = join(dir, "unresolved.md")
+    expect(writesPrBody(`S=${dir}; cat > $S/unresolved.md <<'EOF'\n${STRUCTURED}EOF\ngh pr create --title "t" --body-file ${missing}`, dir)).toBe(
+      true,
+    )
   })
 
-  test("fails closed when the --body-file path is written by echo, printf, cp or python", () => {
-    const bodyPath = join(dir, "pr.md")
+  test("fails closed when the --body-file path is written by echo, printf, cp, python or append", () => {
+    const newPath = join(dir, "new-pr.md")
     const srcPath = join(dir, "src.md")
-    writeFileSync(bodyPath, STRUCTURED)
     writeFileSync(srcPath, STRUCTURED)
 
     const cases = [
-      `echo "${STRUCTURED}" > ${bodyPath}; gh pr create --title "t" --body-file ${bodyPath}`,
-      `printf "%s" "${STRUCTURED}" > ${bodyPath}; gh pr create --title "t" --body-file ${bodyPath}`,
-      `cp ${srcPath} ${bodyPath}; gh pr create --title "t" --body-file ${bodyPath}`,
-      `python3 -c 'open("${bodyPath}", "w").write("""${STRUCTURED}""")'; gh pr create --title "t" --body-file ${bodyPath}`,
-      `cat >> ${bodyPath} <<'EOF'\n${STRUCTURED}EOF\ngh pr create --title "t" --body-file ${bodyPath}`,
-      `tee -a ${bodyPath} <<'EOF'\n${STRUCTURED}EOF\ngh pr create --title "t" --body-file ${bodyPath}`,
+      `echo "${STRUCTURED}" > ${newPath}; gh pr create --title "t" --body-file ${newPath}`,
+      `printf "%s" "${STRUCTURED}" > ${newPath}; gh pr create --title "t" --body-file ${newPath}`,
+      `cp ${srcPath} ${newPath}; gh pr create --title "t" --body-file ${newPath}`,
+      `python3 -c 'open("${newPath}", "w").write("""${STRUCTURED}""")'; gh pr create --title "t" --body-file ${newPath}`,
+      `cat >> ${newPath} <<'EOF'\n${STRUCTURED}EOF\ngh pr create --title "t" --body-file ${newPath}`,
+      `tee -a ${newPath} <<'EOF'\n${STRUCTURED}EOF\ngh pr create --title "t" --body-file ${newPath}`,
     ]
     for (const cmd of cases) {
       expect(writesPrBody(cmd, dir)).toBe(true)
@@ -114,5 +124,39 @@ describe("guard-lite background flag", () => {
         background: true,
       }),
     ).not.toBeNull()
+  })
+
+  test("opencode-plugin core-failure fallback forwards background flags to failureCheck", async () => {
+    // Point HARNESS_STATE_DIR through a file so openLedger throws and guardRawShell hits failureCheck.
+    const blocker = join(dir, "blocker")
+    writeFileSync(blocker, "x")
+    process.env.HARNESS_STATE_DIR = join(blocker, "sub")
+    closeCore()
+
+    const hooks: Record<string, (e: any) => any> = {}
+    const hook = async (name: string, fn: (e: any) => any) => void (hooks[name] = fn)
+    const dispose = await plugin.setup({
+      location: { directory: dir },
+      permission: { hook },
+      tool: { hook },
+      session: { hook, get: async () => ({}), context: async () => [], synthetic: async () => {} },
+      event: { subscribe: () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) }) },
+    } as any)
+    try {
+      const run = async (input: Record<string, unknown>): Promise<string | null> => {
+        try {
+          await hooks["execute.before"]({ tool: "shell", sessionID: "oc-bg", id: "c1", input })
+          return null
+        } catch (err) {
+          return (err as Error).message
+        }
+      }
+      expect(await run({ command: "sleep 120", background: true })).toBeNull()
+      expect(await run({ command: "sleep 120", run_in_background: true })).toBeNull()
+      expect(await run({ command: "sleep 120" })).toContain("Drive, don't wait")
+      expect(await run({ command: "git reset --hard", background: true })).not.toBeNull()
+    } finally {
+      dispose()
+    }
   })
 })

@@ -205,7 +205,7 @@ export default {
       try {
         d = await ask("tool.before", { sessionID: e.sessionID, tool: "shell", input: shellInput })
       } catch {
-        const msg = await failureCheck({ tool: "shell", command, cwd: dir })
+        const msg = await failureCheck({ tool: "shell", command, cwd: dir, background: shellInput.background === true, run_in_background: shellInput.run_in_background === true })
         if (msg !== null) throw new Error(msg)
         markRaw(String(e.sessionID), command)
         return
