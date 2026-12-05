@@ -85,6 +85,9 @@ const WAIT_OWN_RUN = /\b(still running|in progress|is running)\b/gi
 const WAIT_OWN_NEG = /\b(?:nothing|no|not|none|isn['’]?t|is not)\b(?:\s+[\w'’-]+){0,4}\s*$/i
 const WAIT_OWN =
   /\b((once|when)\b[^\n.!?]{0,40}\b(ci|deploy|apply|plan|build|test|run)\b[^\n.!?]*\b(green|done|finish\w*|pass\w*)|when\b[^\n.!?]*\bfinishes|i'?ll report (the result|back))/i
+const WAITING_ON_LINE = /(?:^|\n)\s*waiting\s+on\s+(?!you\b|alex\b)/i
+const FUTURE_TRIGGER =
+  /^\s*(?:when|once|after|if|until)\b|\b(?:after|before|when|once|until|at merge time)\b/i
 const ANNOUNCED_ACTION = /\b(I['’]?ll|I will|I now|[Nn]ow I|[Nn]ext,? I|[Tt]hen I|[Ff]irst I['’]?ll|I run|I commit|I extend|I validate)\b/
 const REVIEW_BY_PERSON =
   /\b[Rr]eview(?:er)?(?:\s+approval)?\s*(?:\([A-Z][a-z]+[^)]*\)|(?:from|by)\s+[A-Z][a-z]+)|\b[A-Z][a-z]+['’]s\s+review\b|\b(?:[Nn]eed(?:s)?|[Ww]aiting\s+(?:on|for))\s+(?:a|one|\d+)\s+(?:peer\s+|code\s+)?review\b/
@@ -116,7 +119,7 @@ function lastTwoSentences(text: string): string {
 }
 
 function hasWaitOwn(text: string): boolean {
-  if (WAIT_OWN.test(text)) return true
+  if (WAIT_OWN.test(text) || WAITING_ON_LINE.test(text)) return true
   for (const m of text.matchAll(WAIT_OWN_RUN)) {
     const before = text.slice(Math.max(0, m.index - 120), m.index)
     if (!WAIT_OWN_NEG.test(before)) return true
@@ -130,7 +133,8 @@ export function classifyFinishFallback(text: string): FinishClass {
   if (ASK_GO.test(trimmed)) return "ask_go"
   if (hasWaitOwn(trimmed)) return "wait_own"
   const endsWithQ = /\?\s*$/.test(trimmed)
-  if (!endsWithQ && !ALEX_ONLY.test(trimmed) && ANNOUNCED_ACTION.test(lastTwoSentences(trimmed))) return "announced"
+  const tail = lastTwoSentences(trimmed)
+  if (!endsWithQ && !ALEX_ONLY.test(trimmed) && ANNOUNCED_ACTION.test(tail) && !FUTURE_TRIGGER.test(tail)) return "announced"
   if (
     ALEX_ONLY.test(trimmed) ||
     REVIEW_BY_PERSON.test(trimmed) ||
