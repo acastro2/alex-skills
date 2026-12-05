@@ -113,40 +113,15 @@ function spellings(p: string): string[] {
   const r = realOf(p)
   return r === p ? [p] : [p, r]
 }
-const homeCache = new Map<string, string[]>()
-function homes(ctx: ShellCtx): string[] {
-  let h = homeCache.get(ctx.home)
-  if (!h) {
-    const r = realOf(ctx.home)
-    h = r === ctx.home ? [ctx.home] : [ctx.home, r]
-    if (homeCache.size >= 16) homeCache.clear()
-    homeCache.set(ctx.home, h)
-  }
-  return h
-}
-
-const rootsCache = new Map<string, string[]>()
-function resolvedAllowRoots(allowRoots: string[]): string[] {
-  const key = allowRoots.join("\0")
-  let roots = rootsCache.get(key)
-  if (!roots) {
-    roots = allowRoots.flatMap((r) => {
-      const p = path.resolve(r)
-      const rp = realOf(p)
-      return rp === p ? [p] : [p, rp]
-    })
-    if (rootsCache.size >= 16) rootsCache.clear()
-    rootsCache.set(key, roots)
-  }
-  return roots
-}
+const homes = (ctx: ShellCtx) => [...new Set([ctx.home, realOf(ctx.home)])]
 
 // D5: allowed when inside an allow root, or tracked/ignored inside the repo. Repo root and .git never.
 function pathDenied(p: string, globbed: boolean, ctx: ShellCtx): boolean {
   const repo = ctx.repoRoot ? path.resolve(ctx.repoRoot) : null
   if (repo && (p === repo || inside(p, repo + "/.git"))) return true
   // The allow root itself is never a delete target (`rm -rf /tmp`); a glob (`/tmp/*`) only reaches inside it.
-  if (resolvedAllowRoots(ctx.allowRoots).some((r) => inside(p, r) && (globbed || p !== r))) return false
+  const roots = ctx.allowRoots.flatMap((r) => [path.resolve(r), realOf(path.resolve(r))])
+  if (roots.some((r) => inside(p, r) && (globbed || p !== r))) return false
   if (repo && inside(p, repo) && ctx.isTrackedOrIgnored?.(p)) return false
   return true
 }
@@ -670,7 +645,6 @@ interface CodeHit {
 }
 
 function codeFindings(P: Parsed): CodeHit | null {
-  if (!P.codes.length && !P.inline.length) return null
   const all = [...P.codes.map((k) => ({ interp: k.interp, code: k.code, oneLiner: k.oneLiner })), ...P.inline.map((b) => ({ interp: "", code: b.code, oneLiner: false }))]
   for (const { interp, code, oneLiner } of all) {
     // A merge or approval through an HTTP client written as code.
@@ -1179,18 +1153,8 @@ function scanLoopsAndTimeouts(line: string, depth = 0): boolean {
   return false
 }
 
-const LONG_WAIT_PROGS = set("watch", "sleep", "timeout", "gh", "kubectl", "tail")
-
-function longWait(P: Parsed, line: string, ctx: ShellCtx, progs: ReadonlySet<string>): boolean {
-  if (progs.has("watch")) return true
-  let hasWatchable = false
-  for (const p of LONG_WAIT_PROGS) {
-    if (progs.has(p)) {
-      hasWatchable = true
-      break
-    }
-  }
-  if (!hasWatchable) return false
+function longWait(P: Parsed, line: string, ctx: ShellCtx): boolean {
+  if (P.programs.includes("watch")) return true
   for (const c of P.commands) {
     if (c[0] === "sleep") {
       const sec = sleepSeconds(c.slice(1))
@@ -1198,7 +1162,7 @@ function longWait(P: Parsed, line: string, ctx: ShellCtx, progs: ReadonlySet<str
     }
     if (isWatcherCmd(c)) return true
   }
-  if ((progs.has("sleep") || progs.has("timeout")) && scanLoopsAndTimeouts(line)) return true
+  if ((P.programs.includes("sleep") || P.programs.includes("timeout")) && scanLoopsAndTimeouts(line)) return true
   return false
 }
 
@@ -1207,8 +1171,7 @@ function longWait(P: Parsed, line: string, ctx: ShellCtx, progs: ReadonlySet<str
 // Alex 2026-12-04: tofu and terraform (init, plan, validate, test) load the Mac too much. CI runs them.
 const IAC_PROGS = set("tofu", "terraform")
 
-function localIac(P: Parsed, progs: ReadonlySet<string>): boolean {
-  if (progs.has("tofu") || progs.has("terraform")) return true
+function localIac(P: Parsed): boolean {
   return P.programs.some((p) => IAC_PROGS.has(baseProg(p)))
 }
 
@@ -1216,7 +1179,6 @@ function localIac(P: Parsed, progs: ReadonlySet<string>): boolean {
 
 export function checkShell(line: string, ctx: ShellCtx): ShellHit | null {
   const P = parse(line)
-  const progs = new Set(P.programs)
   let W: Writes | null = null
   const writesOf = () => (W ??= writes(P))
   let CH: CodeHit | null | undefined
@@ -1228,11 +1190,11 @@ export function checkShell(line: string, ctx: ShellCtx): ShellHit | null {
     ["harness-self", () => P.decodedShell, DECODED_MSG],
     ["ledger-write", () => ledgerWrite(writesOf(), ctx) || codeIs("ledger-write")()],
     ["harness-config-write", () => harnessConfigWrite(writesOf(), ctx)],
-    ["destructive-git", () => progs.has("git") && destructiveGit(P, line, ctx)],
+    ["destructive-git", () => destructiveGit(P, line, ctx)],
     ["merge-in-shell", () => mergeInShell(P, ctx) || codeIs("merge-in-shell")()],
     ["recursive-delete", () => recursiveDelete(P, ctx)],
-    ["local-iac", () => localIac(P, progs)],
-    ["long-wait", () => longWait(P, line, ctx, progs)],
+    ["local-iac", () => localIac(P)],
+    ["long-wait", () => longWait(P, line, ctx)],
     [
       "opaque-exec",
       () => {
