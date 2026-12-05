@@ -174,13 +174,15 @@ const SELF_DO_Q: Question = {
 }
 
 async function finishCheck(c: StopCtx): Promise<Check | null> {
-  const asked = q1(
-    c.env.db,
-    "select 1 as x from journal where session_id = ? and turn = ? and event = 'question.asked' limit 1",
-    c.env.ev.session,
-    c.env.turn,
-  )
-  if (asked) return null
+  if (c.turn.startedAt !== null) {
+    const asked = q1(
+      c.env.db,
+      "select 1 as x from journal where session_id = ? and turn = ? and event = 'question.asked' limit 1",
+      c.env.ev.session,
+      c.env.turn,
+    )
+    if (asked) return null
+  }
   const state = c.reply.slice(-FINISH_STATE_CHARS)
   if (!state.trim()) {
     c.data.finish_class = "done"
@@ -195,12 +197,14 @@ async function finishCheck(c: StopCtx): Promise<Check | null> {
   c.data.finish_source = clsAns.source
   if (cls === "done") {
     if (!hasRealWorkThisTurn(c.env.db, c.env.ev.session, c.env.turn, c.turn)) return null
-    const nudged = q1(
-      c.env.db,
-      "select 1 as x from journal where session_id = ? and turn = ? and event in ('stop.sendback', 'stop') and json_extract(data_json, '$.wrapup_nudge') = 1 limit 1",
-      c.env.ev.session,
-      c.env.turn,
-    )
+    const nudged =
+      c.turn.startedAt !== null &&
+      q1(
+        c.env.db,
+        "select 1 as x from journal where session_id = ? and turn = ? and event in ('stop.sendback', 'stop') and json_extract(data_json, '$.wrapup_nudge') = 1 limit 1",
+        c.env.ev.session,
+        c.env.turn,
+      )
     if (nudged) return null
     c.data.wrapup_nudge = true
     return { id: "stop-finish", message: WRAPUP_NUDGE_MSG, data: { wrapup_nudge: true } }
@@ -246,16 +250,24 @@ const single = (
   name: id,
   rules: [id],
   run: async (c) => {
-    if (!on(c.env, id) || !when(c)) return []
+    if (!when(c) || !on(c.env, id)) return []
     const r = await f(c)
     return r ? [r] : []
   },
 })
 
 export const STOP_CHECKS: StopCheck[] = [
-  single("stop-proof", (c) => proofCheck(c.env, c.turn.edited, c.reply), (c) => !c.worker || c.ownWt.length > 0),
-  single("stop-links", (c) => linksCheck(c.env, c.reply)),
-  single("stop-finish", (c) => finishCheck(c), (c) => !c.worker && !wrappedThisTurn(c.env.db, c.env.ev.session, c.env.turn)),
+  single(
+    "stop-proof",
+    (c) => proofCheck(c.env, c.turn.edited, c.reply),
+    (c) => (!c.worker || c.ownWt.length > 0) && c.turn.edited.some((p) => !/\.md$/i.test(p)) && DONE_CLAIM.test(c.reply),
+  ),
+  single("stop-links", (c) => linksCheck(c.env, c.reply), (c) => !/https?:\/\/\S+/.test(c.reply)),
+  single(
+    "stop-finish",
+    (c) => finishCheck(c),
+    (c) => !c.worker && (c.turn.startedAt === null || !wrappedThisTurn(c.env.db, c.env.ev.session, c.env.turn)),
+  ),
 ]
 
 // A rule sends back once per turn, except these, which may repeat up to their count.
@@ -293,14 +305,16 @@ export async function stopChecks(env: Env): Promise<Out> {
   // OpenCode has no stop_hook_active: the journal says which rules already sent this agent back this turn.
   // A rule sends back once per turn; the repeat is journaled as advise and the stop goes through.
   const count = new Map<string, number>()
-  for (const r of db
-    .query("select rule_id, data_json from journal where session_id = ? and turn = ? and event = 'stop.sendback'")
-    .all(ev.session, turn) as { rule_id: string | null; data_json: string | null }[]) {
-    const ids = new Set<string>(r.rule_id ? [r.rule_id] : [])
-    try {
-      for (const id of JSON.parse(r.data_json ?? "{}").checks ?? []) ids.add(id)
-    } catch {}
-    for (const id of ids) count.set(id, (count.get(id) ?? 0) + 1)
+  if (t.startedAt !== null) {
+    for (const r of db
+      .query("select rule_id, data_json from journal where session_id = ? and turn = ? and event = 'stop.sendback'")
+      .all(ev.session, turn) as { rule_id: string | null; data_json: string | null }[]) {
+      const ids = new Set<string>(r.rule_id ? [r.rule_id] : [])
+      try {
+        for (const id of JSON.parse(r.data_json ?? "{}").checks ?? []) ids.add(id)
+      } catch {}
+      for (const id of ids) count.set(id, (count.get(id) ?? 0) + 1)
+    }
   }
   const done = new Set([...count].filter(([id, n]) => n >= (REPEATS[id] ?? 1)).map(([id]) => id))
   const again = todo.filter((c) => done.has(c.id))
