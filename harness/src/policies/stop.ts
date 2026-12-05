@@ -4,7 +4,7 @@ import { mode } from "../ledger/registry.ts"
 import { parse } from "../shell/parse.ts"
 import { turnOf, type Turn } from "../turn.ts"
 import { allow, hit, q1, type Env, type Out } from "./util.ts"
-import { hasRealWorkThisTurn, ownLiveWork, wrappedThisTurn } from "./wrapup.ts"
+import { hasRealWorkThisTurn, liveUnkeptProcesses, liveWorkers, ownLiveWork, wrappedThisTurn } from "./wrapup.ts"
 
 export { ownLiveWork }
 
@@ -14,6 +14,7 @@ interface Check {
   id: string
   message: string
   data?: Record<string, unknown>
+  advise?: boolean
 }
 
 const TRIVIAL = /^\s*(true|:|exit\s+0|echo(\s.*)?|printf(\s.*)?)\s*$/
@@ -202,13 +203,12 @@ const SELF_DO_Q: Question = {
 }
 
 async function finishCheck(c: StopCtx): Promise<Check | null> {
-  const asked = q1(
+  const lastQ = q1<{ event: string; turn: number | null }>(
     c.env.db,
-    "select 1 as x from journal where session_id = ? and turn = ? and event = 'question.asked' limit 1",
+    "select event, turn from journal where session_id = ? and event in ('question.asked', 'question.answered') order by seq desc limit 1",
     c.env.ev.session,
-    c.env.turn,
   )
-  if (asked) return null
+  if (lastQ?.event === "question.asked" && lastQ.turn === c.env.turn) return null
   const state = c.reply.slice(-FINISH_STATE_CHARS)
   if (!state.trim()) {
     c.data.finish_class = "done"
@@ -240,7 +240,13 @@ async function finishCheck(c: StopCtx): Promise<Check | null> {
     return !/\bHARNESS-OK\b/.test(state) && selfDo.value >= SELF_DO_THRESHOLD ? { id: "stop-finish", message: SELF_DO_MSG } : null
   }
   if (cls === "wait_own") {
-    const grounded = ownLiveWork(c.env.db, c.env.ev.session, c.env.ev.time)
+    // A tracked background worker messages back when idle (the parent must not poll it), so allow and log advise.
+    if (liveWorkers(c.env.db, c.env.ev.session, c.env.ev.time).length > 0) {
+      c.data.finish_grounded = true
+      c.data.finish_live_worker = true
+      return { id: "stop-finish", message: SEND_BACK[cls], advise: true }
+    }
+    const grounded = liveUnkeptProcesses(c.env.db, c.env.ev.session).length > 0
     c.data.finish_grounded = grounded
     if (!grounded) return null
   }
@@ -356,8 +362,9 @@ export async function stopChecks(env: Env): Promise<Out> {
   const advised: Check[] = []
   for (const c of todo) {
     const h = hit(env, c.id, c.message)
-    if (h?.decision.outcome === "deny") enforced.push(c)
-    else if (h) advised.push(c)
+    if (!h) continue
+    if (!c.advise && h.decision.outcome === "deny") enforced.push(c)
+    else advised.push(c)
   }
   const checksData = { ...data, checks: enforced.map((c) => c.id), ...Object.assign({}, ...enforced.map((c) => c.data ?? {})) }
   if (!enforced.length) {

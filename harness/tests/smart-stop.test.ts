@@ -4,8 +4,6 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { join } from "node:path"
 import { closeCore, decide } from "../src/core.ts"
 import { openLedger } from "../src/ledger/db.ts"
-import { upsertSession } from "../src/ledger/journal.ts"
-import { ulid } from "../src/ledger/ulid.ts"
 import { classifyFinishFallback } from "../src/policies/stop.ts"
 import type { HarnessEvent } from "../src/types.ts"
 
@@ -19,6 +17,7 @@ const SELF_DO_MSG =
 
 let dir: string
 let db: Database
+const spawnedPids: number[] = []
 
 beforeEach(() => {
   mkdirSync("/tmp/opencode", { recursive: true })
@@ -30,6 +29,11 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  for (const pid of spawnedPids.splice(0)) {
+    try {
+      process.kill(pid, "SIGKILL")
+    } catch {}
+  }
   closeCore()
   db.close()
   delete process.env.HARNESS_STATE_DIR
@@ -65,7 +69,7 @@ test("classifies stop replies, sends specific nudges, catches self-doable needs_
     outcome: "allow" | "deny"
     msg?: string
     selfDo?: "yes" | "no"
-    liveWorker?: boolean
+    liveProc?: boolean
   }[] = [
     {
       reply: "Now the template sync. First I'll check what the interrupted call left in the local clone.",
@@ -78,7 +82,7 @@ test("classifies stop replies, sends specific nudges, catches self-doable needs_
       cls: "wait_own",
       outcome: "deny",
       msg: WAIT_OWN_MSG,
-      liveWorker: true,
+      liveProc: true,
     },
     {
       reply: 'Say "merge 247 and 1170" and I\'ll put each one through the approval prompt.',
@@ -116,14 +120,14 @@ test("classifies stop replies, sends specific nudges, catches self-doable needs_
     const c = cases[i]!
     const session = `s-${i}`
     await decide(ev({ event: "prompt", session, prompt: "go" }))
-    if (c.liveWorker) {
-      upsertSession(db, { id: `w-${i}`, tool: "claude", parent_session_id: session })
-      db.query("insert into workers(id, parent_session_id, worker_session_id, last_active_at, last_active_event) values(?, ?, ?, ?, ?)").run(
-        ulid(),
+    if (c.liveProc) {
+      const proc = Bun.spawn(["sleep", "60"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+      spawnedPids.push(proc.pid)
+      db.query("insert into processes(session_id, pid, command, keep, started_at) values(?, ?, ?, 0, ?)").run(
         session,
-        `w-${i}`,
+        proc.pid,
+        "sleep 60",
         Date.now(),
-        "tool.before",
       )
     }
     const d = await stop(c.reply, { session })
@@ -191,16 +195,16 @@ rl.on("line", (l) => {
     expect(data.finish_grounded).toBe(false)
   }
 
-  const liveSession = "grounded-worker"
+  const liveSession = "grounded-proc"
   const now = Date.now()
   await decide(ev({ event: "prompt", session: liveSession, prompt: "go", time: now }))
-  upsertSession(db, { id: "w-live", tool: "claude", parent_session_id: liveSession })
-  db.query("insert into workers(id, parent_session_id, worker_session_id, last_active_at, last_active_event) values(?, ?, ?, ?, ?)").run(
-    ulid(),
+  const proc = Bun.spawn(["sleep", "60"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+  spawnedPids.push(proc.pid)
+  db.query("insert into processes(session_id, pid, command, keep, started_at) values(?, ?, ?, 0, ?)").run(
     liveSession,
-    "w-live",
+    proc.pid,
+    "sleep 60",
     now,
-    "tool.before",
   )
   const dLive = await stop(replies[1]!, { session: liveSession, time: now })
   expect(dLive.outcome).toBe("deny")
@@ -212,4 +216,55 @@ rl.on("line", (l) => {
   expect(liveData.finish_grounded).toBe(true)
 
   expect(classifyFinishFallback("Nothing of mine is still running.")).not.toBe("wait_own")
+})
+
+test("checks a done stop in the same turn after a question-tool approval is answered, but still skips while unanswered", async () => {
+  const now = Date.now()
+  const session = "s-question-answered"
+  await decide(ev({ event: "prompt", session, prompt: "merge PR 42", time: now }))
+
+  const qInput = {
+    questions: [
+      {
+        header: "Approve",
+        question: "Merge o/r#42?",
+        options: [
+          { label: "Yes, run it", description: "Merge the PR" },
+          { label: "No", description: "Cancel" },
+        ],
+      },
+    ],
+  }
+  await decide(ev({ event: "tool.before", session, toolName: "askuserquestion", input: qInput, time: now + 10 }))
+
+  // Unanswered question in this turn -> smart stop skips.
+  const whileAsked = await stop("Waiting on your tap.", { session, time: now + 15 })
+  expect(whileAsked.outcome).toBe("allow")
+  expect(lastStopData(session).finish_class).toBeUndefined()
+
+  // Answer the question, run the approved command, then stop "done" in the same turn -> must be checked.
+  await decide(
+    ev({
+      event: "tool.after",
+      session,
+      toolName: "askuserquestion",
+      input: qInput,
+      output: JSON.stringify({ questions: qInput.questions, answers: { "Merge o/r#42?": "Yes, run it" } }),
+      time: now + 20,
+    }),
+  )
+  await decide(
+    ev({
+      event: "tool.after",
+      session,
+      toolName: "mcp:harness:approve_command",
+      input: { command: "gh pr merge 42 -R o/r --squash" },
+      time: now + 22,
+    }),
+  )
+  const afterAnswered = await stop("Merged PR #42 at https://github.com/o/r/pull/42.", { session, time: now + 25 })
+  expect(afterAnswered.outcome).toBe("deny")
+  expect(afterAnswered.ruleId).toBe("stop-finish")
+  expect(afterAnswered.message).toContain("Call wrap_up")
+  expect(lastStopData(session).finish_class).toBe("done")
 })
