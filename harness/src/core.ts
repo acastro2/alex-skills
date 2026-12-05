@@ -1,6 +1,7 @@
 // decide(event) -> decision: the one interface between the tools and every policy (spec: Shape, Interface).
 // Every event appends exactly one journal row with its decision. The kill switch allows all but still journals.
 import type { Database } from "bun:sqlite"
+import { isOff } from "./ledger/authority.ts"
 import { openLedger } from "./ledger/db.ts"
 import { append, upsertSession } from "./ledger/journal.ts"
 import { seed } from "./ledger/registry.ts"
@@ -122,8 +123,9 @@ function landOnPush(env: Env): void {
   }
 }
 
-function ensureSession(db: Database, ev: HarnessEvent, row: { tool: string | null; ended_at: number | null }): void {
-  if (row.tool !== null && row.tool !== "unknown" && (row.ended_at == null || ev.event === "session.end")) return
+function ensureSession(db: Database, ev: HarnessEvent): void {
+  const row = q1<{ tool: string; ended_at: number | null }>(db, "select tool, ended_at from sessions where id = ?", ev.session)
+  if (row && row.tool !== "unknown" && (row.ended_at == null || ev.event === "session.end")) return
   if (ev.parentSession && !q1(db, "select 1 as x from sessions where id = ?", ev.parentSession)) {
     upsertSession(db, { id: ev.parentSession, tool: ev.tool })
   }
@@ -283,23 +285,10 @@ export async function decide(ev: HarnessEvent): Promise<Decision> {
   const t0 = performance.now()
   try {
     db = ledger()
-    const init = db
-      .query(
-        `select s.tool as tool, s.ended_at as ended_at,
-           (select max(turn) from journal where session_id = ?) as max_turn,
-           (select value from schema_meta where key = 'harness_off') as harness_off
-         from (select 1) left join sessions s on s.id = ?`,
-      )
-      .get(ev.session, ev.session) as {
-      tool: string | null
-      ended_at: number | null
-      max_turn: number | null
-      harness_off: string | null
-    }
-    ensureSession(db, ev, init)
-    const prior = init.max_turn ?? 0
+    ensureSession(db, ev)
+    const prior = q1<{ t: number | null }>(db, "select max(turn) as t from journal where session_id = ?", ev.session)?.t ?? 0
     const turn = prior + (ev.event === "prompt" ? 1 : 0)
-    const off = init.harness_off === "1"
+    const off = isOff(db)
     const env: Env = { db, ev, turn }
 
     const procMark = agentOf(ev) && ev.event === "tool.after" ? lastProcId(db) : 0
