@@ -17,21 +17,12 @@ const NET_CALL = /fetch\(|urlopen|urllib\.request|requests\.|http\.client|httpx|
 // handoff only shows Alex a card on the tab: it is how a passkey tap reaches him (seen live 2026-11-25: blocked).
 const READ_ONLY_BROWSE = new Set(["navigate", "snapshot", "screenshot", "screenshot_diff", "wait_for", "scroll", "emulate", "tabs", "status", "handoff"])
 
-let cachedPortKey: string | undefined
-let cachedPortRe: RegExp | null = null
-
-function loopbackPortRe(): RegExp {
-  const key = process.env.HARNESS_PORT ?? ""
-  if (cachedPortRe && cachedPortKey === key) return cachedPortRe
-  const list = [...new Set([key.trim(), "4317", "4316"].filter((p) => /^\d+$/.test(p)))]
-  cachedPortKey = key
-  cachedPortRe = new RegExp(`(?:localhost|127(?:\\.\\d{1,3}){3}|\\[?::1\\]?|0\\.0\\.0\\.0)[:/ \\t]+(?:${list.join("|")})(?!\\d)`, "i")
-  return cachedPortRe
-}
+const ports = (): string[] => [...new Set([process.env.HARNESS_PORT?.trim() || "", "4317", "4316"].filter((p) => /^\d+$/.test(p)))]
 
 // A loopback host followed by the port: a URL, `host:port`, `nc host port` or /dev/tcp/host/port.
 function loopbackPort(text: string): boolean {
-  return loopbackPortRe().test(text)
+  const re = new RegExp(`(?:localhost|127(?:\\.\\d{1,3}){3}|\\[?::1\\]?|0\\.0\\.0\\.0)[:/ \\t]+(?:${ports().join("|")})(?!\\d)`, "i")
+  return re.test(text)
 }
 
 export function guardPagePort(env: Env): Out | null {
@@ -39,12 +30,12 @@ export function guardPagePort(env: Env): Out | null {
   const kind = toolKind(ev.toolName)
   if (kind === "shell") {
     const command = String(ev.input?.command ?? "")
-    if (!command.trim() || !loopbackPort(command)) return null
+    if (!command.trim()) return null
     // shortcut: the whole line is tested once a client program or /dev/tcp shows up. No per-argument parsing.
     const progs = parse(command).programs
     const client = progs.some((p) => CLIENTS.has(p)) || command.includes("/dev/tcp/") ||
       (progs.some((p) => INTERPRETERS.has(p)) && NET_CALL.test(command))
-    return client ? hit(env, RULE, MESSAGE) : null
+    return client && loopbackPort(command) ? hit(env, RULE, MESSAGE) : null
   }
   if (kind === "browse") {
     // Looking is allowed: an agent must screenshot its own UI work. Acting is not: a
