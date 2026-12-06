@@ -8,6 +8,7 @@ import { guardEgress } from "./egress.ts"
 import { guardExecute, guardPath, guardShell } from "./guard.ts"
 import { guardMcp } from "./mcp.ts"
 import { guardPagePort } from "./pageport.ts"
+import { guardPoll } from "./poll.ts"
 import { guardPrBody } from "./prbody.ts"
 import { guardSpawn } from "./spawn.ts"
 import type { Env, Out } from "./util.ts"
@@ -41,6 +42,7 @@ export const GUARDS: Guard[] = [
   { name: "push", kinds: ["shell"], rules: ["push-gate"], run: guardPush },
   { name: "pr-body", kinds: ["shell"], rules: ["pr-body"], run: guardPrBody },
   { name: "worktree", kinds: ["shell", "edit"], rules: ["main-checkout-write"], run: guardWorktree },
+  { name: "poll", kinds: ["shell"], rules: ["poll-loop"], run: guardPoll },
   { name: "egress", kinds: ["shell", "fetch", "mcp", "external-write"], rules: ["egress"], run: guardEgress },
   {
     name: "execute",
