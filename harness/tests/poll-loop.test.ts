@@ -171,3 +171,15 @@ test("plain gh pr view, non-GET gh api, and distinct curl URLs are not polls; re
   expect(dDeny.ruleId).toBe("poll-loop")
   expect(dDeny.message).toContain("babysitter")
 })
+
+test("git fetch with a rebase, push or cherry-pick is work, not a poll", async () => {
+  const t0 = 1_700_000_000_000
+  for (let k = 0; k < 4; k++) {
+    const cmd = ["git fetch -q origin && git rebase origin/main", "git fetch -q origin; git push -q origin HEAD:main", "git fetch origin && git cherry-pick abc", "git fetch -q origin && git rebase -q origin/main"][k]!
+    expect((await decide(shellEv(cmd, { time: t0 + k * 10_000 }))).outcome).toBe("allow")
+  }
+  // A fetch that only reads is still a poll.
+  await decide(shellEv("git fetch origin && git status", { time: t0 + 50_000 }))
+  await decide(shellEv("git fetch origin", { time: t0 + 60_000 }))
+  expect((await decide(shellEv("git fetch origin && git log -1", { time: t0 + 70_000 }))).outcome).toBe("deny")
+})

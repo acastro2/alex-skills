@@ -184,6 +184,8 @@ function isBoundedCursorBgLauncher(line: string): boolean {
   return true
 }
 
+const GIT_READ = /^(?:status|log|rev-parse|rev-list|show|diff|branch|merge-base|ls-remote)$/
+
 function isGitFetch(c: string[]): boolean {
   if (c[0] !== "git") return false
   for (let i = 1; i < c.length; i++) {
@@ -599,14 +601,20 @@ export function guardPoll(env: Env): Out | null {
 
   const P = parse(command)
   let staticPoll = false
+  // `git fetch` before a rebase, push or cherry-pick is work, not a poll.
+  let gitFetch = false
+  let gitWork = false
   const curlUrls: string[] = []
   for (const c of P.commands) {
     if (!c.length) continue
-    if (c[0] === "sleep" || isGhPoll(c) || isGitFetch(c)) staticPoll = true
+    if (c[0] === "sleep" || isGhPoll(c)) staticPoll = true
+    else if (isGitFetch(c)) gitFetch = true
+    else if (c[0] === "git" && !GIT_READ.test(c.slice(1).find((a) => !a.startsWith("-")) ?? "")) gitWork = true
     else if (c[0] === "curl") {
       for (const u of extractCurlUrls(c)) if (!curlUrls.includes(u)) curlUrls.push(u)
     }
   }
+  if (gitFetch && !gitWork) staticPoll = true
   const loopSleep = P.programs.includes("sleep") && LOOP_HINT.test(command) && hasLoopSleep(command)
 
   // A single sleep >= 30 s inside a loop denies on the 1st call for every session (root and worker alike).
