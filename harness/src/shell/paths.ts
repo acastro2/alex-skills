@@ -2,10 +2,9 @@
 import { posix as path } from "node:path"
 
 export const LEDGER_MSG = "Only the harness writes its state."
-// Every path this guards lives outside the harness repo, and harness_request only archives harness/,
-// so the route out is Alex's own review and cherry-pick.
+// Protected config files outside the harness repo go through config_request + config_apply.
 export const CONFIG_MSG =
-  "This file is outside the harness repo, so harness_request cannot take it. Commit the change in a worktree of its own repo, show Alex the diff, and ask him to cherry-pick it."
+  "This file is protected. Propose the change with config_request (a unified diff) and config_apply; Alex approves it with one tap."
 
 export interface PathHit {
   ruleId: string

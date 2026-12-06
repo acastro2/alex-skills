@@ -1,0 +1,763 @@
+import type { Database } from "bun:sqlite"
+import { createHash } from "node:crypto"
+import { existsSync, lstatSync, realpathSync, rmSync, statSync } from "node:fs"
+import { homedir } from "node:os"
+import { basename, delimiter, dirname, join, resolve } from "node:path"
+import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
+import { consume, grant, holds } from "../ledger/authority.ts"
+import { getMeta, setMeta } from "../ledger/db.ts"
+import { append, upsertSession } from "../ledger/journal.ts"
+import { ulid } from "../ledger/ulid.ts"
+import { createQuestionOffer, elicitConfirm, questionToolClient, type QuestionOfferResponse } from "../mcp/confirm.ts"
+
+const FETCH_TIMEOUT_MS = 10_000
+const GIT_TIMEOUT_MS = 30_000
+const HARNESS_RE = /harness/i
+const OPENCODE_FILE_RE = /^opencode\.jsonc?$/
+const CLAUDE_FILE_RE = /^settings[^/\s"\\]*\.json$/
+const REGULAR_MODE_RE = /^100[0-7]{3}$/
+
+type RepoKind = "opencode" | "claude" | "either"
+
+interface AllowedRepo {
+  expectedReal: string
+  kind: RepoKind
+}
+
+interface StoredConfigRequest {
+  id: string
+  session: string
+  repo: string
+  repoKind: RepoKind
+  files: string[]
+  why: string
+  patch: string
+  review: string
+  digest: string
+  reviewSeq: number
+  state: "open" | "applied" | "failed"
+  createdAt: number
+}
+
+export type ConfigRequestResult =
+  | { ok: true; requestId: string; digest8: string; review: string }
+  | { ok: false; reason: string }
+
+export type ConfigApplyResult =
+  | { ok: true; sha: string; url: string | null }
+  | { ok: false; reason: string }
+
+export type ConfigApplyToolResult = ConfigApplyResult | QuestionOfferResponse
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex")
+export const configRequestKey = (id: string) => `config_request:${id}`
+export const configTarget = (id: string, digest: string) => `config-apply ${id} ${digest}`
+
+export function formatReview(why: string, patch: string): string {
+  const cleanWhy = why.trim().replace(/\r?\n/g, " ")
+  return `Why: ${cleanWhy}\n\n${patch}`
+}
+
+export function githubCommitUrl(remoteUrl: string, sha: string): string | null {
+  const trimmed = remoteUrl.trim()
+  const m =
+    /^(?:https?:\/\/(?:[^@/\s]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(
+      trimmed,
+    )
+  return m ? `https://github.com/${m[1]}/commit/${sha}` : null
+}
+
+function expandHome(p: string): string {
+  if (p === "~") return homedir()
+  if (p.startsWith("~/")) return join(homedir(), p.slice(2))
+  return p
+}
+
+function runGit(
+  cwd: string,
+  args: string[],
+  opts?: { input?: string; timeout?: number },
+): { code: number; out: string; err: string } {
+  const r = Bun.spawnSync(["git", ...args], {
+    cwd,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    stdin: opts?.input !== undefined ? Buffer.from(opts.input, "utf8") : "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: opts?.timeout ?? GIT_TIMEOUT_MS,
+  })
+  const err = r.stderr.toString()
+  return {
+    code: r.exitCode ?? 1,
+    out: r.stdout.toString(),
+    err: err || (r.signalCode ? `killed by ${r.signalCode}` : ""),
+  }
+}
+
+function allowedRepos(): AllowedRepo[] {
+  const env = process.env.HARNESS_CONFIG_REPOS?.trim()
+  const rawList: { path: string; kind: RepoKind }[] = env
+    ? env
+        .split(delimiter)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((p) => {
+          const abs = resolve(expandHome(p))
+          const base = basename(abs)
+          const kind: RepoKind =
+            base === ".claude" || base === "claude"
+              ? "claude"
+              : base === "opencode" || base === ".opencode"
+                ? "opencode"
+                : "either"
+          return { path: abs, kind }
+        })
+    : [
+        { path: resolve(join(homedir(), ".config", "opencode")), kind: "opencode" },
+        { path: resolve(join(homedir(), ".claude")), kind: "claude" },
+      ]
+
+  const out: AllowedRepo[] = []
+  for (const item of rawList) {
+    const parent = dirname(item.path)
+    if (!existsSync(parent)) continue
+    try {
+      // Canonical parent + exact leaf name: tolerates OS parent symlinks (e.g. /tmp -> /private/tmp)
+      // while refusing an allowed repo path that was replaced by a symlink pointing elsewhere.
+      out.push({ expectedReal: join(realpathSync(parent), basename(item.path)), kind: item.kind })
+    } catch {
+      continue
+    }
+  }
+  return out
+}
+
+function resolveAllowedRepo(repo: string): { ok: true; realRepo: string; kind: RepoKind } | { ok: false; reason: string } {
+  const expanded = resolve(expandHome(repo.trim()))
+  if (!existsSync(expanded)) return { ok: false, reason: `repo does not exist: ${repo}` }
+  let realRepo: string
+  try {
+    realRepo = realpathSync(expanded)
+    if (!statSync(realRepo).isDirectory()) return { ok: false, reason: `repo is not a directory: ${repo}` }
+  } catch (e) {
+    return { ok: false, reason: `cannot resolve repo ${repo}: ${e instanceof Error ? e.message : String(e)}` }
+  }
+
+  const matched = allowedRepos().find((a) => a.expectedReal === realRepo)
+  if (!matched) {
+    return {
+      ok: false,
+      reason: `repo is not an allowed config repo (must resolve to ~/.config/opencode or ~/.claude): ${repo}`,
+    }
+  }
+
+  const top = runGit(realRepo, ["rev-parse", "--show-toplevel"])
+  if (top.code !== 0 || !top.out.trim()) return { ok: false, reason: `not a git repository: ${repo}` }
+  let realTop: string
+  try {
+    realTop = realpathSync(top.out.trim())
+  } catch {
+    return { ok: false, reason: `cannot resolve git root for ${repo}` }
+  }
+  if (realTop !== realRepo) return { ok: false, reason: `repo must be the git root itself, not a subdirectory: ${repo}` }
+
+  return { ok: true, realRepo, kind: matched.kind }
+}
+
+function isAllowedTarget(file: string, kind: RepoKind): boolean {
+  if (!file || file.includes("/") || file.includes("\\") || file.includes("..") || file.startsWith(".")) return false
+  if (kind === "opencode") return OPENCODE_FILE_RE.test(file)
+  if (kind === "claude") return CLAUDE_FILE_RE.test(file)
+  return OPENCODE_FILE_RE.test(file) || CLAUDE_FILE_RE.test(file)
+}
+
+function stripDiffPrefix(raw: string, prefix: "a/" | "b/"): string {
+  return raw.startsWith(prefix) ? raw.slice(2) : raw
+}
+
+function validatePatch(patch: string, kind: RepoKind): { ok: true; files: string[] } | { ok: false; reason: string } {
+  if (!patch || !patch.trim()) return { ok: false, reason: "patch must not be empty" }
+  if (patch.includes("\0")) return { ok: false, reason: "patch contains NUL byte" }
+
+  const normalized = patch.replace(/\r\n/g, "\n")
+  const rawLines = normalized.split("\n")
+  if (rawLines.length && rawLines[rawLines.length - 1] === "") rawLines.pop()
+
+  const files = new Set<string>()
+  const addTarget = (file: string): string | null => {
+    if (!isAllowedTarget(file, kind)) {
+      const expected =
+        kind === "opencode"
+          ? "opencode.json or opencode.jsonc at repo root"
+          : kind === "claude"
+            ? "settings*.json at repo root"
+            : "opencode.json/opencode.jsonc or settings*.json at repo root"
+      return `disallowed target file '${file}' (only ${expected} allowed)`
+    }
+    files.add(file)
+    return null
+  }
+
+  let oldRem = 0
+  let newRem = 0
+  let sawFileHeader = false
+  let hunkCount = 0
+  let changeCount = 0
+
+  for (const line of rawLines) {
+    if (oldRem > 0 || newRem > 0) {
+      if (line === "\\ No newline at end of file") continue
+      if (line.startsWith("+")) {
+        if (newRem <= 0) return { ok: false, reason: "malformed hunk: unexpected added line" }
+        newRem--
+        changeCount++
+        if (HARNESS_RE.test(line.slice(1))) {
+          return {
+            ok: false,
+            reason:
+              "patch adds or removes a line containing 'harness'; the harness hooks and plugin entry are installed by install.ts and must not change through this path",
+          }
+        }
+      } else if (line.startsWith("-")) {
+        if (oldRem <= 0) return { ok: false, reason: "malformed hunk: unexpected removed line" }
+        oldRem--
+        changeCount++
+        if (HARNESS_RE.test(line.slice(1))) {
+          return {
+            ok: false,
+            reason:
+              "patch adds or removes a line containing 'harness'; the harness hooks and plugin entry are installed by install.ts and must not change through this path",
+          }
+        }
+      } else if (line.startsWith(" ") || line === "") {
+        if (oldRem <= 0 || newRem <= 0) return { ok: false, reason: "malformed hunk: unexpected context line" }
+        oldRem--
+        newRem--
+      } else {
+        return { ok: false, reason: `malformed hunk line: ${line.slice(0, 60)}` }
+      }
+      continue
+    }
+
+    if (/^GIT binary patch\b/.test(line) || /^Binary files .+ differ$/.test(line)) {
+      return { ok: false, reason: "binary patches are refused" }
+    }
+
+    const modeMatch = /^(?:new file mode|deleted file mode|old mode|new mode)\s+(\S+)$/.exec(line)
+    if (modeMatch) {
+      if (!REGULAR_MODE_RE.test(modeMatch[1]!)) {
+        return { ok: false, reason: `disallowed file mode ${modeMatch[1]} (only regular files allowed)` }
+      }
+      continue
+    }
+
+    const indexMatch = /^index\s+[0-9a-f]+\.\.[0-9a-f]+(?:\s+(\S+))?$/.exec(line)
+    if (indexMatch) {
+      if (indexMatch[1] && !REGULAR_MODE_RE.test(indexMatch[1])) {
+        return { ok: false, reason: `disallowed index file mode ${indexMatch[1]}` }
+      }
+      continue
+    }
+
+    if (line.startsWith("diff --git ")) {
+      const m = /^diff --git (\S+) (\S+)$/.exec(line)
+      if (!m || m[1]!.includes('"') || m[2]!.includes('"')) {
+        return { ok: false, reason: `unsupported diff header: ${line}` }
+      }
+      const errA = addTarget(stripDiffPrefix(m[1]!, "a/"))
+      if (errA) return { ok: false, reason: errA }
+      const errB = addTarget(stripDiffPrefix(m[2]!, "b/"))
+      if (errB) return { ok: false, reason: errB }
+      sawFileHeader = true
+      continue
+    }
+
+    const renameCopy = /^(?:rename|copy) (?:from|to) (.+)$/.exec(line)
+    if (renameCopy) {
+      const target = renameCopy[1]!
+      if (target.includes('"')) return { ok: false, reason: `quoted path refused: ${target}` }
+      const err = addTarget(target)
+      if (err) return { ok: false, reason: err }
+      sawFileHeader = true
+      continue
+    }
+
+    if (line.startsWith("--- ")) {
+      const raw = line.slice(4).split("\t", 1)[0]!
+      if (raw !== "/dev/null") {
+        if (raw.includes('"')) return { ok: false, reason: `quoted path refused: ${raw}` }
+        const err = addTarget(stripDiffPrefix(raw, "a/"))
+        if (err) return { ok: false, reason: err }
+      }
+      sawFileHeader = true
+      continue
+    }
+
+    if (line.startsWith("+++ ")) {
+      const raw = line.slice(4).split("\t", 1)[0]!
+      if (raw !== "/dev/null") {
+        if (raw.includes('"')) return { ok: false, reason: `quoted path refused: ${raw}` }
+        const err = addTarget(stripDiffPrefix(raw, "b/"))
+        if (err) return { ok: false, reason: err }
+      }
+      sawFileHeader = true
+      continue
+    }
+
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line)
+    if (hunk) {
+      if (!sawFileHeader || files.size === 0) return { ok: false, reason: "hunk appears before any valid file header" }
+      oldRem = hunk[2] === undefined ? 1 : Number(hunk[2])
+      newRem = hunk[4] === undefined ? 1 : Number(hunk[4])
+      hunkCount++
+      continue
+    }
+  }
+
+  if (oldRem !== 0 || newRem !== 0) return { ok: false, reason: "truncated hunk in patch" }
+  if (files.size === 0) return { ok: false, reason: "patch contains no target files" }
+  if (hunkCount === 0 || changeCount === 0) return { ok: false, reason: "patch contains no changes" }
+  return { ok: true, files: [...files].sort() }
+}
+
+function checkNumstatAndSymlinks(
+  realRepo: string,
+  patch: string,
+  kind: RepoKind,
+  parsedFiles: string[],
+): { ok: true } | { ok: false; reason: string } {
+  const num = runGit(realRepo, ["apply", "--numstat", "-z"], { input: patch })
+  if (num.code !== 0) return { ok: false, reason: `invalid patch: ${num.err.trim() || "git apply --numstat failed"}` }
+
+  const parts = num.out.split("\0")
+  if (parts.length && parts[parts.length - 1] === "") parts.pop()
+  const gitFiles = new Set<string>()
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i]!
+    const tab1 = entry.indexOf("\t")
+    const tab2 = tab1 >= 0 ? entry.indexOf("\t", tab1 + 1) : -1
+    if (tab1 < 0 || tab2 < 0) return { ok: false, reason: "unexpected git apply --numstat output" }
+    const add = entry.slice(0, tab1)
+    const del = entry.slice(tab1 + 1, tab2)
+    if (add === "-" || del === "-") return { ok: false, reason: "binary patches are refused" }
+    const file = entry.slice(tab2 + 1)
+    if (file === "") {
+      const oldPath = parts[++i]
+      const newPath = parts[++i]
+      if (!oldPath || !newPath) return { ok: false, reason: "malformed rename in git apply --numstat" }
+      gitFiles.add(oldPath)
+      gitFiles.add(newPath)
+    } else {
+      gitFiles.add(file)
+    }
+  }
+  if (gitFiles.size === 0) return { ok: false, reason: "patch touches no files" }
+  const parsedSet = new Set(parsedFiles)
+  for (const f of gitFiles) {
+    if (!isAllowedTarget(f, kind) || !parsedSet.has(f)) {
+      return { ok: false, reason: `disallowed target file '${f}'` }
+    }
+  }
+
+  for (const f of parsedFiles) {
+    const full = join(realRepo, f)
+    if (existsSync(full) && lstatSync(full).isSymbolicLink()) {
+      return { ok: false, reason: `target file '${f}' is a symlink` }
+    }
+  }
+  return { ok: true }
+}
+
+function checkRepoAndPatch(realRepo: string, patch: string, files: string[]): { ok: true } | { ok: false; reason: string } {
+  const fetched = runGit(realRepo, ["fetch", "-q"], { timeout: FETCH_TIMEOUT_MS })
+  if (fetched.code !== 0) {
+    return { ok: false, reason: `git fetch failed: ${fetched.err.trim() || `exit ${fetched.code}`}` }
+  }
+
+  const originMain = runGit(realRepo, ["rev-parse", "--verify", "--quiet", "origin/main^{commit}"])
+  if (originMain.code !== 0 || !originMain.out.trim()) {
+    return { ok: false, reason: "origin/main not found; cannot verify repo is up to date" }
+  }
+
+  const upToDate = runGit(realRepo, ["merge-base", "--is-ancestor", "origin/main", "HEAD"])
+  if (upToDate.code !== 0) {
+    return { ok: false, reason: "HEAD is behind origin/main; pull or rebase before proposing a config change" }
+  }
+
+  const dirty = runGit(realRepo, ["status", "--porcelain", "--", ...files])
+  if (dirty.code !== 0) return { ok: false, reason: `git status failed: ${dirty.err.trim()}` }
+  if (dirty.out.trim()) {
+    return { ok: false, reason: `working tree is dirty for target file(s): ${files.join(", ")}` }
+  }
+
+  const check = runGit(realRepo, ["apply", "--check"], { input: patch })
+  if (check.code !== 0) {
+    return { ok: false, reason: `patch does not apply cleanly: ${check.err.trim() || `exit ${check.code}`}` }
+  }
+
+  return { ok: true }
+}
+
+function journalRefused(db: Database, session: string, reason: string, data: Record<string, unknown>, now = Date.now()): void {
+  upsertSession(db, { id: session, tool: "unknown" })
+  append(db, { session_id: session, event: "config.refused", outcome: "deny", reason, data, time: now })
+}
+
+function loadRequest(db: Database, requestId: string): StoredConfigRequest | null {
+  const raw = getMeta(db, configRequestKey(requestId))
+  if (!raw) return null
+  try {
+    return JSON.parse(raw) as StoredConfigRequest
+  } catch {
+    return null
+  }
+}
+
+function verifyRequestDigest(db: Database, req: StoredConfigRequest): { ok: true } | { ok: false; reason: string } {
+  const expectedReview = formatReview(req.why, req.patch)
+  const actualDigest = sha256(expectedReview)
+  if (actualDigest !== req.digest || req.review !== expectedReview) {
+    return { ok: false, reason: "digest mismatch: patch or review changed after request was created" }
+  }
+  const jRow = db
+    .query("select event, prompt_text, data_json from journal where seq = ?")
+    .get(req.reviewSeq) as { event: string; prompt_text: string | null; data_json: string | null } | null
+  if (!jRow || jRow.event !== "config.requested" || jRow.prompt_text !== expectedReview) {
+    return { ok: false, reason: "digest mismatch: stored request does not match journaled review" }
+  }
+  try {
+    const data = JSON.parse(jRow.data_json ?? "{}") as { digest?: string; request_id?: string }
+    if (data.digest !== actualDigest || data.request_id !== req.id) {
+      return { ok: false, reason: "digest mismatch: journal digest does not match request" }
+    }
+  } catch {
+    return { ok: false, reason: "digest mismatch: invalid journal record" }
+  }
+  return { ok: true }
+}
+
+function restoreTargetFiles(realRepo: string, files: string[], existedBefore: Map<string, boolean>): void {
+  runGit(realRepo, ["reset", "-q", "HEAD", "--", ...files])
+  const toCheckout = files.filter((f) => existedBefore.get(f))
+  if (toCheckout.length) runGit(realRepo, ["checkout", "-q", "--", ...toCheckout])
+  for (const f of files) {
+    if (!existedBefore.get(f)) rmSync(join(realRepo, f), { force: true })
+  }
+}
+
+export function requestConfig(
+  db: Database,
+  o: { session: string; repo: string; patch: string; why: string; now?: number },
+): ConfigRequestResult {
+  const now = o.now ?? Date.now()
+  const cleanWhy = o.why.trim().replace(/\r?\n/g, " ")
+  if (!cleanWhy) {
+    const reason = "why must not be empty"
+    journalRefused(db, o.session, reason, { phase: "request", repo: o.repo }, now)
+    return { ok: false, reason }
+  }
+
+  const resolved = resolveAllowedRepo(o.repo)
+  if (!resolved.ok) {
+    journalRefused(db, o.session, resolved.reason, { phase: "request", repo: o.repo }, now)
+    return resolved
+  }
+
+  const parsed = validatePatch(o.patch, resolved.kind)
+  if (!parsed.ok) {
+    journalRefused(db, o.session, parsed.reason, { phase: "request", repo: resolved.realRepo }, now)
+    return parsed
+  }
+
+  const numstat = checkNumstatAndSymlinks(resolved.realRepo, o.patch, resolved.kind, parsed.files)
+  if (!numstat.ok) {
+    journalRefused(db, o.session, numstat.reason, { phase: "request", repo: resolved.realRepo, files: parsed.files }, now)
+    return numstat
+  }
+
+  const checked = checkRepoAndPatch(resolved.realRepo, o.patch, parsed.files)
+  if (!checked.ok) {
+    journalRefused(db, o.session, checked.reason, { phase: "request", repo: resolved.realRepo, files: parsed.files }, now)
+    return checked
+  }
+
+  const review = formatReview(cleanWhy, o.patch)
+  const digest = sha256(review)
+  const requestId = ulid(now)
+
+  db.transaction(() => {
+    upsertSession(db, { id: o.session, tool: "unknown" })
+    const reviewSeq = append(db, {
+      session_id: o.session,
+      event: "config.requested",
+      outcome: "allow",
+      prompt_text: review,
+      verbatim: true,
+      data: {
+        request_id: requestId,
+        repo: resolved.realRepo,
+        files: parsed.files,
+        digest,
+        why: cleanWhy,
+      },
+      time: now,
+    })
+    const stored: StoredConfigRequest = {
+      id: requestId,
+      session: o.session,
+      repo: resolved.realRepo,
+      repoKind: resolved.kind,
+      files: parsed.files,
+      why: cleanWhy,
+      patch: o.patch,
+      review,
+      digest,
+      reviewSeq,
+      state: "open",
+      createdAt: now,
+    }
+    setMeta(db, configRequestKey(requestId), JSON.stringify(stored))
+  }).immediate()
+
+  return { ok: true, requestId, digest8: digest.slice(0, 8), review }
+}
+
+export function applyConfig(
+  db: Database,
+  o: { requestId: string; session: string; now?: number },
+): ConfigApplyResult {
+  const now = o.now ?? Date.now()
+  const req = loadRequest(db, o.requestId)
+  if (!req) {
+    const reason = "unknown request"
+    journalRefused(db, o.session, reason, { phase: "apply", request_id: o.requestId }, now)
+    return { ok: false, reason }
+  }
+  if (req.state !== "open") {
+    const reason = `request is ${req.state}`
+    journalRefused(db, o.session, reason, { phase: "apply", request_id: req.id, state: req.state }, now)
+    return { ok: false, reason }
+  }
+
+  const verified = verifyRequestDigest(db, req)
+  if (!verified.ok) {
+    journalRefused(db, o.session, verified.reason, { phase: "apply", request_id: req.id }, now)
+    return verified
+  }
+
+  const target = configTarget(req.id, req.digest)
+  const tokenId = holds(db, { kind: "merge", session: o.session, target, now })
+  if (!tokenId) {
+    const reason = "no valid grant for this request"
+    journalRefused(db, o.session, reason, { phase: "apply", request_id: req.id, digest: req.digest }, now)
+    return { ok: false, reason }
+  }
+
+  const resolved = resolveAllowedRepo(req.repo)
+  if (!resolved.ok) {
+    journalRefused(db, o.session, resolved.reason, { phase: "apply", request_id: req.id }, now)
+    return resolved
+  }
+
+  const parsed = validatePatch(req.patch, resolved.kind)
+  if (!parsed.ok) {
+    journalRefused(db, o.session, parsed.reason, { phase: "apply", request_id: req.id }, now)
+    return parsed
+  }
+
+  const numstat = checkNumstatAndSymlinks(resolved.realRepo, req.patch, resolved.kind, parsed.files)
+  if (!numstat.ok) {
+    journalRefused(db, o.session, numstat.reason, { phase: "apply", request_id: req.id }, now)
+    return numstat
+  }
+
+  const checked = checkRepoAndPatch(resolved.realRepo, req.patch, parsed.files)
+  if (!checked.ok) {
+    journalRefused(db, o.session, checked.reason, { phase: "apply", request_id: req.id }, now)
+    return checked
+  }
+
+  if (!consume(db, tokenId, now)) {
+    const reason = "grant already used or expired"
+    journalRefused(db, o.session, reason, { phase: "apply", request_id: req.id, token_id: tokenId }, now)
+    return { ok: false, reason }
+  }
+
+  const fail = (reason: string): ConfigApplyResult => {
+    setMeta(db, configRequestKey(req.id), JSON.stringify({ ...req, state: "failed" }))
+    journalRefused(db, o.session, reason, { phase: "apply", request_id: req.id, token_id: tokenId }, now)
+    return { ok: false, reason }
+  }
+
+  const prevHead = runGit(resolved.realRepo, ["rev-parse", "HEAD"]).out.trim()
+  const existedBefore = new Map(parsed.files.map((f) => [f, existsSync(join(resolved.realRepo, f))]))
+
+  const applied = runGit(resolved.realRepo, ["apply"], { input: req.patch })
+  if (applied.code !== 0) {
+    restoreTargetFiles(resolved.realRepo, parsed.files, existedBefore)
+    return fail(`git apply failed: ${applied.err.trim() || `exit ${applied.code}`}`)
+  }
+
+  const staged = runGit(resolved.realRepo, ["add", "-A", "--", ...parsed.files])
+  if (staged.code !== 0) {
+    restoreTargetFiles(resolved.realRepo, parsed.files, existedBefore)
+    return fail(`git add failed: ${staged.err.trim() || `exit ${staged.code}`}`)
+  }
+
+  const digest8 = req.digest.slice(0, 8)
+  const shortWhy = req.why.trim().replace(/\s+/g, " ").slice(0, 60).trim()
+  const commitMsg = `config: ${shortWhy} (approved by Alex via config_apply ${digest8})`
+
+  const hasName = runGit(resolved.realRepo, ["config", "user.name"]).out.trim().length > 0
+  const hasEmail = runGit(resolved.realRepo, ["config", "user.email"]).out.trim().length > 0
+  const identityArgs =
+    hasName && hasEmail ? [] : ["-c", "user.name=harness", "-c", "user.email=harness@localhost"]
+
+  const committed = runGit(resolved.realRepo, [...identityArgs, "commit", "-q", "-m", commitMsg, "--", ...parsed.files])
+  if (committed.code !== 0) {
+    restoreTargetFiles(resolved.realRepo, parsed.files, existedBefore)
+    return fail(`git commit failed: ${committed.err.trim() || `exit ${committed.code}`}`)
+  }
+
+  const sha = runGit(resolved.realRepo, ["rev-parse", "HEAD"]).out.trim()
+  const pushed = runGit(resolved.realRepo, ["push", "origin", "HEAD:main"])
+  if (pushed.code !== 0) {
+    if (prevHead) runGit(resolved.realRepo, ["reset", "--soft", prevHead])
+    restoreTargetFiles(resolved.realRepo, parsed.files, existedBefore)
+    return fail(`git push failed: ${pushed.err.trim() || `exit ${pushed.code}`}`)
+  }
+
+  const remote = runGit(resolved.realRepo, ["remote", "get-url", "origin"]).out.trim()
+  const url = githubCommitUrl(remote, sha)
+
+  db.transaction(() => {
+    setMeta(db, configRequestKey(req.id), JSON.stringify({ ...req, state: "applied" }))
+    upsertSession(db, { id: o.session, tool: "unknown" })
+    append(db, {
+      session_id: o.session,
+      event: "config.applied",
+      outcome: "allow",
+      data: {
+        request_id: req.id,
+        repo: resolved.realRepo,
+        files: parsed.files,
+        digest: req.digest,
+        sha,
+        url,
+        token_id: tokenId,
+      },
+      time: now,
+    })
+  }).immediate()
+
+  return { ok: true, sha, url }
+}
+
+export async function handleConfigApply(
+  server: Server | undefined,
+  db: Database,
+  o: { session: string; requestId: string; now?: number },
+): Promise<ConfigApplyToolResult> {
+  const now = o.now ?? Date.now()
+  const req = loadRequest(db, o.requestId)
+  if (!req) {
+    const reason = "unknown request"
+    journalRefused(db, o.session, reason, { phase: "apply", request_id: o.requestId }, now)
+    return { ok: false, reason }
+  }
+  if (req.state !== "open") {
+    const reason = `request is ${req.state}`
+    journalRefused(db, o.session, reason, { phase: "apply", request_id: req.id, state: req.state }, now)
+    return { ok: false, reason }
+  }
+
+  const verified = verifyRequestDigest(db, req)
+  if (!verified.ok) {
+    journalRefused(db, o.session, verified.reason, { phase: "apply", request_id: req.id }, now)
+    return verified
+  }
+
+  const target = configTarget(req.id, req.digest)
+  const digest8 = req.digest.slice(0, 8)
+  const question = `${req.review.trimEnd()}\n\nOne-time grant, valid 2 min, to apply config change ${digest8}`
+
+  if (!holds(db, { kind: "merge", session: o.session, target, now })) {
+    const clientName = server?.getClientVersion()?.name
+    if (questionToolClient(clientName)) {
+      const claude = /^claude/i.test(clientName ?? "")
+      return createQuestionOffer(db, {
+        session: o.session,
+        kind: "merge",
+        target,
+        header: "Apply config",
+        question,
+        options: [
+          { label: "Yes, apply", description: "Applies, commits, and pushes this config change once, now." },
+          { label: "No", description: "Nothing runs." },
+        ],
+        ...(claude ? { multiSelect: false as const } : {}),
+        message: claude
+          ? "Pass `questions` verbatim to AskUserQuestion, then call config_apply again with the same request_id."
+          : "Pass `questions` verbatim to the question tool, then call config_apply again with the same request_id.",
+        now,
+      })
+    }
+
+    const res = await elicitConfirm(server, question, "Yes, apply")
+    if (res.status === "unsupported") {
+      return { ok: false, reason: "no grant for this request: client does not support elicitation" }
+    }
+    if (res.status === "failed") {
+      upsertSession(db, { id: o.session, tool: "unknown" })
+      append(db, {
+        session_id: o.session,
+        event: "elicit.failed",
+        outcome: "deny",
+        reason: res.error,
+        data: { action: "config-apply", target, ...(res.response ? { response: res.response } : {}), message: res.message },
+      })
+      journalRefused(db, o.session, res.error, { phase: "apply", request_id: req.id })
+      return { ok: false, reason: res.error }
+    }
+    if (res.status === "declined") {
+      upsertSession(db, { id: o.session, tool: "unknown" })
+      append(db, {
+        session_id: o.session,
+        event: "elicit.declined",
+        outcome: "deny",
+        reason: res.reason,
+        data: { action: "config-apply", target, response: res.response, message: res.message },
+      })
+      journalRefused(db, o.session, "declined", { phase: "apply", request_id: req.id })
+      return { ok: false, reason: "Alex said No. Nothing was done." }
+    }
+
+    const gNow = Date.now()
+    const latest = loadRequest(db, req.id)
+    if (!latest || latest.state !== "open") {
+      const reason = `request is ${latest?.state ?? "unknown"}`
+      journalRefused(db, o.session, reason, { phase: "apply", request_id: req.id }, gNow)
+      return { ok: false, reason }
+    }
+    const latestVerified = verifyRequestDigest(db, latest)
+    if (!latestVerified.ok) {
+      journalRefused(db, o.session, latestVerified.reason, { phase: "apply", request_id: req.id }, gNow)
+      return latestVerified
+    }
+
+    const cmd = grant(
+      db,
+      { channel: "elicit", session: o.session, isRootSession: true, text: res.message, now: gNow },
+      res.message,
+      gNow,
+      { kind: "merge", target, message: res.message },
+    )
+    if (cmd.kind !== "grant") {
+      const reason = "grant was not recorded"
+      journalRefused(db, o.session, reason, { phase: "apply", request_id: req.id }, gNow)
+      return { ok: false, reason }
+    }
+  }
+
+  return applyConfig(db, { requestId: req.id, session: o.session, now: o.now })
+}

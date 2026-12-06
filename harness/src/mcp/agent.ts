@@ -19,6 +19,7 @@ import type { Gh, Git } from "../worktree/merge.ts"
 import { wrapUp } from "../policies/wrapup.ts"
 import { query, REPORTS } from "./query.ts"
 import { elicitGrant, offerHarnessApply, questionToolClient } from "./confirm.ts"
+import { handleConfigApply, requestConfig } from "../proof/config-apply.ts"
 
 type Args = Record<string, unknown>
 interface Ctx {
@@ -307,6 +308,44 @@ export const TOOLS: Tool[] = [
       }
       return viaFresh("proof/apply.ts", "apply", { requestId, cwd })
     },
+  },
+  {
+    name: "config_request",
+    description:
+      "Propose a unified diff (git format) for a protected config file (`opencode.json`/`opencode.jsonc` at the root of ~/.config/opencode, or `settings*.json` at the root of ~/.claude). Refuses other files, added/removed lines containing 'harness', dirty target files, repos behind origin/main, or patches that do not apply. Returns `{ ok, requestId, digest8, review }`. Show Alex the review, then call `config_apply` with `request_id`.",
+    inputSchema: schema(
+      {
+        repo: { type: "string", description: "Path to ~/.config/opencode or ~/.claude" },
+        patch: { type: "string", description: "Unified diff (git format) to apply" },
+        why: { type: "string", description: "Short reason for the change, shown first to Alex" },
+      },
+      ["repo", "patch", "why"],
+    ),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    run: (a, c) =>
+      requestConfig(c.db, {
+        session: c.session,
+        repo: str(a, "repo", true),
+        patch: str(a, "patch", true),
+        why: str(a, "why", true),
+      }),
+  },
+  {
+    name: "config_apply",
+    description:
+      "Apply an approved config change from `config_request`. Call directly after `config_request`. In Claude Code and OpenCode the first call returns `questions` to pass verbatim to `AskUserQuestion` / `question`, then call `config_apply` again with the same `request_id`. Other clients use MCP elicitation. On grant, applies the diff, commits, and pushes to `origin HEAD:main`.",
+    inputSchema: schema(
+      {
+        request_id: { type: "string", description: "Id from config_request" },
+      },
+      ["request_id"],
+    ),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    run: (a, c) =>
+      handleConfigApply(c.server, c.db, {
+        session: c.session,
+        requestId: str(a, "request_id", true),
+      }),
   },
   {
     name: "jobs_status",
