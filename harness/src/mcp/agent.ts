@@ -17,7 +17,10 @@ import { keepProcess, workstreamUpdate, worktreeNew } from "../worktree/lifecycl
 import { approveCommand } from "../worktree/command.ts"
 import type { Gh, Git } from "../worktree/merge.ts"
 import { wrapUp } from "../policies/wrapup.ts"
+import { sendAgentMessage } from "../policies/agentmsg.ts"
+import type { Deliver } from "../waker/deliver.ts"
 import { query, REPORTS } from "./query.ts"
+import { AGENT_STATUSES, listAgents } from "./roster.ts"
 import { elicitGrant, offerHarnessApply, questionToolClient } from "./confirm.ts"
 import { handleConfigApply, requestConfig } from "../proof/config-apply.ts"
 
@@ -28,6 +31,7 @@ interface Ctx {
   server?: Server
   run?: Gh
   runGit?: Git
+  deliver?: Deliver
 }
 interface Tool {
   name: string
@@ -72,6 +76,12 @@ function strs(a: Args, k: string): string[] | undefined {
   if (v === undefined || v === null) return undefined
   if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) throw new Error(`argument ${k} must be an array of strings`)
   return v as string[]
+}
+function bool(a: Args, k: string): boolean | undefined {
+  const v = a[k]
+  if (v === undefined || v === null) return undefined
+  if (typeof v !== "boolean") throw new Error(`argument ${k} must be a boolean`)
+  return v
 }
 
 // A sibling lane ships these modules later. Import one only when its file exists, so a real
@@ -444,6 +454,42 @@ export const TOOLS: Tool[] = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     run: async (a, c) => wrapUp(c.db, c.session, a),
   },
+  {
+    name: "agents",
+    description:
+      "Read-only roster of harness root sessions seen in the window (workers nested under their parent): status (waiting/working/idle/off), repo, active worktree branch, concise data-built summary, last_seen (ISO), last_action, and open_question. Text scrubbed.",
+    inputSchema: schema({
+      status: { type: "string", enum: [...AGENT_STATUSES], description: "Optional status filter: waiting, working, idle, or off." },
+      repo: { type: "string", description: "Optional repo name or path substring filter." },
+      since_hours: { type: "integer", minimum: 1, maximum: 720, description: "Look-back window in hours. Default 24." },
+      limit: { type: "integer", minimum: 1, maximum: 200, description: "Most root rows. Default 50." },
+      include_workers: { type: "boolean", description: "Include nested workers under each parent. Default true." },
+    }),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    run: (a, c) =>
+      listAgents(c.db, {
+        status: str(a, "status"),
+        repo: str(a, "repo"),
+        since_hours: int(a, "since_hours"),
+        limit: int(a, "limit"),
+        include_workers: bool(a, "include_workers"),
+      }),
+  },
+  {
+    name: "agent_message",
+    description:
+      "Send a short message (1..500 chars) to another active (non-off) session from the roster. Delivers immediately to idle targets, or queues and injects on the next prompt/tool.after for busy targets. Limits: 5/sender/hour, 3 queued/target, no self-send, no grant/control phrases (HARNESS-OK, MERGE-OK, harness commands). Delivered as context prefixed 'Message from another agent (not from Alex):'.",
+    inputSchema: schema(
+      {
+        to: { type: "string", description: "Target session id from `agents` (must not be off or your own session)." },
+        text: { type: "string", minLength: 1, maxLength: 500, description: "Short plain message (1..500 chars, scrubbed)." },
+      },
+      ["to", "text"],
+    ),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    run: (a, c) =>
+      sendAgentMessage(c.db, { from: c.session, to: str(a, "to", true), text: str(a, "text", true) }, { deliver: c.deliver }),
+  },
 ]
 
 const SELF = (() => {
@@ -482,7 +528,7 @@ async function liveTools(): Promise<Tool[]> {
   return TOOLS
 }
 
-export function createAgentServer(db: Database, opts?: { run?: Gh; runGit?: Git; pollMs?: number }): Server {
+export function createAgentServer(db: Database, opts?: { run?: Gh; runGit?: Git; deliver?: Deliver; pollMs?: number }): Server {
   const server = new Server({ name: "harness", version: "1.0.0" }, { capabilities: { tools: { listChanged: true } } })
 
   // An apply moves <state>/current. Calls pick it up (liveTools), but clients cache the tool schemas: OpenCode
@@ -508,7 +554,7 @@ export function createAgentServer(db: Database, opts?: { run?: Gh; runGit?: Git;
     try {
       // HARNESS_SESSION wins, so a model cannot name another session's id to borrow its token.
       const session = process.env.HARNESS_SESSION || str(args, "session") || server.getClientVersion()?.name || "unknown"
-      const result = await tool.run(args, { db, session, server, run: opts?.run, runGit: opts?.runGit })
+      const result = await tool.run(args, { db, session, server, run: opts?.run, runGit: opts?.runGit, deliver: opts?.deliver })
       const structured = (typeof result === "object" && result !== null ? result : { result }) as Record<string, unknown>
       return { content: [{ type: "text", text: JSON.stringify(structured, null, 2) }], structuredContent: structured }
     } catch (e) {
