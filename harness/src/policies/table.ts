@@ -11,6 +11,7 @@ import { guardPagePort } from "./pageport.ts"
 import { guardPoll } from "./poll.ts"
 import { guardPrBody } from "./prbody.ts"
 import { guardSpawn } from "./spawn.ts"
+import { guardTurnBudget } from "./turnbudget.ts"
 import type { Env, Out } from "./util.ts"
 import { guardPush, recordWorker } from "./worker.ts"
 import { guardWorktree } from "./worktree.ts"
@@ -49,6 +50,12 @@ export const GUARDS: Guard[] = [
     kinds: ["other"],
     rules: ["recursive-delete", "merge-in-shell", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "local-iac", "long-wait", "opaque-exec", "push-gate", "pr-body", "main-checkout-write", "page-port"],
     run: guardExecute,
+  },
+  {
+    name: "turn-budget",
+    kinds: ["shell", "edit", "read", "subagent", "question", "todo", "browse", "fetch", "harness", "external-write", "mcp", "other"],
+    rules: ["turn-budget"],
+    run: guardTurnBudget,
   },
 ]
 

@@ -46,6 +46,7 @@ export const RULES: Rule[] = [
   rule("spawn-lane", "tool.before", "worker", "9"), // Alex 2026-12-04: a worker spawns only on the cheap lane
   rule("egress", "tool.before", "egress", "9", "advise"), // advisory only (D62)
   rule("page-port", "tool.before", "pageport", "9"), // agents never reach the page (D61)
+  rule("turn-budget", "tool.before", "turnbudget", "9"), // Alex 2026-12-06: cap root-turn tool calls (warn at 80%, deny work tools at 100%)
   rule("compact-state", "session.start", "compact", "9", "inject"), // D65
   also(rule("inject-ui", "tool.before", "inject", "7", "inject"), "tool.after"), // OpenCode injects after the edit
   also(rule("inject-coding", "tool.before", "inject", "7", "inject"), "tool.after"),
