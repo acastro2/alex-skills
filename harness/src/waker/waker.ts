@@ -3,9 +3,8 @@ import { getMeta, setMeta } from "../ledger/db.ts"
 import { append } from "../ledger/journal.ts"
 import { mode } from "../ledger/registry.ts"
 import { ulid } from "../ledger/ulid.ts"
-import { endSessionProcesses } from "../policies/processes.ts"
 import { capSessions } from "../policies/cgroup.ts"
-import { ABORT_AFTER_MS, THROTTLE_MS, abortRequest, nudgedRecently, recordStale, staleText, staleWorkers } from "../policies/staleworker.ts"
+import { ABORT_AFTER_MS, MAX_NUDGES, THROTTLE_MS, abortOpenCodeWorker, escalatedText, recordStale, staleNudges, staleText, staleWorkers } from "../policies/staleworker.ts"
 import { land, spawnGit } from "../worktree/lifecycle.ts"
 import { deliver as realDeliver, run, type Deliver, type Runner } from "./deliver.ts"
 
@@ -170,8 +169,9 @@ function parentIdle(db: Database, parent: string, now: number): boolean {
   return !last || last.event === "stop" || last.time < now - PARENT_IDLE_MS
 }
 
-// Stale background workers (stale-worker): nudge an idle parent, and abort an orphaned OpenCode child.
-// Claude Code agents are never killed from outside; their shells die at the parent's session.end.
+// Stale background workers (stale-worker): nudge an idle parent at most twice, escalate on the third due
+// nudge, and abort an orphaned OpenCode child. Claude Code agents are never killed from outside; their shells
+// die at the parent's session.end.
 async function staleWorkerWake(db: Database, send: Deliver, runCmd: Runner, now: number): Promise<void> {
   const m = mode(db, "stale-worker")
   if (m === "off") return
@@ -180,23 +180,21 @@ async function staleWorkerWake(db: Database, send: Deliver, runCmd: Runner, now:
       if (w.tool !== "opencode" || m === "advise" || now - w.idleSince < ABORT_AFTER_MS) continue
       const tries = db.query("select outcome, time from journal where event = 'worker.aborted' and json_extract(data_json, '$.worker_id') = ?").all(w.id) as { outcome: string; time: number }[]
       if (tries.some((t) => t.outcome === "ok") || tries.length >= 3 || tries.some((t) => t.time > now - THROTTLE_MS)) continue
-      const r = await runCmd(abortRequest(w.session))
-      append(db, {
-        session_id: w.parent,
-        time: now,
-        event: "worker.aborted",
-        rule_id: "stale-worker",
-        outcome: r.code === 0 ? "ok" : "failed",
-        reason: r.code === 0 ? undefined : r.stderr.trim().slice(0, 200) || r.stdout.trim().slice(0, 200),
-        data: { worker_id: w.id, worker_session: w.session, idle_since: w.idleSince, via: "opencode api" },
-      })
-      if (r.code === 0) {
-        db.query("update sessions set ended_at = ? where id = ? and ended_at is null").run(now, w.session)
-        await endSessionProcesses(db, w.session, now, false) // the waker is a daemon: its parent is not an agent
-      }
+      await abortOpenCodeWorker(db, w, runCmd, now)
       continue
     }
-    if (nudgedRecently(db, w.id, now) || !parentIdle(db, w.parent, now)) continue
+    const { count, escalated, recent } = staleNudges(db, w.id, w.idleSince, now)
+    if (escalated || recent || !parentIdle(db, w.parent, now)) continue
+    if (count >= MAX_NUDGES) {
+      if (m === "advise") {
+        recordStale(db, w, now, "advise", "waker", undefined, { escalated: true })
+        continue
+      }
+      const stopped = w.tool === "opencode" ? await abortOpenCodeWorker(db, w, runCmd, now) : false
+      const r = await send({ session: w.parent, tool: sessionTool(db, w.parent), kind: "worker.stale", text: escalatedText(w, stopped) })
+      recordStale(db, w, now, r.ok ? "escalated" : "failed", "waker", undefined, r.ok ? { escalated: true } : undefined)
+      continue
+    }
     if (m === "advise") {
       recordStale(db, w, now, "advise", "waker")
       continue

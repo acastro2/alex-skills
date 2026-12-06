@@ -18,6 +18,7 @@ import { wrappedThisTurn } from "./wrapup.ts"
 
 export const RULE = "stale-worker"
 export const THROTTLE_MS = 30 * 60_000 // one nudge per worker per 30 min
+export const MAX_NUDGES = 2 // escalate on the next due nudge after 2 nudges
 export const ABORT_AFTER_MS = 60 * 60_000 // OpenCode only: stale this long and the parent ended
 const LOOKBACK_MS = 24 * 3600_000
 const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -31,7 +32,7 @@ export const agentOf = (ev: HarnessEvent): string | undefined => (ev as HarnessE
 
 export function staleMs(): number {
   const n = Number(process.env.HARNESS_STALE_WORKER_MIN)
-  return (Number.isFinite(n) && n > 0 ? n : 15) * 60_000
+  return (Number.isFinite(n) && n > 0 ? n : 8) * 60_000
 }
 
 const ulidTime = (id: string): number => [...id.slice(0, 10)].reduce((t, c) => t * 32 + Math.max(0, ULID_ALPHABET.indexOf(c)), 0)
@@ -275,18 +276,123 @@ export function fillText(db: Database, w: StaleWorker, now: number): StaleWorker
 export const interruptPath = (session: string) => `/api/session/${encodeURIComponent(session)}/interrupt?resume=false`
 export const abortRequest = (session: string): string[] => ["opencode", "api", "post", interruptPath(session)]
 
+const stopText = (w: StaleWorker): string =>
+  w.tool === "opencode" ? `the shell command \`opencode api post "${interruptPath(w.session)}"\`` : `TaskStop with {"task_id": "${w.session}"}`
+
 export function staleText(w: StaleWorker): string {
-  const stop = w.tool === "opencode" ? `the shell command \`opencode api post "${interruptPath(w.session)}"\`` : `TaskStop with {"task_id": "${w.session}"}`
-  return `Worker ${shortId(w.session)} (${w.goal}) has been idle since ${hhmm(w.idleSince)}${w.waiting}. Stop it with ${stop}, or say why it stays.`
+  return `Worker ${shortId(w.session)} (${w.goal}) has been idle since ${hhmm(w.idleSince)}${w.waiting}. Stop it with ${stopText(w)}, or say why it stays.`
 }
 
-// ---- throttle and journal ----
+export function escalatedText(w: StaleWorker, stopped: boolean): string {
+  if (stopped) {
+    return `Worker ${shortId(w.session)} (${w.goal}) was idle since ${hhmm(w.idleSince)} and did not answer ${MAX_NUDGES} nudges. The harness stopped it. Retry it or drop it.`
+  }
+  return `Worker ${shortId(w.session)} (${w.goal}) is dead since ${hhmm(w.idleSince)}: ${MAX_NUDGES} nudges, no answer. Stop it with ${stopText(w)} and retry or drop it. No more nudges.`
+}
+
+// ---- throttle, abort, and journal ----
+
+export type CmdResult = { code: number; stdout: string; stderr: string }
+export type AsyncRunner = (cmd: string[]) => Promise<CmdResult>
+export type SyncRunner = (cmd: string[]) => CmdResult
+
+function runSyncDefault(cmd: string[]): CmdResult {
+  try {
+    // Tight cap so a hung local API call never blows the hook's 2500 ms fail-open budget.
+    const p = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe", timeout: 1500 })
+    return {
+      code: p.exitCode ?? 1,
+      stdout: p.stdout ? p.stdout.toString() : "",
+      stderr: p.stderr ? p.stderr.toString() : "",
+    }
+  } catch (e: any) {
+    return { code: 1, stdout: "", stderr: String(e?.message ?? e) }
+  }
+}
 
 export function nudgedRecently(db: Database, workerId: string, now: number): boolean {
   return !!q1(db, "select 1 as x from journal where event = 'worker.stale' and time > ? and coalesce(outcome, '') != 'failed' and json_extract(data_json, '$.worker_id') = ? limit 1", now - THROTTLE_MS, workerId)
 }
 
-export function recordStale(db: Database, w: StaleWorker, now: number, outcome: string, via: string, turn?: number): void {
+export function staleNudges(db: Database, workerId: string, idleSince: number, now: number): { count: number; escalated: boolean; recent: boolean } {
+  const rows = db
+    .query(
+      "select outcome, time, data_json from journal where event = 'worker.stale' and time > ? and coalesce(outcome, '') != 'failed' and json_extract(data_json, '$.worker_id') = ?",
+    )
+    .all(idleSince, workerId) as { outcome: string | null; time: number; data_json: string | null }[]
+  let escalated = false
+  let recent = false
+  const cutoff = now - THROTTLE_MS
+  for (const r of rows) {
+    if (r.time > cutoff) recent = true
+    if (r.outcome === "escalated" || (r.data_json && JSON.parse(r.data_json)?.escalated === true)) escalated = true
+  }
+  return { count: rows.length, escalated, recent }
+}
+
+function abortedSince(db: Database, workerId: string, idleSince: number): boolean {
+  return !!q1(
+    db,
+    "select 1 as x from journal where event = 'worker.aborted' and outcome = 'ok' and time > ? and json_extract(data_json, '$.worker_id') = ? limit 1",
+    idleSince,
+    workerId,
+  )
+}
+
+function recordAbortResult(db: Database, w: StaleWorker, now: number, r: CmdResult): boolean {
+  append(db, {
+    session_id: w.parent,
+    time: now,
+    event: "worker.aborted",
+    rule_id: RULE,
+    outcome: r.code === 0 ? "ok" : "failed",
+    reason: r.code === 0 ? undefined : r.stderr.trim().slice(0, 200) || r.stdout.trim().slice(0, 200),
+    data: { worker_id: w.id, worker_session: w.session, idle_since: w.idleSince, via: "opencode api" },
+  })
+  if (r.code === 0) {
+    db.query("update sessions set ended_at = ? where id = ? and ended_at is null").run(now, w.session)
+    return true
+  }
+  return false
+}
+
+export async function abortOpenCodeWorker(db: Database, w: StaleWorker, runCmd: AsyncRunner, now: number): Promise<boolean> {
+  if (abortedSince(db, w.id, w.idleSince)) return true
+  let r: CmdResult
+  try {
+    r = await runCmd(abortRequest(w.session))
+  } catch (e: any) {
+    r = { code: 1, stdout: "", stderr: String(e?.message ?? e) }
+  }
+  const ok = recordAbortResult(db, w, now, r)
+  if (ok) await endSessionProcesses(db, w.session, now, false) // outside the worker's agent: never sweep
+  return ok
+}
+
+function abortOpenCodeWorkerSync(db: Database, w: StaleWorker, runCmd: SyncRunner, now: number): boolean {
+  if (abortedSince(db, w.id, w.idleSince)) return true
+  let r: CmdResult
+  try {
+    r = runCmd(abortRequest(w.session))
+  } catch (e: any) {
+    r = { code: 1, stdout: "", stderr: String(e?.message ?? e) }
+  }
+  const ok = recordAbortResult(db, w, now, r)
+  if (ok && q1(db, "select 1 as x from processes where session_id = ? and ended_at is null limit 1", w.session)) {
+    void endSessionProcesses(db, w.session, now, false).catch(() => {})
+  }
+  return ok
+}
+
+export function recordStale(
+  db: Database,
+  w: StaleWorker,
+  now: number,
+  outcome: string,
+  via: string,
+  turn?: number,
+  extra?: Record<string, unknown>,
+): void {
   append(db, {
     session_id: w.parent,
     turn,
@@ -294,7 +400,7 @@ export function recordStale(db: Database, w: StaleWorker, now: number, outcome: 
     event: "worker.stale",
     rule_id: RULE,
     outcome,
-    data: { worker_id: w.id, worker_session: w.session, idle_since: w.idleSince, via },
+    data: { worker_id: w.id, worker_session: w.session, idle_since: w.idleSince, via, ...extra },
   })
 }
 
@@ -302,7 +408,7 @@ export function recordStale(db: Database, w: StaleWorker, now: number, outcome: 
 
 // prompt and tool.after reach the parent's context on both tools. A stop does not: Claude ignores context
 // on an allowed stop, and OpenCode only sends the deny text. The waker covers a parent that is idle.
-export function staleInjections(env: Env): Injection[] {
+export function staleInjections(env: Env, runCmd: SyncRunner = runSyncDefault): Injection[] {
   const { db, ev } = env
   if (!ev.session || agentOf(ev) || (ev.event !== "prompt" && ev.event !== "tool.after")) return []
   if (wrappedThisTurn(db, ev.session, env.turn)) return []
@@ -310,8 +416,15 @@ export function staleInjections(env: Env): Injection[] {
   if (m === "off") return []
   const out: Injection[] = []
   for (const w of staleWorkers(db, ev.time, ev.session, false)) {
-    if (nudgedRecently(db, w.id, ev.time)) continue
+    const { count, escalated, recent } = staleNudges(db, w.id, w.idleSince, ev.time)
+    if (escalated || recent) continue
     const full = fillText(db, w, ev.time)
+    if (count >= MAX_NUDGES) {
+      const stopped = m !== "advise" && full.tool === "opencode" ? abortOpenCodeWorkerSync(db, full, runCmd, ev.time) : false
+      recordStale(db, full, ev.time, m === "advise" ? "advise" : "escalated", "inject", env.turn, { escalated: true })
+      out.push({ ruleId: RULE, text: escalatedText(full, stopped), advise: m === "advise" })
+      continue
+    }
     recordStale(db, full, ev.time, m === "advise" ? "advise" : "inject", "inject", env.turn)
     out.push({ ruleId: RULE, text: staleText(full), advise: m === "advise" })
   }
