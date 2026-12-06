@@ -8,6 +8,7 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { command } from "../src/ledger/authority.ts"
 import { openLedger } from "../src/ledger/db.ts"
+import { seed } from "../src/ledger/registry.ts"
 import { apply, request } from "../src/proof/apply.ts"
 
 const ENV_KEYS = ["HARNESS_STATE_DIR", "HARNESS_CLAUDE_SETTINGS", "HARNESS_OPENCODE_PLUGINS", "HARNESS_NO_MCP"] as const
@@ -101,4 +102,48 @@ test("apply() leaves <state>/current unchanged when candidate install.ts exits 1
   expect(res.ok).toBe(false)
   if (!res.ok) expect(res.reason).toContain("install failed on purpose")
   expect(readlinkSync(cur)).toBe(prev)
+})
+
+test("apply() seeds and raises rule defaults from the applied tree's registry.ts", () => {
+  seed(db)
+  const sha = commit({
+    "harness/src/install.ts": "process.exit(0)\n",
+    "harness/src/ledger/registry.ts": [
+      "export const RULES = [",
+      '  { id: "turn-budget", event: "tool.before", module: "turnbudget", default_mode: "advise", ships_in: "9" },',
+      '  { id: "test-applied-rule", event: "tool.before", module: "test", default_mode: "inject", ships_in: "9" },',
+      "]",
+      "",
+    ].join("\n"),
+  })
+
+  const req = request(db, { session: "s1", sha, cwd: repo })
+  const grantRes = command(db, {
+    channel: "cli",
+    session: "s1",
+    isRootSession: true,
+    text: `HARNESS-OK ${req.sha8} ${req.digest8}`,
+  })
+  expect(grantRes.kind).toBe("grant")
+
+  const res = apply(db, { requestId: req.requestId, cwd: repo })
+  expect(res.ok).toBe(true)
+
+  const tb = db.query("select mode, default_mode from rules where id = 'turn-budget'").get() as {
+    mode: string
+    default_mode: string
+  } | null
+  expect(tb).toEqual({ mode: "advise", default_mode: "advise" })
+
+  const added = db.query("select mode, default_mode from rules where id = 'test-applied-rule'").get() as {
+    mode: string
+    default_mode: string
+  } | null
+  expect(added).toEqual({ mode: "inject", default_mode: "inject" })
+
+  const raisedRow = db.query("select data_json from journal where event = 'rules.raised'").get() as {
+    data_json: string
+  } | null
+  expect(raisedRow).not.toBeNull()
+  expect(JSON.parse(raisedRow!.data_json).rules).toContain("turn-budget")
 })

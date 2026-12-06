@@ -66,19 +66,22 @@ function known(id: string): Rule {
 // Which rules this build knows, as one short string. seed() runs on every ledger open, i.e. in every hook
 // process, and the whole `rules` scan it used to do cost ~5 ms there. A row deleted behind our back is not
 // caught by this; only a reset (tests, a fresh ledger) or a change to RULES is.
-const FINGERPRINT = (() => {
+function fingerprint(rules: Rule[]): string {
   let h = 0
-  for (const r of RULES) for (let i = 0; i < r.id.length; i++) h = (h * 31 + r.id.charCodeAt(i)) | 0
-  return `${RULES.length}:${h}`
-})()
+  for (const r of rules) for (let i = 0; i < r.id.length; i++) h = (h * 31 + r.id.charCodeAt(i)) | 0
+  return `${rules.length}:${h}`
+}
+
+const FINGERPRINT = fingerprint(RULES)
 
 // Inserts rows that are missing. Never updates a stored row, so any process may call it on start (D71).
-export function seed(db: Database): void {
-  if (getMeta(db, "rules_fingerprint") === FINGERPRINT) return // the common start: nothing to do, one indexed read
+export function seed(db: Database, rules: Rule[] = RULES): void {
+  const fp = rules === RULES ? FINGERPRINT : fingerprint(rules)
+  if (getMeta(db, "rules_fingerprint") === fp) return // the common start: nothing to do, one indexed read
   const have = new Set((db.query("select id from rules").all() as { id: string }[]).map((r) => r.id))
-  const missing = RULES.filter((r) => !have.has(r.id))
+  const missing = rules.filter((r) => !have.has(r.id))
   if (!missing.length) {
-    setMeta(db, "rules_fingerprint", FINGERPRINT)
+    setMeta(db, "rules_fingerprint", fp)
     return
   }
   const now = Date.now()
@@ -87,18 +90,18 @@ export function seed(db: Database): void {
   )
   db.transaction(() => {
     for (const r of missing) ins.run(r.id, r.event, r.module, r.default_mode, r.default_mode, r.ships_in, now)
-    setMeta(db, "rules_fingerprint", FINGERPRINT)
+    setMeta(db, "rules_fingerprint", fp)
   }).immediate()
 }
 
 // Moves a rule Alex never changed (mode == default_mode) to the code default; a mode he set is kept.
 // Only apply() calls this: a changed live mode needs his tap (D71). Returns the ids it changed.
-export function raiseDefaults(db: Database): string[] {
+export function raiseDefaults(db: Database, rules: Rule[] = RULES): string[] {
   const now = Date.now()
   const raise = db.query("update rules set mode = ?, default_mode = ?, updated_at = ? where id = ? and mode = default_mode and default_mode != ?")
   const changed: string[] = []
   db.transaction(() => {
-    for (const r of RULES) if (raise.run(r.default_mode, r.default_mode, now, r.id, r.default_mode).changes === 1) changed.push(r.id)
+    for (const r of rules) if (raise.run(r.default_mode, r.default_mode, now, r.id, r.default_mode).changes === 1) changed.push(r.id)
   }).immediate()
   return changed
 }

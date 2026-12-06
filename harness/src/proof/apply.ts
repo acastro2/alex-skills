@@ -6,7 +6,7 @@ import { basename, dirname, join } from "node:path"
 import { consume, holds, requestApply } from "../ledger/authority.ts"
 import { getMeta, setMeta } from "../ledger/db.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
-import { raiseDefaults, seed } from "../ledger/registry.ts"
+import { RULES, type Rule, raiseDefaults, seed } from "../ledger/registry.ts"
 import { ulid } from "../ledger/ulid.ts"
 import { git } from "./verify.ts"
 
@@ -77,6 +77,29 @@ function installArgs(): string[] {
 function installedInstaller(): string {
   const cur = join(stateDir(), "current", "harness", "src", "install.ts")
   return existsSync(cur) ? cur : join(import.meta.dir, "..", "install.ts")
+}
+
+function appliedRules(dir: string): Rule[] | null {
+  const reg = join(dir, "harness", "src", "ledger", "registry.ts")
+  if (!existsSync(reg)) return null
+  const p = Bun.spawnSync(
+    [process.execPath, "-e", "const { RULES } = await import(process.argv[1]); console.log(JSON.stringify(RULES))", reg],
+    {
+      cwd: join(dir, "harness"),
+      env: process.env,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30_000,
+    },
+  )
+  if (p.exitCode !== 0) return null
+  try {
+    const parsed: unknown = JSON.parse(p.stdout.toString())
+    return Array.isArray(parsed) ? (parsed as Rule[]) : null
+  } catch {
+    return null
+  }
 }
 
 function runInstall(script: string, extra: string[] = []): { code: number; out: string } {
@@ -289,8 +312,9 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
     })
   }).immediate()
   // The install succeeded and the apply is recorded: only now may a stored rule mode move (D71).
-  seed(db)
-  const raised = raiseDefaults(db)
+  const rules = appliedRules(dir) ?? RULES
+  seed(db, rules)
+  const raised = raiseDefaults(db, rules)
   if (raised.length) append(db, { session_id: req.session_id, event: "rules.raised", data: { apply_id: applyId, rules: raised }, time: now })
   return { ok: true, sha: req.sha, applyId, dir }
 }
