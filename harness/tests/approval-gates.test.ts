@@ -690,3 +690,135 @@ test("deployment approval reads plan from 'apply', reports expired log on ran jo
   expect(rows[3]!.data).toMatchObject({ decision: "unsure", unknown: true, no_iac: true, p: null })
   expect(verifyChain(db).ok).toBe(true)
 })
+
+test("one PR per objective: 2nd+ merge in same workstream adds first line without refusing; 1st merge and no-workstream omit it", async () => {
+  const greenGh: Gh = (args) => {
+    if (args[0] === "pr" && args[1] === "checks") {
+      return {
+        code: 0,
+        stdout: JSON.stringify([{ name: "test", state: "SUCCESS", bucket: "pass", workflow: "CI" }]),
+        stderr: "",
+      }
+    }
+    if (args[0] === "pr" && args[1] === "view") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({ state: "MERGED", autoMergeRequest: null, title: "Ship auth", files: [{ path: "src/auth.ts" }] }),
+        stderr: "",
+      }
+    }
+    return { code: 0, stdout: "", stderr: "" }
+  }
+  const passJudge: typeof judge = async () => ({ matters: { value: 0.1, source: "jev" } })
+
+  // No workstream -> no line even after an earlier merge.
+  const noWsMsgs: string[] = []
+  const noWs1 = await approveCommand(
+    makeElicitServer((m) => noWsMsgs.push(m)),
+    db,
+    { session: "s-nows", command: "gh pr merge 10 -R acme/app --squash" },
+    greenGh,
+    undefined,
+    passJudge,
+  )
+  expect(noWs1.ok).toBe(true)
+  const noWs2 = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s-nows", command: "gh pr merge 11 -R acme/app --squash" },
+    greenGh,
+    undefined,
+    passJudge,
+  )
+  expect(noWs2.needs_question).toBe(true)
+  expect(noWs2.questions![0]!.question).not.toContain("Why not the same PR?")
+
+  // Active workstream with objective "Ship auth".
+  db.query("insert into sessions(id, tool, started_at) values(?, 'opencode', ?)").run("s-ws", Date.now())
+  db.query("insert into workstreams(id, owner_session_id, repo, title, objective, state, updated_at) values(?, ?, ?, ?, ?, 'active', ?)").run(
+    "ws-auth",
+    "s-ws",
+    "acme/app",
+    "Auth",
+    "Ship auth",
+    Date.now(),
+  )
+
+  // 1st merge in workstream -> no "Why not the same PR?" line.
+  const firstOffer = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s-ws", command: "gh pr merge 42 -R acme/app --squash" },
+    greenGh,
+    undefined,
+    passJudge,
+  )
+  expect(firstOffer.needs_question).toBe(true)
+  expect(firstOffer.questions![0]!.question).not.toContain("Why not the same PR?")
+
+  // Approve and execute 1st merge via elicitation so command.approved is recorded for ws-auth.
+  const elicitMsgs: string[] = []
+  const firstRun = await approveCommand(
+    makeElicitServer((m) => elicitMsgs.push(m)),
+    db,
+    { session: "s-ws", command: "gh pr merge 42 -R acme/app --squash" },
+    greenGh,
+    undefined,
+    passJudge,
+  )
+  expect(firstRun.ok).toBe(true)
+  expect(elicitMsgs[0]).not.toContain("Why not the same PR?")
+
+  // A non-merge approval (PR review) in the same workstream does not count as a merge.
+  const reviewRun = await approveCommand(
+    makeElicitServer(() => {}),
+    db,
+    { session: "s-ws", command: "gh pr review 42 -R acme/app --approve" },
+    greenGh,
+    undefined,
+    passJudge,
+  )
+  expect(reviewRun.ok).toBe(true)
+
+  // 2nd merge in same workstream -> adds first line, does not refuse.
+  const secondOffer = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s-ws", command: "gh pr merge https://github.com/acme/app/pull/43 --squash", reason: "Follow-up fix" },
+    greenGh,
+    undefined,
+    passJudge,
+  )
+  expect(secondOffer.needs_question).toBe(true)
+  expect(secondOffer.questions![0]!.question.split("\n")[0]).toBe(
+    'Why not the same PR? This is merge #2 for objective "Ship auth". Earlier: acme/app#42.',
+  )
+
+  // Execute 2nd merge -> 3rd merge lists both earlier PRs.
+  const secondRun = await approveCommand(
+    makeElicitServer((m) => elicitMsgs.push(m)),
+    db,
+    { session: "s-ws", command: "gh pr merge https://github.com/acme/app/pull/43 --squash" },
+    greenGh,
+    undefined,
+    passJudge,
+  )
+  expect(secondRun.ok).toBe(true)
+  expect(elicitMsgs[1]!.split("\n")[0]).toBe(
+    'Why not the same PR? This is merge #2 for objective "Ship auth". Earlier: acme/app#42.',
+  )
+
+  const thirdOffer = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s-ws", command: "gh pr merge 44 -R acme/app --squash" },
+    greenGh,
+    undefined,
+    passJudge,
+  )
+  expect(thirdOffer.needs_question).toBe(true)
+  expect(thirdOffer.questions![0]!.question.split("\n")[0]).toBe(
+    'Why not the same PR? This is merge #3 for objective "Ship auth". Earlier: acme/app#42, acme/app#43.',
+  )
+  expect(verifyChain(db).ok).toBe(true)
+})

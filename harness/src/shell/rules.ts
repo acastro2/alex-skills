@@ -854,7 +854,7 @@ function harnessConfigWrite(W: Writes, ctx: ShellCtx): boolean {
   if (W.code.some((s) => CONFIG_NAME.test(s)) && writesCode(W.code)) return true
   return W.targets.some((t) => {
     const p = resolveWrite(t, ctx)
-    return p !== null && spellings(p).some((s) => homes(ctx).some((h) => isHarnessConfigPath(s, h)))
+    return p !== null && spellings(p).some((s) => homes(ctx).some((h) => isHarnessConfigPath(s, h, ctx.repoRoot)))
   })
 }
 

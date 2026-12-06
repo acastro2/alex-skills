@@ -1,4 +1,5 @@
 // Path rules for edit/write tools. rules.ts reuses the same predicates for shell writes.
+import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs"
 import { posix as path } from "node:path"
 
 export const LEDGER_MSG = "Only the harness writes its state."
@@ -19,13 +20,82 @@ export function isLedgerPath(abs: string, home: string): boolean {
   return inside(abs, path.join(home, ".local/state/harness"))
 }
 
-export function isHarnessConfigPath(abs: string, home: string): boolean {
-  return (
-    /\/\.claude\/settings[^/]*\.json$/.test(abs) ||
-    /^opencode\.jsonc?$/.test(path.basename(abs)) ||
-    inside(abs, path.join(home, ".config/opencode/plugins")) ||
-    inside(abs, path.join(home, ".config/harness"))
-  )
+// Resolve symlinks on existing paths, dangling symlinks, and missing children under symlinked dirs.
+function resolveSymlinks(p: string): string {
+  const tail: string[] = []
+  let cur = p
+  let hops = 0
+  for (let i = 0; i < 64; i++) {
+    try {
+      return path.join(realpathSync(cur), ...tail.reverse())
+    } catch {
+      try {
+        if (lstatSync(cur).isSymbolicLink() && hops < 16) {
+          hops++
+          cur = path.resolve(path.dirname(cur), readlinkSync(cur))
+          continue
+        }
+      } catch {}
+      const up = path.dirname(cur)
+      if (up === cur) return p
+      tail.push(path.basename(cur))
+      cur = up
+    }
+  }
+  return p
+}
+
+function isGitRepoRoot(dir: string, repoRoots: readonly string[]): boolean {
+  if (repoRoots.includes(dir)) return true
+  return existsSync(path.join(dir, ".git"))
+}
+
+function matchesLiveConfig(
+  p: string,
+  homes: readonly string[],
+  worktreeRoots: readonly string[],
+  repoRoots: readonly string[],
+): boolean {
+  const base = path.basename(p)
+  const dir = path.dirname(p)
+  for (const h of homes) {
+    if (
+      p === path.join(h, ".config/opencode/opencode.json") ||
+      p === path.join(h, ".config/opencode/opencode.jsonc") ||
+      inside(p, path.join(h, ".config/opencode/plugins")) ||
+      inside(p, path.join(h, ".config/harness")) ||
+      (dir === path.join(h, ".claude") && /^settings[^/]*\.json$/.test(base))
+    ) {
+      return true
+    }
+  }
+  if (/^opencode\.jsonc?$/.test(base)) {
+    const candidateRoot = path.basename(dir) === ".opencode" ? path.dirname(dir) : dir
+    if (worktreeRoots.some((wt) => inside(candidateRoot, wt))) return false
+    return isGitRepoRoot(candidateRoot, repoRoots)
+  }
+  return false
+}
+
+export function isHarnessConfigPath(abs: string, home: string, repoRoot?: string | null): boolean {
+  const normHome = path.resolve("/", home)
+  const realHome = resolveSymlinks(normHome)
+  const homes = realHome === normHome ? [normHome] : [normHome, realHome]
+  const wtRaw = homes.map((h) => path.join(h, ".worktrees"))
+  const worktreeRoots = [...new Set([...wtRaw, ...wtRaw.map(resolveSymlinks)])]
+  const repoRoots: string[] = []
+  if (repoRoot) {
+    const nr = path.resolve("/", repoRoot)
+    repoRoots.push(nr)
+    const rr = resolveSymlinks(nr)
+    if (rr !== nr) repoRoots.push(rr)
+  }
+
+  const normAbs = path.resolve("/", abs)
+  const realAbs = resolveSymlinks(normAbs)
+  if (matchesLiveConfig(realAbs, homes, worktreeRoots, repoRoots)) return true
+  if (realAbs !== normAbs && matchesLiveConfig(normAbs, homes, worktreeRoots, repoRoots)) return true
+  return false
 }
 
 export function checkPath(

@@ -1041,6 +1041,64 @@ async function runApprovalGate(
   return { kind: "green" }
 }
 
+interface ActiveWorkstream {
+  id: string
+  title: string | null
+  objective: string | null
+}
+
+function activeWorkstream(db: Database, session: string): ActiveWorkstream | null {
+  return (
+    (db
+      .query(
+        "select id, title, objective from workstreams where owner_session_id = ? and coalesce(state, '') != 'done' order by updated_at desc, id desc limit 1",
+      )
+      .get(session) as ActiveWorkstream | null) ?? null
+  )
+}
+
+function mergeRefFromApproved(dataJson: string | null): string | null {
+  if (!dataJson) return null
+  try {
+    const d = JSON.parse(dataJson) as { argv?: unknown; command?: unknown; repo?: unknown }
+    let argv: string[] | null = null
+    if (Array.isArray(d.argv) && d.argv.every((x) => typeof x === "string")) {
+      argv = d.argv as string[]
+    } else if (typeof d.command === "string") {
+      const tok = tokenizeCommand(d.command)
+      if (tok.ok) argv = tok.argv
+    }
+    if (!argv || argv[0] !== "gh" || argv[1] !== "pr") return null
+    const parsed = parseGhArgs(argv.slice(1))
+    if (parsed.prSubcmd !== "merge") return null
+    const effectiveRepo = typeof d.repo === "string" && d.repo ? d.repo : parsed.repo
+    const target = parsed.prTarget
+    if (target) {
+      const m = PR_URL_RE.exec(target)
+      if (m) return `${m[1]}#${m[2]}`
+    }
+    return formatPrTarget(effectiveRepo, target)
+  } catch {
+    return null
+  }
+}
+
+function multiMergeWarning(db: Database, ws: ActiveWorkstream): string | null {
+  const rows = db
+    .query(
+      "select data_json from journal where event = 'command.approved' and json_extract(data_json, '$.workstream_id') = ? order by seq asc",
+    )
+    .all(ws.id) as { data_json: string | null }[]
+  const earlier: string[] = []
+  for (const r of rows) {
+    const ref = mergeRefFromApproved(r.data_json)
+    if (ref) earlier.push(ref)
+  }
+  if (earlier.length === 0) return null
+  const obj = cleanLine(ws.objective || ws.title || ws.id)
+  return `Why not the same PR? This is merge #${earlier.length + 1} for objective "${obj}". Earlier: ${earlier.join(", ")}.`
+}
+
 export async function approveCommand(
   server: Server | undefined,
   db: Database,
@@ -1096,8 +1154,15 @@ export async function approveCommand(
     return { ok: false, message: "Refused: first word must be `gh` or `git`." }
   }
 
-  // The why goes first: Alex reads the reason before the command (2026-12-03).
-  const withWhy = (m: string) => (why ? `Why: ${why}\n\n${m}` : m) // a blank line between blocks, so each reads apart
+  const isMerge = !isGit && args[0] === "pr" && gh?.prSubcmd === "merge"
+  const ws = activeWorkstream(db, a.session)
+  const multiMergeLine = isMerge && ws ? multiMergeWarning(db, ws) : null
+
+  // The why goes first: Alex reads the reason before the command (2026-12-03); a repeat merge in the same workstream asks why first.
+  const withWhy = (m: string) => {
+    const base = why ? `Why: ${why}\n\n${m}` : m // a blank line between blocks, so each reads apart
+    return multiMergeLine ? `${multiMergeLine}\n\n${base}` : base
+  }
   let approvedMessage = withWhy(message)
   let tokenId: string | undefined
   const clientName = server?.getClientVersion()?.name
@@ -1176,6 +1241,7 @@ export async function approveCommand(
       ...(tokenId ? { token_id: tokenId } : {}),
       ...(repo ? { repo } : {}),
       ...(why ? { reason: why } : {}),
+      ...(ws ? { workstream_id: ws.id } : {}),
     },
   })
 

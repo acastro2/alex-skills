@@ -1,0 +1,109 @@
+// harness-config-write path protection: live configs and symlinks to them stay denied; worktree copies are allowed.
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { checkPath, isHarnessConfigPath } from "../src/shell/paths.ts"
+import { checkShell, type ShellCtx } from "../src/shell/rules.ts"
+
+let root: string
+let home: string
+
+beforeEach(() => {
+  mkdirSync("/tmp/opencode", { recursive: true })
+  root = mkdtempSync(join("/tmp/opencode", "harness-config-path-"))
+  home = join(root, "home")
+  mkdirSync(join(home, ".config/opencode/plugins"), { recursive: true })
+  mkdirSync(join(home, ".config/harness"), { recursive: true })
+  mkdirSync(join(home, ".claude"), { recursive: true })
+  writeFileSync(join(home, ".config/opencode/opencode.jsonc"), "{}\n")
+  writeFileSync(join(home, ".config/opencode/opencode.json"), "{}\n")
+  writeFileSync(join(home, ".claude/settings.local.json"), "{}\n")
+})
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true })
+})
+
+function ctxFor(cwd: string, repoRoot: string | null = null): ShellCtx {
+  return {
+    cwd,
+    home,
+    repoRoot,
+    allowRoots: ["/tmp"],
+    isTrackedOrIgnored: () => false,
+    branch: "feat",
+  }
+}
+
+test("denies live opencode, plugins, harness, and ~/.claude/settings*.json via edit and shell", () => {
+  const deniedPaths = [
+    join(home, ".config/opencode/opencode.jsonc"),
+    join(home, ".config/opencode/opencode.json"),
+    join(home, ".config/opencode/plugins/local.js"),
+    join(home, ".config/harness/passkey.json"),
+    join(home, ".claude/settings.local.json"),
+    join(home, ".claude/settings.json"),
+  ]
+  for (const p of deniedPaths) {
+    expect(checkPath(p, "edit", { home, cwd: home })?.ruleId).toBe("harness-config-write")
+    expect(checkShell(`echo x > '${p}'`, ctxFor(home))?.ruleId).toBe("harness-config-write")
+  }
+})
+
+test("allows worktree copies of opencode.json(c) and .opencode/opencode.json(c)", () => {
+  const wtOpencode = join(home, ".worktrees/opencode/feat-branch")
+  const wtProj = join(home, ".worktrees/myproj/feat-branch")
+  mkdirSync(wtOpencode, { recursive: true })
+  mkdirSync(join(wtProj, ".opencode"), { recursive: true })
+  // Linked worktrees have a .git file at their root.
+  writeFileSync(join(wtOpencode, ".git"), "gitdir: /tmp/fake\n")
+  writeFileSync(join(wtProj, ".git"), "gitdir: /tmp/fake\n")
+
+  const wtCopy = join(wtOpencode, "opencode.jsonc")
+  const wtProjCopy = join(wtProj, ".opencode/opencode.json")
+  writeFileSync(wtCopy, "{}\n")
+  writeFileSync(wtProjCopy, "{}\n")
+
+  expect(checkPath(wtCopy, "edit", { home, cwd: wtOpencode })).toBeNull()
+  expect(checkShell(`echo '{}' > '${wtCopy}'`, ctxFor(wtOpencode, wtOpencode))).toBeNull()
+  expect(checkPath(wtProjCopy, "write", { home, cwd: wtProj })).toBeNull()
+  expect(checkShell(`echo '{}' > '${wtProjCopy}'`, ctxFor(wtProj, wtProj))).toBeNull()
+})
+
+test("denies symlink in worktree pointing to a live config file", () => {
+  const wt = join(home, ".worktrees/opencode/sneaky")
+  mkdirSync(wt, { recursive: true })
+  writeFileSync(join(wt, ".git"), "gitdir: /tmp/fake\n")
+
+  const linkToOpencode = join(wt, "opencode.jsonc")
+  symlinkSync(join(home, ".config/opencode/opencode.jsonc"), linkToOpencode)
+
+  const linkToClaude = join(wt, "local-link.json")
+  symlinkSync(join(home, ".claude/settings.local.json"), linkToClaude)
+
+  expect(checkPath(linkToOpencode, "edit", { home, cwd: wt })?.ruleId).toBe("harness-config-write")
+  expect(checkShell(`echo '{}' > '${linkToOpencode}'`, ctxFor(wt, wt))?.ruleId).toBe("harness-config-write")
+  expect(checkPath(linkToClaude, "edit", { home, cwd: wt })?.ruleId).toBe("harness-config-write")
+  expect(checkShell(`echo '{}' > '${linkToClaude}'`, ctxFor(wt, wt))?.ruleId).toBe("harness-config-write")
+})
+
+test("protects project-level opencode.json(c) only at non-worktree git repo roots", () => {
+  const repo = join(root, "proj")
+  mkdirSync(join(repo, ".git"), { recursive: true })
+  mkdirSync(join(repo, ".opencode"), { recursive: true })
+  mkdirSync(join(repo, "fixtures"), { recursive: true })
+
+  const rootCfg = join(repo, "opencode.json")
+  const dotCfg = join(repo, ".opencode/opencode.jsonc")
+  const nestedCfg = join(repo, "fixtures/opencode.json")
+  const nonRepoCfg = join(root, "plain/opencode.json")
+  mkdirSync(join(root, "plain"), { recursive: true })
+
+  expect(isHarnessConfigPath(rootCfg, home)).toBe(true)
+  expect(isHarnessConfigPath(dotCfg, home)).toBe(true)
+  expect(checkShell(`echo '{}' > '${rootCfg}'`, ctxFor(repo, repo))?.ruleId).toBe("harness-config-write")
+  expect(checkShell(`echo '{}' > '${dotCfg}'`, ctxFor(repo, repo))?.ruleId).toBe("harness-config-write")
+
+  expect(isHarnessConfigPath(nestedCfg, home)).toBe(false)
+  expect(isHarnessConfigPath(nonRepoCfg, home)).toBe(false)
+})
