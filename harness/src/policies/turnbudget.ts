@@ -1,5 +1,5 @@
 // tool.before: per-human-turn tool-call budget for root sessions (workers exempt).
-// Warns once at 80% of budget (default 120/150) and denies non-exempt work tools at 100% (150) until the next prompt.
+// Warns once at 80% of budget (default 120/150) and warns once (inject, default) or denies (enforce) at 100% (150) until a new prompt or question.answered.
 import { append } from "../ledger/journal.ts"
 import { mode } from "../ledger/registry.ts"
 import { toolKind } from "../turn.ts"
@@ -39,6 +39,10 @@ export function warnMessage(count: number, budget: number): string {
   return `Turn budget: ${count}/${budget} tool calls this turn. Finish the current step, summarize, and hand long work to a worker or babysitter.`
 }
 
+export function capWarnMessage(count: number, budget: number): string {
+  return `Turn budget reached (${count}/${budget} work calls). Consider wrapping up, summarizing, or handing off to a worker.`
+}
+
 export function denyMessage(budget: number): string {
   return `Turn budget reached (${budget} tool calls). Stop and report to Alex: what is done, what is left, the next step. He can say continue for a fresh budget.`
 }
@@ -63,32 +67,68 @@ export function guardTurnBudget(env: Env): Out | null {
   if (ev.event !== "tool.before" || !ev.session) return null
   const m = mode(db, RULE)
   if (m === "off" || isWorker(env)) return null
+  if (isExemptTool(ev.toolName)) return null
 
   const budget = turnBudget()
   const warnAt = warnThreshold(budget)
-  const prior =
-    q1<{ n: number }>(
+  const resetSeq =
+    q1<{ s: number | null }>(
       db,
-      "select count(*) as n from journal where session_id = ? and turn = ? and event = 'tool.before' and json_extract(data_json, '$.agent_id') is null",
+      "select max(seq) as s from journal where session_id = ? and turn = ? and event = 'question.answered'",
       ev.session,
       env.turn,
-    )?.n ?? 0
+    )?.s ?? 0
+  const rows = db
+    .query(
+      "select json_extract(data_json, '$.tool') as tool from journal where session_id = ? and turn = ? and seq > ? and event = 'tool.before' and json_extract(data_json, '$.agent_id') is null",
+    )
+    .all(ev.session, env.turn, resetSeq) as { tool: string | null }[]
+  let prior = 0
+  for (const r of rows) {
+    if (!isExemptTool(r.tool)) prior++
+  }
   const count = prior + 1
 
   if (count < warnAt) return null
 
-  if (count >= budget && !isExemptTool(ev.toolName)) {
-    const msg = denyMessage(budget)
-    const outcome = m === "enforce" ? "deny" : m === "inject" ? "warn" : "advise"
+  if (count >= budget) {
+    if (m === "enforce") {
+      const msg = denyMessage(budget)
+      append(db, {
+        session_id: ev.session,
+        turn: env.turn,
+        time: ev.time,
+        event: "turn.budget",
+        rule_id: RULE,
+        outcome: "deny",
+        reason: msg,
+        data: { kind: "deny", count, budget, tool: ev.toolName ?? null },
+      })
+      return {
+        decision: { outcome: "deny", message: msg, ruleId: RULE },
+        ruleId: RULE,
+        reason: msg,
+        data: { turn_budget_count: count, turn_budget: budget },
+      }
+    }
+    const capWarned = !!q1(
+      db,
+      "select 1 as x from journal where session_id = ? and turn = ? and seq > ? and event = 'turn.budget' and json_extract(data_json, '$.kind') = 'cap-warn' limit 1",
+      ev.session,
+      env.turn,
+      resetSeq,
+    )
+    if (capWarned) return null
+    const msg = capWarnMessage(count, budget)
     append(db, {
       session_id: ev.session,
       turn: env.turn,
       time: ev.time,
       event: "turn.budget",
       rule_id: RULE,
-      outcome,
+      outcome: m === "advise" ? "advise" : "warn",
       reason: msg,
-      data: { kind: "deny", count, budget, tool: ev.toolName ?? null },
+      data: { kind: "cap-warn", count, budget, tool: ev.toolName ?? null },
     })
     if (m === "advise") {
       return {
@@ -99,18 +139,10 @@ export function guardTurnBudget(env: Env): Out | null {
         data: { turn_budget_count: count, turn_budget: budget },
       }
     }
-    if (m === "inject") {
-      return {
-        decision: { outcome: "allow", context: msg, ruleId: RULE },
-        ruleId: RULE,
-        outcome: "inject",
-        reason: msg,
-        data: { turn_budget_count: count, turn_budget: budget },
-      }
-    }
     return {
-      decision: { outcome: "deny", message: msg, ruleId: RULE },
+      decision: { outcome: "allow", context: msg, ruleId: RULE },
       ruleId: RULE,
+      outcome: "inject",
       reason: msg,
       data: { turn_budget_count: count, turn_budget: budget },
     }
@@ -118,9 +150,10 @@ export function guardTurnBudget(env: Env): Out | null {
 
   const warned = !!q1(
     db,
-    "select 1 as x from journal where session_id = ? and turn = ? and event = 'turn.budget' and json_extract(data_json, '$.kind') = 'warn' limit 1",
+    "select 1 as x from journal where session_id = ? and turn = ? and seq > ? and event = 'turn.budget' and json_extract(data_json, '$.kind') = 'warn' limit 1",
     ev.session,
     env.turn,
+    resetSeq,
   )
   if (warned) return null
 

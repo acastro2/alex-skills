@@ -184,21 +184,45 @@ function isBoundedCursorBgLauncher(line: string): boolean {
   return true
 }
 
-const GIT_READ = /^(?:status|log|rev-parse|rev-list|show|diff|branch|merge-base|ls-remote)$/
+const GIT_READ = /^(?:status|log|rev-parse|rev-list|branch|merge-base|ls-remote)$/
 
-function isGitFetch(c: string[]): boolean {
-  if (c[0] !== "git") return false
+function gitSubcommand(c: string[]): string | null {
+  if (c[0] !== "git") return null
   for (let i = 1; i < c.length; i++) {
     const a = c[i]!
-    if (a === "--") return false
+    if (a === "--") return null
     if (GIT_GLOBAL_VAL.has(a)) {
       i++
       continue
     }
     if (a.startsWith("-")) continue
-    return a === "fetch"
+    return a
   }
-  return false
+  return null
+}
+
+function gitFetchTarget(c: string[], cwd: string | undefined): string | null {
+  if (c[0] !== "git") return null
+  let dir: string | null = null
+  for (let i = 1; i < c.length; i++) {
+    const a = c[i]!
+    if (a === "--") return null
+    if (a === "-C") {
+      if (i + 1 < c.length) dir = c[++i]!
+      continue
+    }
+    if (a.startsWith("-C") && a.length > 2) {
+      dir = a.slice(2)
+      continue
+    }
+    if (GIT_GLOBAL_VAL.has(a)) {
+      i++
+      continue
+    }
+    if (a.startsWith("-")) continue
+    return a === "fetch" ? `git:fetch:${dir || cwd || "_"}` : null
+  }
+  return null
 }
 
 function jsonFields(args: string[]): string[] {
@@ -218,7 +242,7 @@ function jsonFields(args: string[]): string[] {
   return fields
 }
 
-function isGhApiPoll(args: string[]): boolean {
+function ghApiPollPath(args: string[]): string | null {
   let method: string | null = null
   let hasBody = false
   let endpoint: string | null = null
@@ -260,19 +284,50 @@ function isGhApiPoll(args: string[]): boolean {
     if (endpoint === null) endpoint = a
   }
   const isGet = method ? method === "GET" : !hasBody
-  if (!isGet || !endpoint) return false
-  const path = endpoint.split("?", 1)[0]!.replace(/^https?:\/\/[^/]+/i, "")
-  return GH_API_POLL_PATH.test(path)
+  if (!isGet || !endpoint) return null
+  const path = endpoint.split("?", 1)[0]!.replace(/^https?:\/\/[^/]+/i, "").replace(/^\/+/, "")
+  return GH_API_POLL_PATH.test(path) ? path : null
 }
 
-function isGhPoll(c: string[]): boolean {
-  if (c[0] !== "gh") return false
+function ghPollTarget(c: string[]): string | null {
+  if (c[0] !== "gh") return null
   const args = c.slice(1)
   const pos: string[] = []
+  let repo = "_"
+  let workflow = "_"
+  let hasLogFlag = false
   let apiIdx = -1
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!
     if (a === "--") break
+    if (a === "-R" || a === "--repo") {
+      if (i + 1 < args.length) repo = args[++i]!
+      continue
+    }
+    if (a.startsWith("--repo=")) {
+      repo = a.slice("--repo=".length) || "_"
+      continue
+    }
+    if (a.startsWith("-R") && a.length > 2) {
+      repo = a.slice(2)
+      continue
+    }
+    if (a === "-w" || a === "--workflow") {
+      if (i + 1 < args.length) workflow = args[++i]!
+      continue
+    }
+    if (a.startsWith("--workflow=")) {
+      workflow = a.slice("--workflow=".length) || "_"
+      continue
+    }
+    if (a.startsWith("-w") && a.length > 2) {
+      workflow = a.slice(2)
+      continue
+    }
+    if (a === "--log" || a === "--log-failed" || a === "--log=true" || a === "--log-failed=true") {
+      hasLogFlag = true
+      continue
+    }
     if (a.startsWith("-")) {
       if (GH_VAL_FLAGS.has(a)) i++
       continue
@@ -283,14 +338,30 @@ function isGhPoll(c: string[]): boolean {
       break
     }
   }
-  if (pos[0] === "run") return pos[1] === "view" || pos[1] === "list" || pos[1] === "watch"
-  if (pos[0] === "pr") {
-    if (pos[1] === "checks" || pos[1] === "status") return true
-    if (pos[1] === "view") return jsonFields(args).some((f) => f === "statusCheckRollup" || f === "status")
-    return false
+  if (pos[0] === "run") {
+    if (pos[1] === "view") {
+      if (hasLogFlag) return null
+      return `gh:run:${repo}:${pos[2] ?? "_"}`
+    }
+    if (pos[1] === "watch") return `gh:run:${repo}:${pos[2] ?? "_"}`
+    if (pos[1] === "list") return `gh:run-list:${repo}:${workflow}`
+    return null
   }
-  if (pos[0] === "api" && apiIdx >= 0) return isGhApiPoll(args.slice(apiIdx + 1))
-  return false
+  if (pos[0] === "pr") {
+    if (pos[1] === "checks" || pos[1] === "status") return `gh:pr:${repo}:${pos[2] ?? "_"}`
+    if (pos[1] === "view") {
+      if (jsonFields(args).some((f) => f === "statusCheckRollup" || f === "status")) {
+        return `gh:pr:${repo}:${pos[2] ?? "_"}`
+      }
+      return null
+    }
+    return null
+  }
+  if (pos[0] === "api" && apiIdx >= 0) {
+    const path = ghApiPollPath(args.slice(apiIdx + 1))
+    return path ? `gh:api:${path}` : null
+  }
+  return null
 }
 
 function extractCurlUrls(c: string[]): string[] {
@@ -600,21 +671,42 @@ export function guardPoll(env: Env): Out | null {
   if (mode(env.db, RULE) === "off") return null
 
   const P = parse(command)
-  let staticPoll = false
-  // `git fetch` before a rebase, push or cherry-pick is work, not a poll.
-  let gitFetch = false
+  const targets: string[] = []
+  const addTarget = (t: string) => {
+    if (!targets.includes(t)) targets.push(t)
+  }
+  // `git fetch` before a rebase, push, cherry-pick, or inspection (`show`, `diff`, `ls-tree`) is work, not a poll.
+  const gitFetchTargets: string[] = []
   let gitWork = false
   const curlUrls: string[] = []
   for (const c of P.commands) {
     if (!c.length) continue
-    if (c[0] === "sleep" || isGhPoll(c)) staticPoll = true
-    else if (isGitFetch(c)) gitFetch = true
-    else if (c[0] === "git" && !GIT_READ.test(c.slice(1).find((a) => !a.startsWith("-")) ?? "")) gitWork = true
-    else if (c[0] === "curl") {
+    if (c[0] === "sleep") {
+      addTarget("sleep")
+      continue
+    }
+    const ghT = ghPollTarget(c)
+    if (ghT) {
+      addTarget(ghT)
+      continue
+    }
+    const fetchT = gitFetchTarget(c, env.ev.cwd)
+    if (fetchT) {
+      if (!gitFetchTargets.includes(fetchT)) gitFetchTargets.push(fetchT)
+      continue
+    }
+    if (c[0] === "git") {
+      const sub = gitSubcommand(c)
+      if (sub && !GIT_READ.test(sub)) gitWork = true
+      continue
+    }
+    if (c[0] === "curl") {
       for (const u of extractCurlUrls(c)) if (!curlUrls.includes(u)) curlUrls.push(u)
     }
   }
-  if (gitFetch && !gitWork) staticPoll = true
+  if (gitFetchTargets.length && !gitWork) {
+    for (const t of gitFetchTargets) addTarget(t)
+  }
   const loopSleep = P.programs.includes("sleep") && LOOP_HINT.test(command) && hasLoopSleep(command)
 
   // A single sleep >= 30 s inside a loop denies on the 1st call for every session (root and worker alike).
@@ -636,6 +728,7 @@ export function guardPoll(env: Env): Out | null {
     }
     const data: Record<string, unknown> = {
       poll: true,
+      ...(targets.length ? { poll_targets: targets } : {}),
       poll_count: count,
       loop_sleep: true,
       ...(curlUrls.length ? { poll_urls: curlUrls } : {}),
@@ -643,48 +736,57 @@ export function guardPoll(env: Env): Out | null {
     return hit(env, RULE, pollMessage(count), data)
   }
 
-  if (!staticPoll && !curlUrls.length) return null
+  if (!targets.length && !curlUrls.length) return null
   if (!env.ev.session || isWorker(env)) return null
 
   const cutoff = env.ev.time - WINDOW_MS
-  if (curlUrls.length) {
-    const rows = env.db
-      .query(
-        `select data_json from journal
-         where session_id = ? and event = 'tool.before' and time > ?
-           and (data_json like '%"poll":true%' or data_json like '%"poll_urls"%')
-           and data_json not like '%"agent_id"%'`,
-      )
-      .all(env.ev.session, cutoff) as { data_json: string }[]
-    let prior = 0
-    const seenUrls = new Set<string>()
-    for (const r of rows) {
-      try {
-        const d = JSON.parse(r.data_json) as { poll?: unknown; poll_urls?: unknown }
-        if (d.poll === true) prior++
-        if (Array.isArray(d.poll_urls)) {
-          for (const u of d.poll_urls) if (typeof u === "string") seenUrls.add(u)
+  const rows = env.db
+    .query(
+      `select data_json from journal
+       where session_id = ? and event = 'tool.before' and time > ?
+         and (data_json like '%"poll_targets"%' or data_json like '%"poll_urls"%')
+         and data_json not like '%"agent_id"%'`,
+    )
+    .all(env.ev.session, cutoff) as { data_json: string }[]
+
+  const targetCounts = new Map<string, number>()
+  const seenUrls = new Set<string>()
+  for (const r of rows) {
+    try {
+      const d = JSON.parse(r.data_json) as { poll_targets?: unknown; poll_urls?: unknown }
+      if (Array.isArray(d.poll_targets)) {
+        for (const t of d.poll_targets) {
+          if (typeof t === "string") targetCounts.set(t, (targetCounts.get(t) ?? 0) + 1)
         }
-      } catch {}
-    }
-    const repeatedCurl = curlUrls.some((u) => seenUrls.has(u))
-    if (!staticPoll && !repeatedCurl) return allow({ data: { poll_urls: curlUrls } })
-    const count = prior + 1
-    const data: Record<string, unknown> = { poll: true, poll_urls: curlUrls }
-    if (count >= MAX_POLLS) return hit(env, RULE, pollMessage(count), { ...data, poll_count: count })
-    return allow({ data })
+      }
+      if (Array.isArray(d.poll_urls)) {
+        for (const u of d.poll_urls) {
+          if (typeof u === "string") seenUrls.add(u)
+        }
+      }
+    } catch {}
   }
 
-  const row = q1<{ n: number }>(
-    env.db,
-    `select count(*) as n from journal
-     where session_id = ? and event = 'tool.before' and time > ?
-       and data_json like '%"poll":true%'
-       and data_json not like '%"agent_id"%'`,
-    env.ev.session,
-    cutoff,
-  )
-  const count = (row?.n ?? 0) + 1
-  if (count >= MAX_POLLS) return hit(env, RULE, pollMessage(count), { poll: true, poll_count: count })
-  return allow({ data: { poll: true } })
+  for (const u of curlUrls) {
+    if (seenUrls.has(u)) addTarget(`curl:${u}`)
+  }
+
+  if (!targets.length) {
+    // First-time curl URL(s) only: record poll_urls without counting as a poll yet.
+    return allow({ data: { poll_urls: curlUrls } })
+  }
+
+  let maxPrior = 0
+  for (const t of targets) {
+    const n = targetCounts.get(t) ?? 0
+    if (n > maxPrior) maxPrior = n
+  }
+  const count = maxPrior + 1
+  const data: Record<string, unknown> = {
+    poll: true,
+    poll_targets: targets,
+    ...(curlUrls.length ? { poll_urls: curlUrls } : {}),
+  }
+  if (count >= MAX_POLLS) return hit(env, RULE, pollMessage(count), { ...data, poll_count: count })
+  return allow({ data })
 }

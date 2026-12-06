@@ -55,32 +55,68 @@ const shellEv = (
   return ev
 }
 
-test("root session: 2 polls allowed, 3rd denied with babysitter in message", async () => {
+test("root session: same target 3 times in 10 min denies with babysitter in message", async () => {
   const t0 = 1_700_000_000_000
-  const d1 = await decide(shellEv("sleep 58", { time: t0 }))
-  expect(d1.outcome).toBe("allow")
+  expect((await decide(shellEv("gh run view 12345", { session: "s-run", time: t0 }))).outcome).toBe("allow")
+  expect((await decide(shellEv("gh run view 12345", { session: "s-run", time: t0 + 60_000 }))).outcome).toBe("allow")
 
-  const d2 = await decide(shellEv("gh run view 12345", { time: t0 + 60_000 }))
-  expect(d2.outcome).toBe("allow")
+  const dRun = await decide(shellEv("gh run view 12345", { session: "s-run", time: t0 + 120_000 }))
+  expect(dRun.outcome).toBe("deny")
+  expect(dRun.ruleId).toBe("poll-loop")
+  expect(dRun.message).toContain("babysitter")
+  expect(dRun.message).toContain("3 status checks in 10 min")
 
-  const d3 = await decide(shellEv("gh pr checks 5", { time: t0 + 120_000 }))
-  expect(d3.outcome).toBe("deny")
-  expect(d3.ruleId).toBe("poll-loop")
-  expect(d3.message).toContain("babysitter")
-  expect(d3.message).toContain("3 status checks in 10 min")
+  expect((await decide(shellEv("sleep 58", { session: "s-sleep", time: t0 }))).outcome).toBe("allow")
+  expect((await decide(shellEv("sleep 58", { session: "s-sleep", time: t0 + 60_000 }))).outcome).toBe("allow")
+  const dSleep = await decide(shellEv("sleep 58", { session: "s-sleep", time: t0 + 120_000 }))
+  expect(dSleep.outcome).toBe("deny")
+  expect(dSleep.ruleId).toBe("poll-loop")
+  expect(dSleep.message).toContain("babysitter")
+})
+
+test("different targets in 10 min do not deny", async () => {
+  const t0 = 1_700_000_000_000
+  const cmds = [
+    "gh run view 1",
+    "gh run view 2",
+    "gh run view 3",
+    "gh pr checks 5 -R o/a",
+    "gh pr checks 6 -R o/b",
+    "gh run list -R o/a -w ci.yml",
+    "gh run list -R o/b -w deploy.yml",
+    "gh api repos/o/a/actions/runs",
+    "gh api repos/o/b/actions/runs",
+  ]
+  for (let i = 0; i < cmds.length; i++) {
+    const d = await decide(shellEv(cmds[i]!, { session: "s-diff", time: t0 + i * 5_000 }))
+    expect(d.outcome).toBe("allow")
+  }
+})
+
+test("gh run view with --log or --log-failed is not a poll", async () => {
+  const t0 = 1_700_000_000_000
+  for (let i = 0; i < 5; i++) {
+    const d = await decide(shellEv("gh run view 12345 --job 99 --log-failed", { session: "s-logs", time: t0 + i * 5_000 }))
+    expect(d.outcome).toBe("allow")
+  }
+  for (let i = 0; i < 4; i++) {
+    const cmd = ["gh run view 12345 --log", "gh run view 12345 --log=true", "gh run view 12345 --log-failed=true", "gh run view 12345 --log-failed"][i]!
+    const d = await decide(shellEv(cmd, { session: "s-logs2", time: t0 + i * 5_000 }))
+    expect(d.outcome).toBe("allow")
+  }
 })
 
 test("polls older than 10 min do not count toward the 3-poll limit", async () => {
   const t0 = 1_700_000_000_000
-  expect((await decide(shellEv("git fetch origin", { time: t0 }))).outcome).toBe("allow")
-  expect((await decide(shellEv("gh run list --limit 5", { time: t0 + 60_000 }))).outcome).toBe("allow")
+  expect((await decide(shellEv("gh api repos/o/r/actions/runs", { time: t0 }))).outcome).toBe("allow")
+  expect((await decide(shellEv("gh api repos/o/r/actions/runs", { time: t0 + 60_000 }))).outcome).toBe("allow")
 
-  // After 10 min from both prior polls, both have expired so 2 new polls are allowed and the 3rd denies.
+  // After 10 min from both prior polls, both have expired so 2 new polls on the same target are allowed and the 3rd denies.
   const tLater = t0 + 11 * 60_000 + 1
-  expect((await decide(shellEv("gh pr view 5 --json statusCheckRollup", { time: tLater }))).outcome).toBe("allow")
+  expect((await decide(shellEv("gh api repos/o/r/actions/runs", { time: tLater }))).outcome).toBe("allow")
   expect((await decide(shellEv("gh api repos/o/r/actions/runs", { time: tLater + 10_000 }))).outcome).toBe("allow")
 
-  const d3 = await decide(shellEv("gh api repos/o/r/commits/abc/check-runs", { time: tLater + 20_000 }))
+  const d3 = await decide(shellEv("gh api repos/o/r/actions/runs", { time: tLater + 20_000 }))
   expect(d3.outcome).toBe("deny")
   expect(d3.ruleId).toBe("poll-loop")
 })
@@ -151,14 +187,24 @@ test("plain gh pr view, non-GET gh api, and distinct curl URLs are not polls; re
   expect(dDeny.message).toContain("babysitter")
 })
 
-test("git fetch with a rebase, push or cherry-pick is work, not a poll", async () => {
+test("git fetch with work or inspection (show/diff/ls-tree) is not a poll; bare git fetch x3 denies", async () => {
   const t0 = 1_700_000_000_000
-  for (let k = 0; k < 4; k++) {
-    const cmd = ["git fetch -q origin && git rebase origin/main", "git fetch -q origin; git push -q origin HEAD:main", "git fetch origin && git cherry-pick abc", "git fetch -q origin && git rebase -q origin/main"][k]!
-    expect((await decide(shellEv(cmd, { time: t0 + k * 10_000 }))).outcome).toBe("allow")
+  const workCmds = [
+    "git fetch -q origin && git rebase origin/main",
+    "git fetch -q origin; git push -q origin HEAD:main",
+    "git fetch origin && git cherry-pick abc",
+    "git fetch origin && git show origin/main:README.md",
+    "git fetch origin && git show origin/main:README.md",
+    "git fetch origin && git show origin/main:README.md",
+    "git fetch origin && git show origin/main:README.md",
+    "git fetch origin && git diff origin/main",
+    "git fetch origin && git ls-tree origin/main",
+  ]
+  for (let k = 0; k < workCmds.length; k++) {
+    expect((await decide(shellEv(workCmds[k]!, { time: t0 + k * 5_000 }))).outcome).toBe("allow")
   }
-  // A fetch that only reads is still a poll.
-  await decide(shellEv("git fetch origin && git status", { time: t0 + 50_000 }))
-  await decide(shellEv("git fetch origin", { time: t0 + 60_000 }))
-  expect((await decide(shellEv("git fetch origin && git log -1", { time: t0 + 70_000 }))).outcome).toBe("deny")
+  // A fetch that only reads (or bare fetch) in the same dir is still a poll.
+  expect((await decide(shellEv("git fetch origin && git status", { time: t0 + 60_000 }))).outcome).toBe("allow")
+  expect((await decide(shellEv("git fetch origin", { time: t0 + 70_000 }))).outcome).toBe("allow")
+  expect((await decide(shellEv("git fetch origin && git log -1", { time: t0 + 80_000 }))).outcome).toBe("deny")
 })
