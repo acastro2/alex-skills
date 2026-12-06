@@ -4,6 +4,7 @@
 // (declared next to its checks in stop.ts, re-exported here) and registry.ts.
 import { RULES } from "../ledger/registry.ts"
 import type { Kind } from "../turn.ts"
+import { guardContextCeiling } from "./contextceiling.ts"
 import { guardEgress } from "./egress.ts"
 import { guardExecute, guardPath, guardShell } from "./guard.ts"
 import { guardMcp } from "./mcp.ts"
@@ -56,6 +57,12 @@ export const GUARDS: Guard[] = [
     kinds: ["shell", "edit", "read", "subagent", "question", "todo", "browse", "fetch", "harness", "external-write", "mcp", "other"],
     rules: ["turn-budget"],
     run: guardTurnBudget,
+  },
+  {
+    name: "context-ceiling",
+    kinds: ["shell", "edit", "read", "subagent", "question", "todo", "browse", "fetch", "harness", "external-write", "mcp", "other"],
+    rules: ["context-ceiling"],
+    run: guardContextCeiling,
   },
 ]
 

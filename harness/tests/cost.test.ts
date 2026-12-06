@@ -51,22 +51,22 @@ describe("cost pricing", () => {
   test("prices Opus, Sonnet, Haiku on fixed token counts and flags unknown/fable", () => {
     const table = loadPriceTable()
 
-    // 1M input ($5) + 1M output ($25) + 2M cache_read ($1) + 1M cache_write ($6.25) = $37.25
+    // 1M input ($4) + 1M output ($20) + 2M cache_read ($0.40) + 1M cache_write ($5) = $29.40
     const opus = priceTokens("claude-opus-5-5", { input: 1_000_000, output: 1_000_000, cacheRead: 2_000_000, cacheWrite: 1_000_000 }, table)
     expect(opus.family).toBe("opus")
-    expect(opus.usd).toBeCloseTo(37.25, 6)
+    expect(opus.usd).toBeCloseTo(29.4, 6)
     expect(opus.warning).toBeNull()
 
-    // Sonnet: 1M input ($3) + 500k output ($7.5) + 1M cache_read ($0.3) + 0 cache_write = $10.80
+    // Sonnet: 1M input ($2) + 500k output ($5) + 1M cache_read ($0.10) + 0 cache_write = $7.10
     const sonnet = priceTokens("sonnet", { input: 1_000_000, output: 500_000, cacheRead: 1_000_000, cacheWrite: 0 }, table)
     expect(sonnet.family).toBe("sonnet")
-    expect(sonnet.usd).toBeCloseTo(10.8, 6)
+    expect(sonnet.usd).toBeCloseTo(7.1, 6)
     expect(sonnet.warning).toBeNull()
 
-    // Haiku: 1M input ($1) + 1M output ($5) + 1M cache_read ($0.1) + 1M cache_write ($1.25) = $7.35
+    // Haiku: 1M input ($0.10) + 1M output ($0.50) + 1M cache_read ($0.01) + 1M cache_write ($0.125) = $0.735
     const haiku = priceTokens("claude-haiku-5-5", { input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cacheWrite: 1_000_000 }, table)
     expect(haiku.family).toBe("haiku")
-    expect(haiku.usd).toBeCloseTo(7.35, 6)
+    expect(haiku.usd).toBeCloseTo(0.735, 6)
     expect(haiku.warning).toBeNull()
 
     // Fable / unknown -> null price and warning
@@ -102,14 +102,14 @@ describe("cost-daily job", () => {
     upsertSession(ledger, { id: "ses_child", tool: "opencode", parent_session_id: "ses_new" })
     ledger.query("update sessions set started_at = ? where id = ?").run(now - 1_000, "ses_child")
 
-    // OpenCode claude-agent: 300M cache_read on opus = $150.00
+    // OpenCode claude-agent: 750M cache_read on opus = $150.00
     makeOpenCodeDb(opencodeDb, [
       {
         session_id: "ses_new",
         time_created: now - 30_000,
         data: {
           model: { id: "opus", providerID: "claude-agent" },
-          tokens: { input: 0, output: 0, cache: { read: 300_000_000, write: 0 } },
+          tokens: { input: 0, output: 0, cache: { read: 750_000_000, write: 0 } },
         },
       },
       // Non-claude-agent cursor row must be ignored.
@@ -124,7 +124,7 @@ describe("cost-daily job", () => {
     ])
 
     // Claude Code transcript:
-    // - 1 cli call repeated twice with same requestId (120M cache_read on opus = $60.00, counted once!)
+    // - 1 cli call repeated twice with same requestId (300M cache_read on opus = $60.00, counted once!)
     // - 1 opencode entrypoint row (must be skipped to avoid double-counting opencode.db)
     const jsonl = [
       JSON.stringify({
@@ -135,7 +135,7 @@ describe("cost-daily job", () => {
         message: {
           id: "msg_cc_1",
           model: "claude-opus-5-5",
-          usage: { input_tokens: 0, output_tokens: 10, cache_read_input_tokens: 120_000_000, cache_creation_input_tokens: 0 },
+          usage: { input_tokens: 0, output_tokens: 10, cache_read_input_tokens: 300_000_000, cache_creation_input_tokens: 0 },
         },
       }),
       JSON.stringify({
@@ -146,7 +146,7 @@ describe("cost-daily job", () => {
         message: {
           id: "msg_cc_1",
           model: "claude-opus-5-5",
-          usage: { input_tokens: 0, output_tokens: 100, cache_read_input_tokens: 120_000_000, cache_creation_input_tokens: 0 },
+          usage: { input_tokens: 0, output_tokens: 100, cache_read_input_tokens: 300_000_000, cache_creation_input_tokens: 0 },
         },
       }),
       JSON.stringify({
@@ -169,7 +169,7 @@ describe("cost-daily job", () => {
       return { ok: true, via: "test" }
     }
 
-    // First run crosses $200 ($150 + $60.0025 = $210.0025) -> alerts once.
+    // First run crosses $200 ($150 + $60.002 = $210.002) -> alerts once.
     const r1 = await runCostDaily(ledger, { now, opencodeDb, claudeDir, deliver })
     expect(r1).toContain("alerted")
     expect(delivered.length).toBe(1)
@@ -189,7 +189,7 @@ describe("cost-daily job", () => {
     const d = JSON.parse(dailyRows[0]!.data_json)
     expect(d.day).toBe("2026-12-05")
     expect(d.calls).toBe(2)
-    expect(d.usd).toBeCloseTo(210.0025, 4)
+    expect(d.usd).toBeCloseTo(210.002, 4)
     expect(d.by_session.length).toBe(2)
     expect(d.by_session[0].session_id).toBe("ses_new")
     ledger.close()
@@ -214,9 +214,9 @@ describe("cost-weekly job", () => {
     upsertSession(ledger, { id: "ses_b", tool: "opencode" })
     upsertSession(ledger, { id: "ses_unattr", tool: "opencode" })
 
-    // ses_a: $30 on opus (60M cache_read), merged 2 PRs -> $15 each
-    // ses_b: $25 on opus (50M cache_read), merged 1 PR  -> $25
-    // ses_unattr: $10 on opus (20M cache_read), merged 0 PRs -> unattributed $10
+    // ses_a: $12 on opus (60M cache_read), merged 2 PRs -> $6 each
+    // ses_b: $10 on opus (50M cache_read), merged 1 PR  -> $10
+    // ses_unattr: $4 on opus (20M cache_read), merged 0 PRs -> unattributed $4
     makeOpenCodeDb(opencodeDb, [
       {
         session_id: "ses_a",
@@ -266,21 +266,21 @@ describe("cost-weekly job", () => {
     const md = readFileSync(reportPath, "utf8")
     expect(md).toContain("Weekly Claude Spend Report (2026-12-14)")
     expect(md).toContain("acastro2/alex-skills#103")
-    expect(md).toContain("Unattributed spend | $10.00")
+    expect(md).toContain("Unattributed spend | $4.00")
 
     const row = ledger.query("select data_json from journal where event = 'report.cost' order by seq desc limit 1").get() as { data_json: string } | null
     expect(row).not.toBeNull()
     const data = JSON.parse(row!.data_json)
-    expect(data.total_usd).toBeCloseTo(65, 4)
-    expect(data.attributed_usd).toBeCloseTo(55, 4)
-    expect(data.unattributed_usd).toBeCloseTo(10, 4)
+    expect(data.total_usd).toBeCloseTo(26, 4)
+    expect(data.attributed_usd).toBeCloseTo(22, 4)
+    expect(data.unattributed_usd).toBeCloseTo(4, 4)
     expect(data.merged_prs).toBe(3)
-    // PR spends are [15, 15, 25] -> median = 15, p90 (nearest rank ceil(2.7)-1 = idx 2) = 25
-    expect(data.median_usd).toBeCloseTo(15, 4)
-    expect(data.p90_usd).toBeCloseTo(25, 4)
+    // PR spends are [6, 6, 10] -> median = 6, p90 (nearest rank ceil(2.7)-1 = idx 2) = 10
+    expect(data.median_usd).toBeCloseTo(6, 4)
+    expect(data.p90_usd).toBeCloseTo(10, 4)
     expect(data.target_usd).toBe(18)
     expect(data.top_prs[0].pr).toBe("acastro2/alex-skills#103")
-    expect(data.top_prs[0].usd).toBeCloseTo(25, 4)
+    expect(data.top_prs[0].usd).toBeCloseTo(10, 4)
     ledger.close()
   })
 })

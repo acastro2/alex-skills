@@ -88,6 +88,63 @@ export function readOpenCodeUsage(opencodeDbPath: string, sinceMs: number, until
   }
 }
 
+/**
+ * Read average context tokens (`input + cacheRead + cacheWrite`) over the latest `limit`
+ * OpenCode `claude-agent` assistant messages for one session in `[sinceMs, untilMs)`.
+ */
+export function readSessionContextTokens(
+  opencodeDbPath: string,
+  sessionId: string,
+  sinceMs: number,
+  untilMs: number,
+  limit = 5,
+): number {
+  if (!opencodeDbPath || !sessionId || limit <= 0 || !existsSync(opencodeDbPath)) return 0
+  let db: Database | undefined
+  try {
+    db = new Database(opencodeDbPath, { readonly: true })
+    db.exec("PRAGMA busy_timeout = 2000")
+    const rows = db
+      .query(
+        `select data
+         from session_message
+         where session_id = ?
+           and type = 'assistant'
+           and time_created >= ?
+           and time_created < ?
+           and json_extract(data, '$.model.providerID') = 'claude-agent'
+         order by time_created desc
+         limit ?`,
+      )
+      .all(sessionId, sinceMs, untilMs, limit) as { data: string }[]
+
+    let sum = 0
+    let count = 0
+    for (const r of rows) {
+      let d: any
+      try {
+        d = JSON.parse(r.data)
+      } catch {
+        continue
+      }
+      const tokens = d?.tokens
+      if (!tokens || typeof tokens !== "object") continue
+      const ctx = num(tokens.input) + num(tokens.cache?.read) + num(tokens.cache?.write)
+      if (ctx > 0) {
+        sum += ctx
+        count++
+      }
+    }
+    return count > 0 ? Math.round(sum / count) : 0
+  } catch {
+    return 0
+  } finally {
+    try {
+      db?.close()
+    } catch {}
+  }
+}
+
 function collectJsonlFiles(dir: string, sinceMs: number, out: string[]): void {
   let entries: import("node:fs").Dirent[]
   try {
