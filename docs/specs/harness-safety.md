@@ -126,6 +126,30 @@ Limits of the data: the ledger starts 2026-11-25. `data.ms` exists since 2026-11
 
 - **Gate report job (`gate-report`, `harness/src/jobs/gate-report.ts`, `harness/src/jobs/jobs.ts`):** scheduled weekly at `0 18 * * 5` (Friday 18:00 America/Chicago). Summarizes the past 7 days of `ci.gate`, `deploy.gate`, and `review.gate` decisions and refusal factor means, runs read-only 72 h GitHub outcome checks on refusals and up to 20 sampled pass/green approvals (capped at 300 `gh` calls, skipped when `HARNESS_NO_GH=1`), computes Alex's `"continue"` nudge rate vs the prior 7 days (filtering machine prompts from the denominator), writes `$HARNESS_STATE_DIR/reports/gate-YYYY-MM-DD.md` (default `~/.local/state/harness/reports/`), and journals `report.gate`. Why: measure whether Jev approval gates catch real faults and whether stop nudges cut manual `"continue"` prompts. Verify: `bun test harness/tests/gate-report.test.ts`. Commits: [f0eddc4](https://github.com/acastro2/alex-skills/commit/f0eddc4), [bac1422](https://github.com/acastro2/alex-skills/commit/bac1422).
 
+## Claude spend tracking (`cost-daily` and `cost-weekly`)
+
+The harness prices Claude token usage per session and per day, alerts once when daily spend crosses USD 200, and writes a weekly Monday report of Claude dollars per merged feature PR against the USD 18 target. Why: OpenCode records `claude-agent` sessions at USD 0 because they bill to the Claude subscription, hiding over USD 2,000 of Opus spend on 2026-12-05 (Alex, 2026-12-06).
+
+```mermaid
+flowchart LR
+  OC[opencode.db session_message] --> P[price.ts + prices.json]
+  CC[~/.claude/projects/**/*.jsonl] --> P
+  P --> D[cost-daily: every 30m]
+  P --> W[cost-weekly: Mon 08:00]
+  D --> A[cost.alert once at USD 200]
+  W --> R[reports/cost-YYYY-MM-DD.md]
+```
+
+- **Raw data sources (verified read-only 2026-12-06):**
+  - OpenCode (`~/.local/share/opencode/opencode.db`, opened read-only): `session_message` rows with `type = 'assistant'` and `json_extract(data, '$.model.providerID') = 'claude-agent'`. Token counts live in `data.tokens.input`, `data.tokens.output`, `data.tokens.cache.read`, and `data.tokens.cache.write`; model ID lives in `data.model.id` (`opus`, `sonnet`, `haiku`); timestamp is `time_created` (Unix ms).
+  - Claude Code (`~/.claude/projects/**/*.jsonl`): JSONL lines with `message.usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`), `message.model`, `sessionId`, and `timestamp`. Claude Code writes multiple lines per API call (one per content block) with repeated `usage`, so `harness/src/cost/usage.ts` deduplicates by `requestId` (fallback `message.id`, then `uuid`) keeping the highest `output_tokens`. Lines with `entrypoint === "opencode"` are skipped because OpenCode already records those `claude-agent` calls in `opencode.db`.
+- **Price table (`harness/src/cost/price.ts`, `harness/eval-fixtures/prices.json`):** rates per 1M tokens for `opus`, `sonnet`, and `haiku` (`input`, `output`, `cache_read`, `cache_write`), with `source` and `updated` fields so Alex can edit `harness/eval-fixtures/prices.json` directly. Unknown or `fable` model IDs return `usd: null` and a warning.
+- **Jobs (`harness/src/jobs/cost.ts`, registered in `harness/src/jobs/jobs.ts`):**
+  - `cost-daily` (`*/30 * * * *`): sums today's (`America/Chicago` calendar day) Claude spend from both sources, journals `cost.daily` (`{ day, usd, calls, avg_context_tokens, by_session }`, top 10 sessions), and on the first crossing of USD 200 sends one alert through `Deliver` (`harness/src/waker/deliver.ts`) to the newest active root session (`ended_at IS NULL AND parent_session_id IS NULL`) and journals `cost.alert`. Never alerts more than once per day.
+  - `cost-weekly` (`0 8 * * 1`, Monday 08:00 America/Chicago): sums the last 7 days of Claude spend, rolls child session spend up to root sessions, attributes each root session's spend evenly across PRs merged via `approve_command` (`command.done` / `command.approved` rows matching `gh pr merge`), separates unattributed spend, computes median and p90 vs the USD 18 target plus top 5 PRs and top 5 sessions, writes `$HARNESS_STATE_DIR/reports/cost-YYYY-MM-DD.md`, and journals `report.cost`.
+- **Do not:** count `entrypoint === "opencode"` lines from `~/.claude/projects/**/*.jsonl` (double-counts `opencode.db`), skip `requestId` deduplication on Claude Code JSONL lines, or write to `~/.local/state/harness` in tests or probes.
+- **Verify:** `cd harness && HOME=/nonexistent-cc HARNESS_NO_GH=1 HARNESS_JUDGE=fallback bun test tests/cost.test.ts` exits 0.
+
 ## Dead state
 
 One job, `sweep`, every 30 min keeps the ledger and the worktree list honest. Before it, 361 sessions were marked live with 283 idle for 6 h or more, and 80 worktree rows were open with 7 folders already deleted.

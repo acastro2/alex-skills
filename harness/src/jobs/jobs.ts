@@ -4,6 +4,7 @@ import { checkConflicts } from "../waker/conflicts.ts"
 import { wakerTick } from "../waker/waker.ts"
 import { janitorTick } from "../policies/janitor.ts"
 import { runCanary } from "./canary.ts"
+import { runCostDaily, runCostWeekly } from "./cost.ts"
 import { runGateReport } from "./gate-report.ts"
 import { runMiner } from "./miner.ts"
 import { sweepTick } from "./sweep.ts"
@@ -104,6 +105,8 @@ export function builtinJobs(db: Database): JobDef[] {
     { name: "correction-miner", schedule: "0 9 * * 1", run: () => runMiner(db) }, // D57
     { name: "canary", schedule: "0 10 * * 1", run: () => runCanary(db) }, // D63
     { name: "gate-report", schedule: "0 18 * * 5", run: () => runGateReport(db) }, // weekly Friday 18:00 America/Chicago; next run Friday 2026-12-11 18:00 America/Chicago
+    { name: "cost-daily", schedule: "*/30 * * * *", run: () => runCostDaily(db) },
+    { name: "cost-weekly", schedule: "0 8 * * 1", run: () => runCostWeekly(db) }, // weekly Monday 08:00 America/Chicago
   ]
 }
 

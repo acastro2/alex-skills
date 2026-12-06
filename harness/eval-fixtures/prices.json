@@ -1,0 +1,26 @@
+{
+  "source": "Anthropic API list pricing (https://docs.anthropic.com/en/docs/about-claude/pricing); editable by Alex",
+  "updated": "2026-12-06",
+  "currency": "USD",
+  "unit": "per_1m_tokens",
+  "families": {
+    "opus": {
+      "input": 5.0,
+      "output": 25.0,
+      "cache_read": 0.5,
+      "cache_write": 6.25
+    },
+    "sonnet": {
+      "input": 3.0,
+      "output": 15.0,
+      "cache_read": 0.3,
+      "cache_write": 3.75
+    },
+    "haiku": {
+      "input": 1.0,
+      "output": 5.0,
+      "cache_read": 0.1,
+      "cache_write": 1.25
+    }
+  }
+}
