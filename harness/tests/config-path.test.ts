@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { checkPath, isHarnessConfigPath } from "../src/shell/paths.ts"
+import { checkPath } from "../src/shell/paths.ts"
 import { checkShell, type ShellCtx } from "../src/shell/rules.ts"
 
 let root: string
@@ -99,11 +99,11 @@ test("protects project-level opencode.json(c) only at non-worktree git repo root
   const nonRepoCfg = join(root, "plain/opencode.json")
   mkdirSync(join(root, "plain"), { recursive: true })
 
-  expect(isHarnessConfigPath(rootCfg, home)).toBe(true)
-  expect(isHarnessConfigPath(dotCfg, home)).toBe(true)
+  expect(checkPath(rootCfg, "edit", { home, cwd: repo })?.ruleId).toBe("harness-config-write")
+  expect(checkPath(dotCfg, "edit", { home, cwd: repo })?.ruleId).toBe("harness-config-write")
   expect(checkShell(`echo '{}' > '${rootCfg}'`, ctxFor(repo, repo))?.ruleId).toBe("harness-config-write")
   expect(checkShell(`echo '{}' > '${dotCfg}'`, ctxFor(repo, repo))?.ruleId).toBe("harness-config-write")
 
-  expect(isHarnessConfigPath(nestedCfg, home)).toBe(false)
-  expect(isHarnessConfigPath(nonRepoCfg, home)).toBe(false)
+  expect(checkPath(nestedCfg, "edit", { home, cwd: repo })).toBeNull()
+  expect(checkPath(nonRepoCfg, "edit", { home, cwd: root })).toBeNull()
 })

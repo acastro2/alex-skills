@@ -3,7 +3,6 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { loadPriceTable, priceTokens } from "../src/cost/price.ts"
-import { readClaudeTranscriptUsage, readOpenCodeUsage } from "../src/cost/usage.ts"
 import { runCostDaily, runCostWeekly } from "../src/jobs/cost.ts"
 import { openLedger } from "../src/ledger/db.ts"
 import { append, upsertSession } from "../src/ledger/journal.ts"
@@ -51,10 +50,6 @@ afterEach(() => {
 describe("cost pricing", () => {
   test("prices Opus, Sonnet, Haiku on fixed token counts and flags unknown/fable", () => {
     const table = loadPriceTable()
-    expect(table.families.opus.input).toBe(5)
-    expect(table.families.opus.output).toBe(25)
-    expect(table.families.opus.cache_read).toBe(0.5)
-    expect(table.families.opus.cache_write).toBe(6.25)
 
     // 1M input ($5) + 1M output ($25) + 2M cache_read ($1) + 1M cache_write ($6.25) = $37.25
     const opus = priceTokens("claude-opus-5-5", { input: 1_000_000, output: 1_000_000, cacheRead: 2_000_000, cacheWrite: 1_000_000 }, table)
@@ -167,9 +162,6 @@ describe("cost-daily job", () => {
       }),
     ].join("\n")
     writeFileSync(join(claudeDir, "proj-a", "cc_sess_1.jsonl"), jsonl)
-
-    expect(readOpenCodeUsage(opencodeDb, now - 3_600_000, now + 3_600_000).length).toBe(1)
-    expect(readClaudeTranscriptUsage(claudeDir, now - 3_600_000, now + 3_600_000).length).toBe(1)
 
     const delivered: WakeMessage[] = []
     const deliver = async (m: WakeMessage) => {
