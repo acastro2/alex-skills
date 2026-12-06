@@ -72,8 +72,10 @@ function readReviewedRelaxations(path = RELAXATIONS_PATH): Set<string> {
 function commandSha256(rawLine: string): string | null {
   try {
     const call = JSON.parse(rawLine) as { input?: Record<string, unknown> }
-    if (typeof call.input?.command !== "string") return null
-    return createHash("sha256").update(call.input.command).digest("hex")
+    // Shell calls match on the command; edit/write calls match on the file path.
+    const key = [call.input?.command, call.input?.path, call.input?.filePath, call.input?.file_path].find((v) => typeof v === "string")
+    if (typeof key !== "string") return null
+    return createHash("sha256").update(key).digest("hex")
   } catch {
     return null
   }
