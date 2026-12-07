@@ -85,7 +85,7 @@ flowchart LR
 | `egress` | `tool.before` | `egress` | `advise` | Logs outbound network calls in `egress.warning` rows without blocking | Gives visibility into external calls |
 | `page-port` | `tool.before` | `pageport` | `enforce` | Denies agent shell calls targeting the local dashboard port (`4317`/`4316`) | Keeps the human dashboard off-limits to agents |
 | `turn-budget` | `tool.before` | `turnbudget` | `inject` | Warns a root turn once at 80% and 100% of its tool-call budget | Nudges long root turns to delegate or stop |
-| `context-ceiling` | `tool.before` | `contextceiling` | `enforce` | Warns at 200k tokens and denies work tools at 300k (`+100k` per new prompt) | Stops runaway context cost in root sessions |
+| `context-ceiling` | `tool.before` | `contextceiling` | `enforce` | Warns at 400k tokens and denies work tools at 550k (`+100k` per new prompt) | Stops runaway context cost in root sessions without firing on the ~190k Turn-1 baseline |
 | `compact-state` | `session.start` | `compact` | `inject` | Restores todos, workstream, worktree, and kept processes after compaction | Prevents context loss across compactions |
 | `inject-ui` | `tool.before`, `tool.after` | `inject` | `inject` | Injects UI standards on the first UI file edit in a session | Ensures UI rules load before or right after UI edits |
 | `inject-coding` | `tool.before`, `tool.after` | `inject` | `inject` | Injects `coding` standards on the first code edit in a session | Ensures coding rules load before code changes |

@@ -1,5 +1,5 @@
 // tool.before: per-session context-token ceiling for root sessions (workers exempt).
-// Warns once per turn at soft ceiling (default 200k) and denies non-exempt tools at hard ceiling (default 300k).
+// Warns once per turn at soft ceiling (default 400k) and denies non-exempt tools at hard ceiling (default 550k).
 // A new human prompt raises the hard ceiling by +100k above the prior deny's avg_tokens so Alex can say continue.
 import { defaultOpenCodeDbPath, readSessionContextTokens } from "../cost/usage.ts"
 import { append } from "../ledger/journal.ts"
@@ -9,8 +9,8 @@ import { isExemptTool } from "./turnbudget.ts"
 import { q1, type Env, type Out } from "./util.ts"
 
 export const RULE = "context-ceiling"
-export const DEFAULT_SOFT = 200_000
-export const DEFAULT_HARD = 300_000
+export const DEFAULT_SOFT = 400_000
+export const DEFAULT_HARD = 550_000
 export const CONTINUE_STEP = 100_000
 export const LOOKBACK_MS = 30 * 60_000
 export const MEMO_MS = 30_000
