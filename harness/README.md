@@ -1,31 +1,257 @@
 # harness
 
-Rules in code, not prose: hooks for Claude Code and a plugin for OpenCode that call one core. Design history: `../docs/specs/harness-evolution.md`. Rules, targets, fail-closed design, and open risks: `../docs/specs/harness-safety.md`.
+The harness enforces coding, safety, and workflow rules in code across Claude Code and OpenCode through one `decide(event)` core.
+Prose rules drift and fail silently when sessions grow long, so the harness intercepts every tool call, prompt, and stop event and records every decision in an append-only SQLite ledger.
+
+Design history lives in `docs/specs/harness-evolution.md`. Safety targets, invariants, and open host gaps live in `docs/specs/harness-safety.md`.
+
+## 1. Overview and why
+
+Both Claude Code hooks and the OpenCode plugin translate host events into one `HarnessEvent` shape (`harness/src/types.ts`) and call `decide(event)` (`harness/src/core.ts`).
+Every call appends one hash-chained row to `~/.local/state/harness/ledger.db`.
+Agents use the `harness` MCP server (`harness/src/mcp/agent.ts`) for explicit actions such as creating worktrees, verifying diffs, requesting approvals, and messaging other sessions.
+A local background service (`harness-serve`) runs the dashboard on `127.0.0.1:4317` and executes 9 scheduled jobs.
+
+## 2. Architecture
+
+```mermaid
+flowchart LR
+  Host[Claude hooks / OpenCode plugin] --> Norm[normalize.ts]
+  Norm --> Core[core.ts decide]
+  Host -.core error / missing bun.-> Lite[bin/hook + guard-lite.ts]
+  Core --> Pol[policies + shell guard]
+  Core --> DB[(ledger.db WAL)]
+  Lite -.read-only.-> DB
+  MCP[MCP server agent.ts] --> DB
+  Serve[harness-serve] --> DB
+  Serve --> Jobs[jobs + waker]
+```
+
+## 3. Layout
 
 | Path | Holds |
 | --- | --- |
-| `src/types.ts` | `HarnessEvent` and `Decision`, the one interface |
-| `src/core.ts` | `decide(event)`: runs the policies in order |
-| `src/shell/` | shell command parser and the shell and path rules |
-| `src/ledger/` | SQLite storage, migrations, journal, rule registry, authority |
-| `src/adapters/` | `claude.ts` (command hook entry) and the OpenCode plugin |
-| `src/install.ts` | writes both tools' config from `src/manifest.ts` |
-| `src/jobs/` | scheduled jobs (`sweep`, `canary`, `correction-miner`, weekly `gate-report`) |
-| `src/eval/` | replay, daily report, and autoresearch safety guard (`guard.ts`) |
-| `guard-lite.ts` | the destructive rules alone, for when the core fails |
+| `harness/src/core.ts` | `decide(event)` entry point; routes events through policies, injections, and journal append |
+| `harness/src/types.ts` | `HarnessEvent`, `Decision`, and `HostTool` interface types |
+| `harness/src/turn.ts` | Maps host tool names to normalized kinds (`shell`, `write`, `edit`, `read`, `subagent`, `question`) |
+| `harness/src/judgment.ts` | Typed Jev judgment wrapper used by approval gates, `wrap_up`, and `stop-finish` |
+| `harness/src/manifest.ts` | Single list of Claude Code hooks and the OpenCode plugin entry |
+| `harness/src/install.ts` | Writes Claude Code `settings.json` hooks and OpenCode plugin shim from `manifest.ts` |
+| `harness/src/cli.ts` | Terminal CLI for `harness requests` and `harness approve <sha8>` (TTY + Touch ID) |
+| `harness/guard-lite.ts` | Pure fail-closed fallback guard for `tool.before` when the core fails or locks |
+| `harness/src/adapters/` | `claude.ts`, `opencode-plugin.ts`, and `normalize.ts` |
+| `harness/src/shell/` | Structural shell parser (`parse.ts`), rule checks (`rules.ts`), path matching (`paths.ts`), context (`ctx.ts`) |
+| `harness/src/policies/` | Policy modules for guards, stops, workers, prompts, cgroups, janitor, wrap-up, and inter-agent messages |
+| `harness/src/ledger/` | SQLite open/migrate (`db.ts`), hash-chained `journal.ts`, `registry.ts`, `authority.ts`, `integrity.ts`, `killaudit.ts`, `ulid.ts`, and migrations `001` to `008` |
+| `harness/src/mcp/` | Stdio MCP server (`agent.ts`), fixed ledger reports (`query.ts`), `roster.ts`, and approval offers (`confirm.ts`) |
+| `harness/src/proof/` | `verify.ts`, `run-verify.ts`, `bundle.ts`, `gate.ts`, `apply.ts`, and `config-apply.ts` |
+| `harness/src/worktree/` | `lifecycle.ts` (`worktree_new`, `workstream_update`, `keep_process`, `land`), `command.ts` (`approve_command`), `merge.ts`, `handoff.ts` |
+| `harness/src/waker/` | `waker.ts`, `conflicts.ts`, and `deliver.ts` (OpenCode synthetic wake + Claude inbox) |
+| `harness/src/jobs/` | Scheduler (`jobs.ts`) and job modules (`sweep.ts`, `canary.ts`, `miner.ts`, `gate-report.ts`, `cost.ts`) |
+| `harness/src/serve/` | HTTP/HTTPS dashboard server (`main.ts`, `server.ts`, `auth.ts`, `actions.ts`, `snapshot.ts`, `resources.ts`, `tls.ts`, `db.ts`) |
+| `harness/src/cost/` | Token usage reader (`usage.ts`) and model price table loader (`price.ts`) |
+| `harness/src/eval/` | `guard.ts` (safety eval), `replay.ts` (decision diff), `corpus.ts`, `score.ts`, `daily.ts`, `destructive.ts` |
+| `harness/ui/` | Dashboard web app (`ui/app/`) and office scene (`ui/office/`) |
+| `harness/bin/` | Shell wrappers: `hook`, `harness`, `harness-rollback`, `harness-service`, `harness-serve-run`, `harness-tls`, `touchid.swift` |
+| `harness/eval-fixtures/` | Labeled guard fixtures (`labeled.jsonl`, `labeled-v2.jsonl`), `reviewed-relaxations.jsonl`, `prices.json` |
+| `harness/tests/` | Bun test files covering guards, ledger, approvals, verify, apply, jobs, roster, and resource limits |
 
-## Verification
+## 4. All 28 rules
 
-Run targeted tests from this folder: `bun test tests/<file>.test.ts`. Run the autoresearch safety guard with `bun src/eval/guard.ts` (reviewed safety relaxations live in `eval-fixtures/reviewed-relaxations.jsonl`).
+`harness/src/ledger/registry.ts` defines the 28 rules seeded into the `rules` table.
 
-## User-facing behavior
+| Rule ID | Event(s) | Module | Default | What it does | Why |
+| --- | --- | --- | --- | --- | --- |
+| `recursive-delete` | `tool.before` | `destructive` | `enforce` | Denies recursive delete outside temp dirs or safe targets | Stops accidental deletion of repo or home files |
+| `merge-in-shell` | `tool.before` | `destructive` | `enforce` | Denies `gh` merge, PR approve, and deploy approve in shell | Forces human approval through `approve_command` |
+| `destructive-git` | `tool.before` | `destructive` | `enforce` | Denies force push, hard reset, and unmerged branch or worktree delete | Prevents silent loss of commits and dirty worktrees |
+| `opaque-exec` | `tool.before` | `destructive` | `enforce` | Denies pipe-to-shell, `eval`, and unparsed dynamic execution | Stops shell guards from being bypassed by hidden commands |
+| `local-iac` | `tool.before` | `shell` | `enforce` | Denies local `tofu` and `terraform` runs | Prevents heavy IaC runs from stalling the Mac |
+| `long-wait` | `tool.before` | `shell` | `enforce` | Denies foreground `sleep > 60` s, `--watch`, `gh run watch`, and `tail -f` | Keeps sessions moving instead of blocking |
+| `poll-loop` | `tool.before` | `poll` | `enforce` | Denies root polling loops (3rd poll in 10 min) and loop sleeps `>= 30` s | Stops root sessions from burning tokens on poll loops |
+| `push-gate` | `tool.before` | `worker` | `enforce` | Checks that a green `verify` bundle covers pushes to the default branch | Prevents unverified code from landing on main |
+| `pr-body` | `tool.before` | `prbody` | `enforce` | Requires reading `coding/references/pr-description.md` or structured `--body-file` before `gh pr create`/`edit` | Keeps PR bodies consistent and factual |
+| `ledger-write` | `tool.before` | `authority` | `enforce` | Denies writes to `~/.local/state/harness/ledger.db` and unsafe `sqlite3` reads | Protects audit integrity and grant tokens |
+| `harness-self` | `tool.before` | `authority` | `enforce` | Denies direct edits to applied harness code and agent runs of `harness approve` | Prevents an agent from modifying or approving its own guard |
+| `harness-config-write` | `tool.before` | `authority` | `enforce` | Denies direct edits to live `~/.config/opencode` and `~/.claude` configs | Forces live config changes through `config_request` and `config_apply` |
+| `main-checkout-write` | `tool.before` | `worktree` | `enforce` | Denies writes inside the main checkout of a git repo | Isolates parallel sessions in worktrees |
+| `mcp-session` | `tool.before` | `mcp` | `enforce` | Binds MCP calls to the real session ID | Stops one session from borrowing another session's grant |
+| `stop-proof` | `stop` | `stop` | `enforce` | Denies stop when code changed with no observed run output | Ensures done means shown, not claimed |
+| `stop-links` | `stop` | `stop` | `enforce` | Denies stop when an outward change (PR, push, ticket) lacks its URL | Makes every outward change one click to verify |
+| `stop-finish` | `stop` | `stop` | `enforce` | Nudges a session up to 3 times if work looks unfinished before handback | Cuts premature stops that require "continue" prompts |
+| `spawn-model` | `tool.before` | `worker` | `enforce` | Denies subagent spawns with no explicit `model` | Stops workers from inheriting expensive default models |
+| `spawn-acceptance` | `tool.before` | `worker` | `enforce` | Denies subagent spawns without an `ACCEPTANCE:` block and appends worker rules | Gives every worker verifiable acceptance commands |
+| `spawn-lane` | `tool.before` | `worker` | `enforce` | Restricts subagents spawned by a worker to the cheap lane | Stops nested workers from escalating spend |
+| `egress` | `tool.before` | `egress` | `advise` | Logs outbound network calls in `egress.warning` rows without blocking | Gives visibility into external calls |
+| `page-port` | `tool.before` | `pageport` | `enforce` | Denies agent shell calls targeting the local dashboard port (`4317`/`4316`) | Keeps the human dashboard off-limits to agents |
+| `turn-budget` | `tool.before` | `turnbudget` | `inject` | Warns a root turn once at 80% and 100% of its tool-call budget | Nudges long root turns to delegate or stop |
+| `context-ceiling` | `tool.before` | `contextceiling` | `enforce` | Warns at 200k tokens and denies work tools at 300k (`+100k` per new prompt) | Stops runaway context cost in root sessions |
+| `compact-state` | `session.start` | `compact` | `inject` | Restores todos, workstream, worktree, and kept processes after compaction | Prevents context loss across compactions |
+| `inject-ui` | `tool.before`, `tool.after` | `inject` | `inject` | Injects UI standards on the first UI file edit in a session | Ensures UI rules load before or right after UI edits |
+| `inject-coding` | `tool.before`, `tool.after` | `inject` | `inject` | Injects `coding` standards on the first code edit in a session | Ensures coding rules load before code changes |
+| `stale-worker` | `tool.after`, `prompt`, `waker` | `staleworker` | `inject` | Alerts parent sessions when a background worker goes silent or finishes | Keeps parents from forgetting running workers |
 
-- **Approvals (`approve_command`):** merges, PR approvals, and deployment approvals show Alex the exact built-in `gh` command verbatim through the host's question tool (`AskUserQuestion` in Claude Code, `question` in OpenCode, or MCP elicitation in other clients). Jev gates (`ci.gate`, `deploy.gate`, `review.gate`) check CI, deploy plans vs PRs, and PR review risk before asking (`p >= 0.80` refuses, `p <= 0.20` passes, middle warns `Jev unsure`), and print a sorted `Why` factor line. Agents may reject a pending deployment directly in shell with `gh api ... pending_deployments` and literal `state=rejected`.
-- **Harness apply (`harness_apply`):** applies a reviewed harness change through the host's question tool (or MCP elicitation in other clients), with typed `HARNESS-OK`, the dashboard passkey, and `harness approve <sha8>` as fallbacks.
-- **Read-only ledger checks:** read the ledger safely with `sqlite3 -readonly -safe ~/.local/state/harness/ledger.db "<query>"` (both flags required; `-init` and `-unsafe-testing` stay denied).
-- **PR bodies (`pr-body`):** `gh pr create` and `gh pr edit --body*` require reading `coding/references/pr-description.md` in the session or passing `--body-file` with structured sections (from disk or a single same-command `cat`/`tee` heredoc).
-- **Long waits (`long-wait`):** foreground waits over 60 s are denied with `"Drive, don't wait"`. Run long commands in the background (`background: true`) and check back with one short read.
-- **Verification and wrap-ups:** `verify` resolves its default base from `origin/main` (fallback `origin/HEAD`) and honors exact paths declared under `TESTS-CHANGED:`. Read recent shipped work with the read-only `wrapups` MCP tool.
-- **Agent roster and messaging (`agents`, `agent_message`):** read-only `agents` lists root sessions with status (`waiting`/`working`/`idle`/`off`), repo, active branch, and data-built summary; `agent_message` sends short scrubbed notes to active peers (direct via `Deliver` when idle, queued for next `prompt`/`tool.after` when busy; 5/sender/h, 3 queued/target, grant phrases refused).
-- **Weekly gate report (`gate-report`):** runs Fridays at 18:00 America/Chicago, writes `$HARNESS_STATE_DIR/reports/gate-YYYY-MM-DD.md` with gate stats, 72 h GitHub outcomes, and Alex's `"continue"` nudge rate.
-- **Claude spend tracking (`cost-daily`, `cost-weekly`):** prices OpenCode `claude-agent` and Claude Code tokens from `eval-fixtures/prices.json`, alerts once at USD 200/day, and writes weekly Monday reports to `$HARNESS_STATE_DIR/reports/cost-YYYY-MM-DD.md`.
+### Rule modes and overrides
+
+Each rule runs in one of four modes: `enforce` (denies matching calls), `advise` (journals the hit and allows), `inject` (attaches context text and allows), or `off` (skips the rule).
+
+- **Auto-demotion:** Marking a send-back false (`markWrong()` in `harness/src/ledger/registry.ts`) increments `wrong_today`. On the 3rd false hit in one UTC day (`wrong_today >= 3`), the rule automatically flips to `advise`.
+- **Environment override:** Setting `HARNESS_DISABLE=rule-a,rule-b` turns those rule IDs off for that process.
+- **Root-prompt switches (`harness/src/ledger/authority.ts`):** Alex can type `harness off` (sets `harness_off=1`; allows all calls while still journaling), `harness on` (clears kill switch), `harness on <rule>` (re-enables one rule and resets `wrong_today = 0`), `harness wrong` (marks the latest send-back false), or `harness rollback` as the first line of a root prompt.
+
+## 5. Fail-closed design and `guard-lite.ts`
+
+Pre-tool hooks fail closed so a missing binary or locked ledger never drops core safety rules.
+
+- **`harness/bin/hook`:** POSIX `/bin/sh` wrapper used by Claude Code `PreToolUse` entries (`onFailure: "block"` in `harness/src/manifest.ts`). If `bun` is missing, the script is missing, or the script exits with a code other than `0` or `2`, `bin/hook` prints a `PreToolUse` deny JSON payload and exits `2`.
+- **`HOOK_BUSY_MS` (300 ms):** Hooks set `PRAGMA busy_timeout = 300` (`harness/src/ledger/db.ts`) so a writer lock causes a fast core error instead of a 5-second stall.
+- **`harness/guard-lite.ts`:** Runs as a standalone Claude Code `PreToolUse` hook and as the adapter fallback (`liteCheck` / `unavailableCheck`) when `decide()` throws. It enforces the destructive shell rules with no ledger at all, reads `ledger.db` read-only with a 300 ms timeout for `ledger-write`, `harness-self`, `harness-config-write`, `page-port`, and `main-checkout-write` (defaulting to `enforce` if unreadable), and denies pushes to the default branch when the core is unavailable.
+- **Fail-open hooks:** `stop`, `prompt`, `session.start`, `session.end`, and `tool.after` run with `onFailure: "continue"` so a broken harness never traps a live session.
+- **Known host gap (`b2`):** If Claude Code sends `SIGKILL` to a timed-out hook process, the host allows the tool call. Tracked in `docs/specs/harness-safety.md`.
+
+## 6. Shell and path guard (`harness/src/shell/`)
+
+`harness/src/shell/parse.ts` parses shell lines into commands, arguments, redirections, pipelines, and `cd` directories without executing anything. `harness/src/shell/rules.ts` and `harness/src/shell/paths.ts` evaluate those parsed commands.
+
+- **`harness-config-write`:** Protects live config roots (`~/.config/opencode`, `~/.claude`) by resolving symlinks and checking both shell redirections/commands and file-edit paths. Worktree copies of dotfiles are not live configs.
+- **`destructive-git`:** Allows safe cleanups (`git worktree remove` without `--force`, `git worktree prune`, `git branch -d`, and `git push origin --delete <branch>` when `provenMerged` confirms the branch is already merged into the default branch). Denies force pushes, hard resets, and force deletes unless routed through `approve_command`.
+- **`opaque-exec`:** Denies `curl | sh`, `eval`, base64-decoded pipes, and dynamic command substitution that hides the real command from the parser.
+- **Read-only ledger reads (`ledger-write`):** Allows `sqlite3 -readonly -safe ~/.local/state/harness/ledger.db "<query>"` when both flags are present; denies `-init`, `-unsafe-testing`, and any write or non-readonly access.
+- **`local-iac`:** Denies `tofu` and `terraform` commands in local shells.
+- **`long-wait` and `poll-loop`:** Denies foreground `sleep > 60` s, `--watch`, `gh run watch`, `tail -f`, loop sleeps `>= 30` s, and a 3rd polling call within 10 minutes in a root session.
+- **`pr-body`:** Denies `gh pr create` and `gh pr edit --body*` until `coding/references/pr-description.md` has been read in the session or a structured `--body-file` is provided.
+
+## 7. Authority, grants, and approval flows
+
+Grants are single-use rows in the `tokens` table (`harness/src/ledger/authority.ts`), bound to a journal `grant` row via `grant_seq`.
+`holds()` verifies the join to `journal` so a row inserted behind the guard's back is never honored.
+Question-tool and MCP elicitation grants expire in 2 minutes (`ELICIT_GRANT_TTL_MS`); CLI, dashboard passkey, and typed-line grants expire in 30 minutes (`GRANT_TTL_MS`).
+
+1. **`approve_command` (`harness/src/worktree/command.ts`):** Accepts one built-in `gh` command (no aliases, no extensions, no shell metacharacters) that the shell guard denies, or `git -C <abs-repo> branch -D <branch>` / `git -C <abs-repo> worktree remove --force <abs-path>`. Before asking Alex, Jev gates (`ci.gate`, `deploy.gate`, `review.gate`) evaluate CI state, deploy plans, or PR risk (`p >= 0.80` refuses, `p <= 0.20` passes, middle warns `Jev unsure`). On Claude Code and OpenCode, the first call returns a question-tool offer (`questions`); after Alex picks Yes, the second call consumes the 2-minute token and executes the argv directly without a shell. Other MCP clients use elicitation in one call.
+2. **`harness_request` -> `harness_apply` (`harness/src/proof/apply.ts`):** `harness_request` diffs the target 40-char commit SHA against main and journals the review text. `harness_apply` checks for a valid `harness` token (asking via question tool or elicitation if missing), extracts the commit's `harness/` tree into `~/.local/state/harness/applied/<sha>`, flips the `~/.local/state/harness/current` symlink, runs the applied tree's `install.ts`, loads `RULES` from the applied tree via `appliedRules()` to seed new rules and raise untouched defaults, and restarts `harness-serve`. Fallbacks when question/elicitation is unavailable: `harness approve <sha8>` in a TTY (with Touch ID on macOS), dashboard WebAuthn passkey, or typed `HARNESS-OK <sha8> <digest8>` in a root prompt.
+3. **`config_request` -> `config_apply` (`harness/src/proof/config-apply.ts`):** Proposes a git unified diff for `opencode.json`/`opencode.jsonc` at the root of `~/.config/opencode` or `settings*.json` at the root of `~/.claude`. Refuses any diff touching other files, containing `harness` on added/removed lines, targeting dirty files, or on a repo behind `origin/main`. On Alex's approval via question tool or elicitation, `config_apply` applies the patch, commits, and pushes to `origin HEAD:main`.
+
+## 8. Ledger and storage (`harness/src/ledger/`)
+
+`ledger.db` runs in `WAL` mode (`PRAGMA synchronous = NORMAL`, `PRAGMA foreign_keys = ON`, `PRAGMA auto_vacuum = INCREMENTAL` on creation).
+Every `journal` row stores `prev_hash` and `row_hash` (`harness/src/ledger/journal.ts`).
+`verifyChain()` validates the full hash chain; `integrity()` checks that every token has a matching `grant` journal row and every bundle matches its stored digest.
+
+Core tables from `001_init.sql` (17 tables, plus 4 journal views `sendbacks`, `nudges`, `corrections`, `egress`):
+`schema_meta`, `sessions`, `rules`, `journal`, `requests`, `tokens`, `applies`, `page_auth`, `processes`, `snapshots`, `workstreams`, `workstream_steps`, `workers`, `bundles`, `worktrees`, `watches`, `jobs`.
+
+Migrations are forward-only SQL files in `harness/src/ledger/migrations/`:
+
+| Migration | Change |
+| --- | --- |
+| `001_init.sql` | Creates the 17 tables, 4 views, and initial indexes (3 on `journal`, 1 on `worktrees`, 1 on `watches`) |
+| `002_workstream_objective.sql` | Adds `workstreams.objective` |
+| `003_hot_indexes.sql` | Adds 3 `journal` indexes (`session_turn`, `session_event_time`, `session_rule`) and `processes_session_id` |
+| `004_worker_last_active.sql` | Adds `workers.last_active_at` |
+| `005_worker_last_active_event.sql` | Adds `workers.last_active_event` |
+| `006_worker_session_index.sql` | Adds `workers_session(worker_session_id)` |
+| `007_token_target.sql` | Adds `tokens.target` for scoped grants |
+| `008_non_journal_indexes.sql` | Keeps `journal` fixed at 7 indexes (including primary/unique) and adds 5 non-journal indexes (`bundles_head_sha`, `workers_parent`, `worktrees_session_state`, `workstreams_owner_updated`, `workstream_steps_ws_pos`) |
+
+`sweepTick()` (`harness/src/jobs/sweep.ts`) runs `PRAGMA analysis_limit = 1000; PRAGMA optimize;` every 30 minutes to keep query planner stats current without blocking hooks.
+
+## 9. MCP server (`harness/src/mcp/agent.ts`)
+
+The stdio MCP server exposes 17 tools.
+`HARNESS_SESSION` overrides any `session` argument so a model cannot spoof another session ID (`mcp-session`).
+On every `list_tools` and `call_tool` request, `liveTools()` resolves `~/.local/state/harness/current/harness/src/mcp/agent.ts` so long-lived sessions run newly applied code without restarting; a 5-second poller sends `tools/list_changed` when `current` moves.
+`harness_request` and `harness_apply` spawn a fresh `bun` process (`viaFresh`) so they never run with stale in-memory imports.
+
+| Tool | Purpose |
+| --- | --- |
+| `worktree_new` | Creates a git worktree at `~/.worktrees/<repo>/<name>` from `origin/HEAD` and records it |
+| `workstream_update` | Updates title, one-line objective, state, and ordered steps in the live handoff |
+| `keep_process` | Marks a PID to survive (`keep=true`) or die with (`keep=false`) session end |
+| `harness_status` | Returns kill switch, all 28 rule modes, open grants, live sessions, `chainOk`, and `integrity` |
+| `harness_query` | Fixed read-only reports (`verdicts`, `rule_hits`, `session`, `shipped`), text scrubbed |
+| `wrapups` | Read-only alias over `harness_query(report='shipped')` with optional `target_session` filter |
+| `verify` | Runs acceptance commands against a clean diff and records a signed proof `bundle` |
+| `harness_request` | Builds and journals a review for a 40-char harness commit SHA |
+| `harness_apply` | Applies an approved harness commit to `applied/<sha>`, flips `current`, and restarts `harness-serve` |
+| `config_request` | Validates and journals a unified diff for live `~/.config/opencode` or `~/.claude` config |
+| `config_apply` | Applies an approved config diff, commits, and pushes to `origin HEAD:main` |
+| `jobs_status` | Lists all 9 scheduled jobs with schedule, `last_run_at`, and `last_result` |
+| `job_run_now` | Journals a `job.requested` row so `harness-serve` runs that job within ~10 s |
+| `approve_command` | Runs a shell-denied `gh` command or force git branch/worktree delete after Alex approves |
+| `wrap_up` | Verifies production proof and committed docs, closes workstreams, and records `session.wrapup` |
+| `agents` | Read-only roster of root sessions with status, repo, active branch, summary, and active workers |
+| `agent_message` | Sends a short scrubbed note (1 to 500 chars) to an active peer session |
+
+## 10. Agent roster, inter-agent messaging, and waker
+
+- **`agents` (`harness/src/mcp/roster.ts`):** Lists root sessions seen in the window (default 24 h), filtering out stale worktree branches. Status rules: `off` (`ended_at != null` or idle `>= 30` min), `waiting` (unanswered `question.asked`), `working` (last event is not `stop` and work event within 2 min), else `idle`. Nested `workers[]` include only active (non-`off`) workers. Each row carries a concise data-built `summary` (objective, next step, last tool call age), never LLM-generated prose.
+- **`agent_message` (`harness/src/policies/agentmsg.ts`):** Only root sessions may send; self-sends and `off` targets are refused. Limits: 5 messages per sender per hour, max 3 queued per target, max 500 chars. Refuses grant or control phrases (`HARNESS-OK`, `MERGE-OK`, `harness off/on/wrong/rollback/approve`). For `idle` targets, delivers directly through `Deliver` (10 s timeout) and falls back to the queue if delivery fails. For busy targets, queues the message and drains it as injected context (`Message from another agent (not from Alex):`) on the target's next `prompt`, `tool.after`, or `stop`.
+- **Waker delivery (`harness/src/waker/deliver.ts`):** Wakes OpenCode sessions via `opencode api post /api/session/<id>/synthetic` (`delivery: "steer"`, 10 s timeout). For Claude Code sessions (which lack a wake API), appends to `~/.local/state/harness/inbox/<session>.txt`, which `takeInbox()` injects on the next `prompt` or `session.start`.
+
+## 11. Verification, wrap-up, and process/resource control
+
+- **`verify` (`harness/src/proof/verify.ts`):** Resolves the default base from `origin/main` (fallback `origin/HEAD`). Checks test file hashes against base to flag tampered tests unless exact paths are declared under `TESTS-CHANGED:`. Runs each acceptance command with a 10-minute timeout, rejects trivial commands (`true`, `echo`) or modified runner configs as `partial`, and stores a digest-checked `bundle` row.
+- **`wrap_up` (`harness/src/policies/wrapup.ts`):** Root sessions only. Refuses while live workers or unkept processes exist. Runs a Jev outcome check on `proof` (rejects local-only, PR-only, or dev-only claims) and a docs gate against `coding/references/docs.md` (every listed doc must be committed and on origin, unless `no_docs_reason` is given). Closes open workstreams, writes `session.wrapup`, and silences non-safety nudges until the next prompt.
+- **`stop-finish` (`harness/src/policies/stop.ts`):** Classifies stops when work appears incomplete and nudges up to 3 times before letting the session hand back.
+- **Cgroup caps (`harness/src/policies/cgroup.ts`):** Places agent sessions under `<user-manager>/harness-agents/harness-<pid>/`. Machine parent budget: `(nproc - 2)` cores, 80% `MemTotal`, 8192 pids. Per-session cap: fair CPU share (no `cpu.max`), 8 GiB `memory.max`, 4096 `pids.max`. Falls back to flat 2-core / 6 GiB / 512-pid caps if the parent group cannot be created.
+- **Janitor (`harness/src/policies/janitor.ts`):** Kills test/build runs (`vitest`, `jest`, `esbuild`, `webpack`, `tsc`, `pytest`) in live session trees at 60 s tree CPU time or 10 min wall time, orphaned test/build runs past 10 min wall time, and orphaned dev servers (`vite`, `nodemon`, `playwright-mcp`) past 30 min wall time. Skips `keep_process` trees and harness scripts.
+- **Process lifecycle (`harness/src/policies/processes.ts`, `harness/src/ledger/killaudit.ts`):** Unkept session processes and background worker processes are terminated on `session.end`. `keep_process(keep=true)` exempts a PID and records it for the handoff; kills are audited via `killaudit.ts`.
+
+## 12. Dashboard (`harness/src/serve/`, `harness/ui/`) and scheduled jobs (`harness/src/jobs/`)
+
+`harness-serve` binds `127.0.0.1:4317` (default `4316` on macOS) and redirects `127.0.0.1` to `localhost` so WebAuthn passkeys work.
+When `harness-tls` has issued a `mkcert` cert under `~/.config/harness/tls/`, the server runs HTTPS.
+The UI (`harness/ui/app/` and `harness/ui/office/`) streams snapshots over SSE (`/api/events`) and exposes authenticated read/action endpoints (`/api/snapshot`, `/api/journal`, `/api/action/<name>`). High-risk actions require a fresh passkey tap.
+
+`startJobs()` (`harness/src/jobs/jobs.ts`) runs 9 built-in cron jobs (local timezone) and polls every 10 s for `job_run_now` requests and missed-schedule catch-up:
+
+| Job | Schedule | Purpose |
+| --- | --- | --- |
+| `prune` | `0 3 * * *` | Prunes `journal` rows older than 90 days and runs `PRAGMA incremental_vacuum` |
+| `waker` | `*/2 * * * *` | Polls open watches (PR merges, stalls, conflicts) and wakes owning sessions |
+| `janitor` | `*/2 * * * *` | Kills runaway or orphaned test/build/dev processes |
+| `sweep` | `*/30 * * * *` | Closes sessions idle `>= 6` h, removes clean pushed orphan worktrees, and runs `PRAGMA optimize` |
+| `correction-miner` | `0 9 * * 1` | Mines weekly `correction` journal rows for repeated agent mistakes |
+| `canary` | `0 10 * * 1` | Runs bypass probes against the active guard rules and checks model routing |
+| `gate-report` | `0 18 * * 5` | Writes weekly gate stats, 72 h GitHub outcomes, and nudge rate to `$HARNESS_STATE_DIR/reports/gate-YYYY-MM-DD.md` |
+| `cost-daily` | `*/30 * * * *` | Prices OpenCode `claude-agent` and Claude Code tokens from `eval-fixtures/prices.json`; alerts once at USD 200/day |
+| `cost-weekly` | `0 8 * * 1` | Writes weekly Monday spend report to `$HARNESS_STATE_DIR/reports/cost-YYYY-MM-DD.md` |
+
+## 13. CLI, binaries, and install
+
+| Entry point | Purpose |
+| --- | --- |
+| `harness/bin/harness` | Runs `harness/src/cli.ts`: `harness requests` (read-only) and `harness approve <sha8>` (requires `/dev/tty`, typed digest, and Touch ID on macOS) |
+| `harness/bin/harness-rollback` | Out-of-band rollback to the previous verified `applied/<sha>` tree without depending on installed hooks |
+| `harness/bin/harness-service` | Installs, uninstalls, or checks the `harness-serve` user service (`systemd --user` on Linux, LaunchAgent on macOS) |
+| `harness/bin/harness-serve-run` | Execs `bun` against `~/.local/state/harness/current/harness/src/serve/main.ts` so `harness_apply` takes effect on restart |
+| `harness/bin/harness-tls` | Issues or checks the `mkcert` localhost TLS certificate in `~/.config/harness/tls/` |
+| `harness/bin/hook` | POSIX `/bin/sh` fail-closed wrapper for Claude Code `PreToolUse` hooks |
+| `harness/src/install.ts` | Writes Claude Code hook entries and the OpenCode plugin shim from `harness/src/manifest.ts` |
+
+## 14. Verification, evals, and what not to do
+
+Run targeted checks from `harness/` (run `bun install` inside a fresh worktree's `harness/` folder first):
+
+```bash
+# Run one targeted test file (never run the full suite locally unless needed)
+bun test tests/shell.test.ts
+
+# Run the autoresearch safety guard against the v2 labeled fixture
+bun src/eval/guard.ts --fixture labeled-v2.jsonl
+
+# Compare guard decisions against recent journal history before harness_request
+bun src/eval/replay.ts diff
+
+# Read the live ledger safely without taking a write lock
+sqlite3 -readonly -safe ~/.local/state/harness/ledger.db "select id, mode, wrong_today from rules order by id;"
+```
+
+### What not to do
+
+- **Do not edit files in `/home/acastro20.guest/.agents/skills`.** `main-checkout-write` denies writes in the main checkout; create a worktree with `worktree_new`.
+- **Do not touch `~/.local/state/harness/ledger.db` in tests or probes.** Always pass a temporary `HARNESS_STATE_DIR` so test data never enters the live hash chain.
+- **Do not read `ledger.db` without `-readonly -safe`.** `ledger-write` denies plain `sqlite3` calls to prevent accidental writes or WAL lock contention.
+- **Do not run `git apply`, pull, or reinstall `harness-serve` by hand.** Use `harness_request` and `harness_apply` so `current`, `rules`, and the service restart stay in sync.
+- **Do not add tests for prose, config keys, or dashboard layout.** Keep the suite tiny and fast; add tests only for security, money, data writes, migrations, or bug regressions.
+- **Do not ask Alex to type `HARNESS-OK` when `harness_apply` works.** Call `harness_apply` directly so the host question tool or elicitation handles approval.
