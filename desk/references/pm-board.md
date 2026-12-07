@@ -25,6 +25,7 @@ Three invariants override every rule below:
 | `--audit` | Discovery plus maintenance in one review. |
 | `--view` / `--rollup` | Renders the standalone Ops Console executive portfolio HTML page and Outlook-safe summary email after the review gate. Uploads a `private` web artifact for review, and shares it only on Alex's explicit yes. Procedure: [pm-exec-view.md](pm-exec-view.md). |
 | `--newsletter` | Co-writes the engineering newsletter (cadence from `config.newsletter.cadence`) from verified evidence. Filters and frames candidates with Jev, publishes the web artifact (mandatory on every real run: private preview first, shared on explicit yes), and hands off an unsent Outlook draft (Graph draft-only via `outlook_draft.py` or the topbar `Copy for Outlook` clipboard fallback). Procedure: [pm-newsletter.md](pm-newsletter.md). |
+| `--spend` | Renders the reconciled 30-day AI spend report in Ops Console HTML from local OpenCode and Claude Code logs (`scripts/curator/render_spend.py`). Uploads a `private` web artifact for review, and shares it only on Alex's explicit yes. Procedure: [pm-spend.md](pm-spend.md). |
 
 Why two cadences: a daily run keeps the tracker and wiki close to true. The weekly run still owns stage moves, new rows, row comments, and the roll-up, so it must see everything the daily runs saw.
 
@@ -61,6 +62,7 @@ Org names, URLs, and vocabulary must never land in this repo, so this skill hold
 | `artifacts` | Web artifact store settings for `--view` and `--newsletter` real runs (`create_tool`, `update_tool`, `visibility_preview`, `visibility_publish`, `retention`, `content_type`). Org IDs and URLs live only in the ledger |
 | `outlook` | Optional Graph draft settings for draft-only `scripts/curator/outlook_draft.py` (`tenant` domain or UUID; defaults to `"organizations"`). Never stored under `artifacts` |
 | `newsletter` | Publication settings for `--newsletter`: `name`, `audience`, `brand`, `cadence`, `artifact_tags`, `feedback_url` (see [pm-newsletter.md](pm-newsletter.md)) |
+| `spend` | Org-specific settings for `--spend`: `monorepo`, `projects`, `monorepo_features`, `brand`, `related_brief_url`, `actions`, and prose templates (see [pm-spend.md](pm-spend.md)) |
 | `evidence.team_facts` | The `desk weekly` facts file that already holds the team's PRs and tracker tickets |
 
 If a `config` key is missing, ask Alex instead of guessing. Read the live field names and allowed values before the first write, because a board drifts and a stale column name fails the request.
