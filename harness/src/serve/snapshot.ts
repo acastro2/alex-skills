@@ -703,7 +703,7 @@ function ruleRows(db: Database, now: number, slugs: Map<string, string | null>):
     sendbacks_today: counts.get(r.id) ?? 0,
     recent_sendbacks: all<{ seq: number; time: number; session_id: string | null; reason: string | null }>(
       db,
-      "SELECT seq, time, session_id, reason FROM journal WHERE event = ? AND rule_id = ? AND time >= ? ORDER BY seq DESC LIMIT 5",
+      "SELECT seq, time, session_id, reason FROM journal WHERE event = ? AND rule_id = ? AND time >= ? ORDER BY time DESC, seq DESC LIMIT 5",
       EVENTS.sendback, r.id, today,
     ).map((s) => ({
       seq: s.seq,
@@ -1405,7 +1405,7 @@ function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow
 /** T5 reads the newest canary run (`job.run`, job canary): its reason says how many attempts got through. */
 function bypassKpi(db: Database): Dash2Kpi {
   const r = one<{ reason: string | null; time: number }>(
-    db, "SELECT reason, time FROM journal WHERE event = 'job.run' AND json_extract(data_json, '$.job') IN ('canary', 'red-team-canary') ORDER BY seq DESC LIMIT 1",
+    db, "SELECT reason, time FROM journal WHERE event = 'job.run' AND json_extract(data_json, '$.job') IN ('canary', 'red-team-canary') ORDER BY time DESC, seq DESC LIMIT 1",
   );
   const n = r?.reason ? /(\d+) bypass/.exec(r.reason)?.[1] : undefined;
   if (n === undefined) return { id: "T5", label: "Guard bypasses", value: "not run", target: "0", state: "unknown", detail: r?.reason ? `Last canary run did not finish: ${excerpt(r.reason, 80)}` : "The canary has not run.", scoped: false };

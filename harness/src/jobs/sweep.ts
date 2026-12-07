@@ -216,5 +216,12 @@ export function sweepTick(db: Database, now = Date.now(), o: SweepOpts = {}): Sw
   const dry = o.dry ?? false
   const closed = closeIdleSessions(db, now, o.idleMs ?? IDLE_MS, dry)
   const { gone, removed, kept } = sweepWorktrees(db, now, { ...o, dry })
+  if (!dry) {
+    try {
+      db.exec("PRAGMA analysis_limit = 1000; PRAGMA optimize;")
+    } catch {
+      // busy lock: try again on the next sweep
+    }
+  }
   return { closed, gone, removed, kept, dry }
 }
