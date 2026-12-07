@@ -293,7 +293,7 @@ export function mcpCommands(opts: Options): { tool: string; check: string[]; add
   ]
 }
 
-/** Find the `[ … ]` span of `mcp.harness.command` in JSONC. Null when absent, malformed, or ambiguous. */
+/** Find the `[ … ]` span of `mcp.servers.harness.command` (V2) or `mcp.harness.command` (V1) in JSONC. Null when absent, malformed, or ambiguous. */
 function findHarnessCommand(text: string): { start: number; end: number } | null {
   const n = text.length
   let i = text[0] === "\uFEFF" ? 1 : 0
@@ -400,28 +400,51 @@ function findHarnessCommand(text: string): { start: number; end: number } | null
   if (!skip() || text[i] !== "{") return null
   let seenMcp = false
   let span: { start: number; end: number } | null = null
+  const walkHarness = (): boolean => {
+    if (text[i] !== "{") return false
+    let seenCmd = false
+    return walkObject((k) => {
+      if (k !== "command") return skipValue()
+      if (seenCmd || span !== null || text[i] !== "[") return false
+      seenCmd = true
+      const start = i
+      if (!skipArray()) return false
+      span = { start, end: i }
+      return true
+    })
+  }
   const ok = walkObject((k1) => {
     if (k1 !== "mcp") return skipValue()
     if (seenMcp || text[i] !== "{") return false
     seenMcp = true
     let seenHarness = false
+    let seenServers = false
     return walkObject((k2) => {
-      if (k2 !== "harness") return skipValue()
-      if (seenHarness || text[i] !== "{") return false
-      seenHarness = true
-      let seenCmd = false
-      return walkObject((k3) => {
-        if (k3 !== "command") return skipValue()
-        if (seenCmd || text[i] !== "[") return false
-        seenCmd = true
-        const start = i
-        if (!skipArray()) return false
-        span = { start, end: i }
-        return true
-      })
+      if (k2 === "harness") {
+        if (seenHarness) return false
+        seenHarness = true
+        return walkHarness()
+      }
+      if (k2 === "servers") {
+        if (seenServers || text[i] !== "{") return false
+        seenServers = true
+        let seenServerHarness = false
+        return walkObject((k3) => {
+          if (k3 !== "harness") return skipValue()
+          if (seenServerHarness) return false
+          seenServerHarness = true
+          return walkHarness()
+        })
+      }
+      return skipValue()
     })
   })
   return ok && skip() && i === n ? span : null
+}
+
+function portableHome(p: string): string {
+  const home = homedir()
+  return p.startsWith(`${home}/`) ? `{env:HOME}${p.slice(home.length)}` : p
 }
 
 /** Compare the global OpenCode config's harness command with the wanted one; rewrite only that array when it differs. */
@@ -431,15 +454,16 @@ function opencodeConfigStep(opts: Options, server: string[]): "absent" | string 
   const text = readFileSync(file, "utf8")
   const span = findHarnessCommand(text)
   if (!span) return "absent"
+  const want = server.map(portableHome)
   let have: unknown = null
   try {
     have = JSON.parse(text.slice(span.start, span.end))
   } catch {}
-  if (Array.isArray(have) && have.length === server.length && have.every((v, i) => v === server[i])) return "no change: opencode mcp harness"
+  if (Array.isArray(have) && have.length === want.length && have.every((v, i) => v === want[i])) return "no change: opencode mcp harness"
   if (opts.dryRun) return `would rewrite: ${file}`
   const lineStart = text.lastIndexOf("\n", span.start) + 1
   const indent = /^\s*/.exec(text.slice(lineStart))![0]
-  const body = server.map((s) => `${indent}  ${JSON.stringify(s)}`).join(",\n")
+  const body = want.map((s) => `${indent}  ${JSON.stringify(s)}`).join(",\n")
   writeAtomic(file, text.slice(0, span.start) + `[\n${body}\n${indent}]` + text.slice(span.end))
   return `rewrote: ${file}`
 }

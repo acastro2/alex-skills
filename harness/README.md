@@ -229,6 +229,8 @@ The UI (`harness/ui/app/` and `harness/ui/office/`) streams snapshots over SSE (
 | `harness/bin/hook` | POSIX `/bin/sh` fail-closed wrapper for Claude Code `PreToolUse` hooks |
 | `harness/src/install.ts` | Writes Claude Code hook entries and the OpenCode plugin shim from `harness/src/manifest.ts` |
 
+`harness/src/install.ts` updates OpenCode V2 `mcp.servers.harness.command` (and V1 `mcp.harness.command`) using `{env:HOME}` so `opencode.jsonc` stays portable across macOS and Linux.
+
 ## 14. Verification, evals, and what not to do
 
 Run targeted checks from `harness/` (run `bun install` inside a fresh worktree's `harness/` folder first):
