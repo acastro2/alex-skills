@@ -42,6 +42,7 @@ Every source, its call, and its cursor: [intake.md](references/intake.md).
 | "move Todo.md over" | The one-time migration in [todo.md](references/todo.md) |
 | `/desk weekly`, "weekly report" | Follow [pm-weekly.md](references/pm-weekly.md) |
 | `/desk daily` board pass, `--maintain`, `--newsletter`, `--audit`, `--view` | Follow [pm-board.md](references/pm-board.md) with that mode |
+| `/desk --spend`, "AI spend report" | Follow [pm-spend.md](references/pm-spend.md) |
 | `/desk lessons`, `/bard`, "capture lessons", "sweep sessions into notes" | Follow [lessons.md](references/lessons.md) |
 | `/desk idea <text>`, "save this idea" | Follow [lessons.md](references/lessons.md) Ideas mode |
 | `/desk spec <idea>`, "spec this idea" | Follow [lessons.md](references/lessons.md) Specs mode |
