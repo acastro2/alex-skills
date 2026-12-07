@@ -1,5 +1,5 @@
 // Path rules for edit/write tools. rules.ts reuses the same predicates for shell writes.
-import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs"
 import { posix as path } from "node:path"
 
 export const LEDGER_MSG = "Only the harness writes its state."
@@ -50,6 +50,19 @@ function isGitRepoRoot(dir: string, repoRoots: readonly string[]): boolean {
   return existsSync(path.join(dir, ".git"))
 }
 
+function isLinkedWorktreeRoot(dir: string): boolean {
+  try {
+    const dotGit = path.join(dir, ".git")
+    if (!lstatSync(dotGit).isFile()) return false
+    const line = readFileSync(dotGit, "utf8").trim()
+    if (!line.startsWith("gitdir:")) return false
+    const gitDir = path.resolve(dir, line.slice(7).trim())
+    return existsSync(path.join(gitDir, "commondir"))
+  } catch {
+    return false
+  }
+}
+
 function matchesLiveConfig(
   p: string,
   homes: readonly string[],
@@ -72,6 +85,7 @@ function matchesLiveConfig(
   if (/^opencode\.jsonc?$/.test(base)) {
     const candidateRoot = path.basename(dir) === ".opencode" ? path.dirname(dir) : dir
     if (worktreeRoots.some((wt) => inside(candidateRoot, wt))) return false
+    if (isLinkedWorktreeRoot(candidateRoot)) return false
     return isGitRepoRoot(candidateRoot, repoRoots)
   }
   return false

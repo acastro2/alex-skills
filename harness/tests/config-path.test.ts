@@ -107,3 +107,49 @@ test("protects project-level opencode.json(c) only at non-worktree git repo root
   expect(checkPath(nestedCfg, "edit", { home, cwd: repo })).toBeNull()
   expect(checkPath(nonRepoCfg, "edit", { home, cwd: root })).toBeNull()
 })
+
+test("allows linked git worktrees outside ~/.worktrees while keeping symlinks and non-worktree .git files denied", () => {
+  const mainRepo = join(root, "main-proj")
+  mkdirSync(join(mainRepo, ".git/worktrees/wt-outside"), { recursive: true })
+  writeFileSync(join(mainRepo, ".git/worktrees/wt-outside/commondir"), "../..\n")
+  writeFileSync(join(mainRepo, "opencode.json"), "{}\n")
+
+  const wt = join(root, "linked-wt")
+  mkdirSync(join(wt, ".opencode"), { recursive: true })
+  writeFileSync(join(wt, ".git"), `gitdir: ${join(mainRepo, ".git/worktrees/wt-outside")}\n`)
+
+  const wtRootCfg = join(wt, "opencode.jsonc")
+  const wtDotCfg = join(wt, ".opencode/opencode.json")
+  writeFileSync(wtRootCfg, "{}\n")
+  writeFileSync(wtDotCfg, "{}\n")
+
+  expect(checkPath(wtRootCfg, "edit", { home, cwd: wt })).toBeNull()
+  expect(checkPath(wtDotCfg, "write", { home, cwd: wt })).toBeNull()
+  expect(checkShell(`echo '{}' > '${wtRootCfg}'`, ctxFor(wt, wt))).toBeNull()
+  expect(checkShell(`echo '{}' > '${wtDotCfg}'`, ctxFor(wt, wt))).toBeNull()
+
+  // Symlink inside the linked worktree pointing to live user config or main checkout stays denied.
+  const linkToLive = join(wt, "live-link.json")
+  symlinkSync(join(home, ".config/opencode/opencode.jsonc"), linkToLive)
+  expect(checkPath(linkToLive, "edit", { home, cwd: wt })?.ruleId).toBe("harness-config-write")
+  expect(checkShell(`echo '{}' > '${linkToLive}'`, ctxFor(wt, wt))?.ruleId).toBe("harness-config-write")
+
+  const linkToMain = join(wt, "main-link.json")
+  symlinkSync(join(mainRepo, "opencode.json"), linkToMain)
+  expect(checkPath(linkToMain, "edit", { home, cwd: wt })?.ruleId).toBe("harness-config-write")
+  expect(checkShell(`echo '{}' > '${linkToMain}'`, ctxFor(wt, wt))?.ruleId).toBe("harness-config-write")
+
+  // Submodule-style .git file (no commondir) and symlinked .git file stay denied.
+  const submod = join(root, "submod")
+  mkdirSync(submod, { recursive: true })
+  mkdirSync(join(mainRepo, ".git/modules/submod"), { recursive: true })
+  writeFileSync(join(submod, ".git"), `gitdir: ${join(mainRepo, ".git/modules/submod")}\n`)
+  const submodCfg = join(submod, "opencode.json")
+  expect(checkPath(submodCfg, "edit", { home, cwd: submod })?.ruleId).toBe("harness-config-write")
+
+  const spoof = join(root, "spoof-wt")
+  mkdirSync(spoof, { recursive: true })
+  symlinkSync(join(wt, ".git"), join(spoof, ".git"))
+  const spoofCfg = join(spoof, "opencode.json")
+  expect(checkPath(spoofCfg, "edit", { home, cwd: spoof })?.ruleId).toBe("harness-config-write")
+})
