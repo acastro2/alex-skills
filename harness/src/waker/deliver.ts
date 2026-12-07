@@ -26,10 +26,31 @@ export interface Runner {
 const stateDir = () => process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness")
 const inboxFile = (session: string) => join(stateDir(), "inbox", `${session.replace(/[^A-Za-z0-9._-]/g, "_")}.txt`)
 
+const RUN_TIMEOUT_MS = 10_000
+
 export const run: Runner = async (cmd) => {
   const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" })
-  const [stdout, stderr] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()])
-  return { code: await p.exited, stdout, stderr }
+  const stdoutP = new Response(p.stdout).text()
+  const stderrP = new Response(p.stderr).text()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), RUN_TIMEOUT_MS)
+  })
+  try {
+    const winner = await Promise.race([p.exited, timeout])
+    if (winner === "timeout") {
+      try {
+        p.kill()
+      } catch {}
+      stdoutP.catch(() => {})
+      stderrP.catch(() => {})
+      return { code: 124, stdout: "", stderr: "timeout after 10s" }
+    }
+    const [stdout, stderr] = await Promise.all([stdoutP, stderrP])
+    return { code: winner, stdout, stderr }
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 // The request deliver() sends to OpenCode. Endpoint from /openapi.json (opencode 2.4.1):

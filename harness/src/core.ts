@@ -16,7 +16,7 @@ import { killedLine } from "./policies/janitor.ts"
 import { handlePrompt } from "./policies/prompt.ts"
 import { agentData, agentOf, endWorkerProcesses, lastProcId, staleInjections, workerStartData } from "./policies/staleworker.ts"
 import { focusInjections } from "./policies/focus.ts"
-import { agentMessageInjections } from "./policies/agentmsg.ts"
+import { agentMessageInjections, drainQueuedAgentMessages } from "./policies/agentmsg.ts"
 import { stopChecks } from "./policies/stop.ts"
 import { guardsFor } from "./policies/table.ts"
 import { allow, q1, toolData, type Env, type Out } from "./policies/util.ts"
@@ -274,10 +274,23 @@ async function route(env: Env, off: boolean): Promise<Out> {
       const context = joinContext([o.decision.context, worker.context])
       return { ...o, decision: { ...o.decision, outcome: "modify", context }, data: { ...(o.data ?? {}), workerId: worker.workerId, ...workerStartData(env, worker.workerId) } }
     }
-    case "stop":
+    case "stop": {
       if (off) return allow({ data: { reply: (ev.reply ?? "").slice(0, 4000) } })
       verifyFinishedWorker(env)
-      return stopChecks(env)
+      const stopOut = await stopChecks(env)
+      if (stopOut.decision.outcome === "allow") {
+        const queued = drainQueuedAgentMessages(env)
+        if (queued) {
+          return {
+            decision: { outcome: "deny", message: queued },
+            event: "stop",
+            outcome: "allow",
+            data: { ...(stopOut.data ?? {}), agent_message_stop_delivery: true },
+          }
+        }
+      }
+      return stopOut
+    }
   }
 }
 

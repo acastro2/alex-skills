@@ -47,7 +47,7 @@ function pendingQueued(db: Database, target: string) {
            where d.session_id = q.session_id and d.event = 'agent.message' and d.outcome = 'delivered'
              and json_extract(d.data_json, '$.queued_seq') = q.seq
          )
-       order by q.seq`,
+       order by q.time, q.seq`,
     )
     .all(target) as { seq: number; reason: string | null; data_json: string | null }[]
 }
@@ -74,6 +74,14 @@ export async function sendAgentMessage(
   if (!target) return refuse("Refused: target session not found in roster.")
   if (target.status === "off") return refuse("Refused: target session is off.")
 
+  const senderInfo = lookupAgent(db, sender, now)
+  if (
+    senderInfo?.parent != null ||
+    q1(db, "select 1 as x from workers where worker_session_id = ? and parent_session_id != worker_session_id limit 1", sender)
+  ) {
+    return refuse("Refused: only root sessions can send agent messages.")
+  }
+
   const sentLastHour =
     q1<{ n: number }>(
       db,
@@ -86,24 +94,44 @@ export async function sendAgentMessage(
   }
 
   const scrubbed = scrub(trimmed)
-  const senderRepo = lookupAgent(db, sender, now)?.repo?.name ?? "unknown"
+  const senderRepo = senderInfo?.repo?.name ?? "unknown"
   const deliveryText = `${AGENT_MSG_HEADER} [from ${shortId(sender)} · ${senderRepo}] ${scrubbed}`
   const msgId = ulid(now)
 
   if (target.status === "idle") {
     const send = opts.deliver ?? ((m) => realDeliver(db, m))
     const r = await send({ session: target.session, tool: target.tool, kind: "agent.message", text: deliveryText })
+    if (r.ok) {
+      append(db, {
+        session_id: target.session,
+        time: now,
+        event: "agent.message",
+        outcome: "sent",
+        reason: deliveryText,
+        data: { msg_id: msgId, from: sender, to: target.session, via: r.via, text: scrubbed },
+      })
+      return { ok: true, status: "sent", msg_id: msgId, to: target.session, via: r.via }
+    }
+    if (pendingQueued(db, target.session).length < MAX_QUEUED_PER_TARGET) {
+      append(db, {
+        session_id: target.session,
+        time: now,
+        event: "agent.message",
+        outcome: "queued",
+        reason: deliveryText,
+        data: { msg_id: msgId, from: sender, to: target.session, text: scrubbed, delivery_text: deliveryText, fallback_from: r.via },
+      })
+      return { ok: true, status: "queued", msg_id: msgId, to: target.session, via: r.via }
+    }
     append(db, {
       session_id: target.session,
       time: now,
       event: "agent.message",
-      outcome: r.ok ? "sent" : "failed",
-      reason: r.ok ? deliveryText : r.via,
+      outcome: "failed",
+      reason: r.via,
       data: { msg_id: msgId, from: sender, to: target.session, via: r.via, text: scrubbed },
     })
-    return r.ok
-      ? { ok: true, status: "sent", msg_id: msgId, to: target.session, via: r.via }
-      : { ok: false, status: "failed", msg_id: msgId, to: target.session, via: r.via, reason: r.via }
+    return { ok: false, status: "failed", msg_id: msgId, to: target.session, via: r.via, reason: r.via }
   }
 
   if (pendingQueued(db, target.session).length >= MAX_QUEUED_PER_TARGET) {
@@ -121,16 +149,15 @@ export async function sendAgentMessage(
   return { ok: true, status: "queued", msg_id: msgId, to: target.session }
 }
 
-// Deliver queued inter-agent messages on the target's next prompt or tool.after (same path as stale-worker injections).
-export function agentMessageInjections(env: Env): Injection[] {
+function drainQueued(env: Env): string[] {
   const { db, ev } = env
-  if (!ev.session || isOff(db) || (ev.event !== "prompt" && ev.event !== "tool.after")) return []
+  if (!ev.session || isOff(db)) return []
   const agent = agentOf(ev)
   const target = agent ?? ev.session
   const pending = pendingQueued(db, target)
   if (!pending.length) return []
 
-  const out: Injection[] = []
+  const texts: string[] = []
   for (const r of pending) {
     let d: { msg_id?: string; from?: string; delivery_text?: string } = {}
     try {
@@ -147,7 +174,18 @@ export function agentMessageInjections(env: Env): Injection[] {
       reason: text,
       data: { queued_seq: r.seq, msg_id: d.msg_id ?? null, from: d.from ?? null, to: target, via: ev.event },
     })
-    out.push({ ruleId: null as unknown as string, text, advise: false })
+    texts.push(text)
   }
-  return out
+  return texts
+}
+
+export function drainQueuedAgentMessages(env: Env): string | null {
+  const texts = drainQueued(env)
+  return texts.length ? texts.join("\n\n") : null
+}
+
+// Deliver queued inter-agent messages on the target's next prompt or tool.after (same path as stale-worker injections).
+export function agentMessageInjections(env: Env): Injection[] {
+  if (env.ev.event !== "prompt" && env.ev.event !== "tool.after") return []
+  return drainQueued(env).map((text) => ({ ruleId: null, text, advise: false }))
 }

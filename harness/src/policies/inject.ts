@@ -7,7 +7,7 @@ import { toolKind } from "../turn.ts"
 import { q1, type Env } from "./util.ts"
 
 export interface Injection {
-  ruleId: string
+  ruleId: string | null
   text: string
   advise: boolean // the rule is in advise mode: journal it, send nothing
 }

@@ -140,10 +140,7 @@ function workersOf(db: Database, parent: SessionRec, since: number, now: number,
     const hint = Math.max(rec?.newest ?? 0, rec?.started_at ?? 0, wm?.last_active_at ?? 0)
     if (hint < since) continue
     const endedAt = rec?.ended_at ?? parent.ended_at
-    if (endedAt != null || now - hint >= OFF_MS) {
-      seen.push({ session: id, status: "off", lastSeen: hint })
-      continue
-    }
+    if (endedAt != null || now - hint >= OFF_MS) continue
     const own = rec ? sessionActivity(db, rec.id, false, rec.started_at, endedAt, now) : null
     let best = own ? { status: own.status, lastSeen: own.lastSeen } : null
     if (wm && rec?.tool !== "opencode") {
@@ -157,7 +154,7 @@ function workersOf(db: Database, parent: SessionRec, since: number, now: number,
       const status = computeStatus({ endedAt, lastSeen, lastEvent, lastWorkTime: workTime, openQuestion: lastQ?.event === "question.asked", now })
       if (!best || lastSeen > best.lastSeen) best = { status, lastSeen }
     }
-    if (best && best.lastSeen >= since) seen.push({ session: id, ...best })
+    if (best && best.status !== "off" && best.lastSeen >= since) seen.push({ session: id, ...best })
   }
   return seen
     .sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || b.lastSeen - a.lastSeen)
@@ -208,7 +205,11 @@ export function listAgents(db: Database, args: AgentsArgs = {}, now = Date.now()
   matched.sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || b.lastSeen - a.lastSeen)
   const rows: AgentRow[] = matched.slice(0, limit).map(({ s, repo, status, lastSeen, openQuestion }) => {
     const lastTool = lastToolCall(db, s.id)
-    const branchRow = db.query("select branch from worktrees where session_id = ? and state = 'active' order by created_at desc limit 1").get(s.id) as { branch: string | null } | null
+    const repoExists = Boolean(s.repo && existsSync(s.repo))
+    const wtRows = db
+      .query("select branch, path from worktrees where session_id = ? and state = 'active' order by created_at desc")
+      .all(s.id) as { branch: string | null; path: string | null }[]
+    const branchRow = wtRows.find((w) => !repoExists || !w.path || existsSync(w.path)) ?? null
     return {
       session: s.id,
       tool: hostTool(s.tool),

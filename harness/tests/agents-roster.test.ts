@@ -159,6 +159,24 @@ describe("agents roster", () => {
     const withoutWorkers = listAgents(db, { include_workers: false }, NOW)
     expect(withoutWorkers.rows[0]!.workers).toEqual([])
   })
+
+  test("excludes off workers (ended and stale) from workers[]", () => {
+    addSession("ses_parent", { startedAt: NOW - 45 * MIN })
+    append(db, { session_id: "ses_parent", time: NOW - 20_000, event: "tool.after", data: { tool: "read", arg: "a.ts" } })
+
+    addSession("ses_w_active", { parent: "ses_parent", startedAt: NOW - 10 * MIN })
+    append(db, { session_id: "ses_w_active", time: NOW - 15_000, event: "tool.before", data: { tool: "shell", arg: "bun test" } })
+
+    addSession("ses_w_ended", { parent: "ses_parent", startedAt: NOW - 10 * MIN, endedAt: NOW - 5_000 })
+    append(db, { session_id: "ses_w_ended", time: NOW - 10_000, event: "stop" })
+
+    addSession("ses_w_stale", { parent: "ses_parent", startedAt: NOW - 45 * MIN })
+    append(db, { session_id: "ses_w_stale", time: NOW - 35 * MIN, event: "tool.after", data: { tool: "read", arg: "b.ts" } })
+
+    const { rows } = listAgents(db, { include_workers: true }, NOW)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.workers).toEqual([{ session: "ses_w_active", status: "working" }])
+  })
 })
 
 describe("agent_message", () => {
@@ -321,5 +339,89 @@ describe("agent_message", () => {
     const names = TOOLS.map((t) => t.name)
     expect(names).toContain("agents")
     expect(names).toContain("agent_message")
+  })
+
+  test("refuses worker senders (parent != null or listed in workers table)", async () => {
+    addSession("ses_root_s", { startedAt: NOW - 10 * MIN })
+    addSession("ses_child_s", { parent: "ses_root_s", startedAt: NOW - 10 * MIN })
+    addSession("ses_listed_w", { startedAt: NOW - 10 * MIN })
+    db.query("insert into workers(id, parent_session_id, worker_session_id, last_active_at, last_active_event) values(?, ?, ?, ?, ?)").run(
+      "w_listed",
+      "ses_root_s",
+      "ses_listed_w",
+      NOW - 5_000,
+      "tool.after",
+    )
+    addSession("ses_recv", { startedAt: NOW - 10 * MIN })
+    append(db, { session_id: "ses_recv", time: NOW - 10_000, event: "stop" })
+
+    const okDeliver: Deliver = async () => ({ ok: true, via: "fake" })
+    const r1 = await sendAgentMessage(db, { from: "ses_child_s", to: "ses_recv", text: "hi" }, { deliver: okDeliver, now: NOW })
+    expect(r1).toEqual({ ok: false, status: "refused", reason: "Refused: only root sessions can send agent messages." })
+
+    const r2 = await sendAgentMessage(db, { from: "ses_listed_w", to: "ses_recv", text: "hi" }, { deliver: okDeliver, now: NOW })
+    expect(r2).toEqual({ ok: false, status: "refused", reason: "Refused: only root sessions can send agent messages." })
+  })
+
+  test("idle target falls back to queued when Deliver fails, and returns failed when queue is full", async () => {
+    addSession("ses_f_sender", { startedAt: NOW - 10 * MIN })
+    addSession("ses_f_idle", { startedAt: NOW - 10 * MIN })
+    append(db, { session_id: "ses_f_idle", time: NOW - 10_000, event: "stop" })
+
+    const failDeliver: Deliver = async () => ({ ok: false, via: "opencode:synthetic failed: timeout after 10s" })
+
+    for (let i = 1; i <= 3; i++) {
+      const r = await sendAgentMessage(db, { from: "ses_f_sender", to: "ses_f_idle", text: `fallback ${i}` }, { deliver: failDeliver, now: NOW + i })
+      expect(r).toMatchObject({ ok: true, status: "queued", to: "ses_f_idle", via: "opencode:synthetic failed: timeout after 10s" })
+    }
+
+    const fourth = await sendAgentMessage(db, { from: "ses_f_sender", to: "ses_f_idle", text: "fallback 4" }, { deliver: failDeliver, now: NOW + 4 })
+    expect(fourth).toMatchObject({
+      ok: false,
+      status: "failed",
+      to: "ses_f_idle",
+      via: "opencode:synthetic failed: timeout after 10s",
+      reason: "opencode:synthetic failed: timeout after 10s",
+    })
+  })
+
+  test("queued message on working session drains on stop, then second stop allows", async () => {
+    addSession("ses_stop_sender", { repo: "/home/alex/skills", startedAt: NOW - 10 * MIN })
+    addSession("ses_stop_target", { repo: "/home/alex/skills", startedAt: NOW - 10 * MIN })
+    append(db, { session_id: "ses_stop_target", time: NOW - 15_000, event: "tool.after", data: { tool: "read", arg: "a.ts" } })
+
+    const res = await sendAgentMessage(db, { from: "ses_stop_sender", to: "ses_stop_target", text: "Wait before closing" }, { now: NOW })
+    expect(res).toMatchObject({ ok: true, status: "queued", to: "ses_stop_target" })
+
+    const s1 = await decide({
+      v: 1,
+      event: "stop",
+      tool: "opencode",
+      session: "ses_stop_target",
+      cwd: "/home/alex/skills",
+      time: NOW + 1000,
+      reply: "All done.",
+    })
+    expect(s1.outcome).toBe("deny")
+    expect(s1.message).toBeDefined()
+    expect(s1.message!.startsWith(AGENT_MSG_HEADER)).toBe(true)
+    expect(s1.message!).toContain("Wait before closing")
+
+    const deliveredRow = db
+      .query("select data_json from journal where session_id = 'ses_stop_target' and event = 'agent.message' and outcome = 'delivered' order by seq desc limit 1")
+      .get() as { data_json: string } | null
+    expect(deliveredRow).not.toBeNull()
+    expect(JSON.parse(deliveredRow!.data_json)).toMatchObject({ via: "stop" })
+
+    const s2 = await decide({
+      v: 1,
+      event: "stop",
+      tool: "opencode",
+      session: "ses_stop_target",
+      cwd: "/home/alex/skills",
+      time: NOW + 2000,
+      reply: "Ack, waiting.",
+    })
+    expect(s2.outcome).toBe("allow")
   })
 })
