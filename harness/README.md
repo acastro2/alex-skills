@@ -113,7 +113,7 @@ Pre-tool hooks fail closed so a missing binary or locked ledger never drops core
 
 `harness/src/shell/parse.ts` parses shell lines into commands, arguments, redirections, pipelines, and `cd` directories without executing anything. `harness/src/shell/rules.ts` and `harness/src/shell/paths.ts` evaluate those parsed commands.
 
-- **`harness-config-write`:** Protects live config roots (`~/.config/opencode`, `~/.claude`) by resolving symlinks and checking both shell redirections/commands and file-edit paths. Worktree copies of dotfiles are not live configs.
+- **`harness-config-write`:** Protects live config roots (`~/.config/opencode`, `~/.claude`, and non-worktree git repo roots) by resolving symlinks and checking both shell redirections/commands and file-edit paths. Linked git worktrees (regular `.git` file whose `gitdir:` has `commondir`) are allowed alongside `<home>/.worktrees/`, while live configs, symlinks to live configs or main checkouts, submodules, and symlinked `.git` files stay denied.
 - **`destructive-git`:** Allows safe cleanups (`git worktree remove` without `--force`, `git worktree prune`, `git branch -d`, and `git push origin --delete <branch>` when `provenMerged` confirms the branch is already merged into the default branch). Denies force pushes, hard resets, and force deletes unless routed through `approve_command`.
 - **`opaque-exec`:** Denies `curl | sh`, `eval`, base64-decoded pipes, and dynamic command substitution that hides the real command from the parser.
 - **Read-only ledger reads (`ledger-write`):** Allows `sqlite3 -readonly -safe ~/.local/state/harness/ledger.db "<query>"` when both flags are present; denies `-init`, `-unsafe-testing`, and any write or non-readonly access.
