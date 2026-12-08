@@ -2,6 +2,7 @@
 // and a detached background verify when its call returns.
 import type { Database } from "bun:sqlite"
 import { existsSync } from "node:fs"
+import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join } from "node:path"
 import { ulid } from "../ledger/ulid.ts"
 import { upsertSession } from "../ledger/journal.ts"
@@ -113,26 +114,99 @@ function testHashes(cwd: string): Record<string, string> {
   return out
 }
 
+export function parseWorktree(prompt: string): string | null {
+  for (const line of prompt.split(/\r?\n/)) {
+    const m = /^\s*(?:WORKTREE|WORKING DIRECTORY)\s*:\s*(.+)$/i.exec(line)
+    if (!m) continue
+    for (const raw of m[1].trim().split(/\s+/)) {
+      const clean = raw.replace(/^[`'"(]+/, "").replace(/[`'"),.;:]+$/, "")
+      if (!clean.startsWith("/") && !clean.startsWith("~/")) continue
+      const p = clean.startsWith("~/") ? join(homedir(), clean.slice(2)) : clean
+      if (existsSync(p)) return p
+    }
+  }
+  return null
+}
+
+export function parseRoute(prompt: string): { complexity: string | null; taskKind: string | null } {
+  for (const line of prompt.split(/\r?\n/)) {
+    const m = /^\s*ROUTE\s*:\s*(.+)$/i.exec(line)
+    if (!m) continue
+    let complexity: string | null = null
+    let taskKind: string | null = null
+    for (const raw of m[1].trim().split(/\s+/)) {
+      const tok = raw.replace(/^[`'"(]+/, "").replace(/[`'"),.;:]+$/, "")
+      if (!tok) continue
+      if (!complexity && /^L[1-5]$/i.test(tok)) {
+        complexity = tok.toUpperCase()
+        continue
+      }
+      if (!taskKind && /^[a-z][a-z0-9_-]*$/i.test(tok) && !/^L[1-5]$/i.test(tok)) {
+        taskKind = tok.toLowerCase()
+      }
+      if (complexity && taskKind) break
+    }
+    return { complexity, taskKind }
+  }
+  return { complexity: null, taskKind: null }
+}
+
+export function parseRetryOf(prompt: string): string | null {
+  for (const line of prompt.split(/\r?\n/)) {
+    const m = /^\s*RETRY[_-]OF\s*:\s*(.+)$/i.exec(line)
+    if (!m) continue
+    for (const raw of m[1].trim().split(/\s+/)) {
+      const tok = raw.replace(/^[`'"(]+/, "").replace(/[`'"),.;:]+$/, "")
+      if (/^[0-9A-Z]{10,}$/i.test(tok)) return tok
+    }
+    return null
+  }
+  return null
+}
+
 // tool.before of an allowed general spawn. Never throws: a ledger problem must not block the spawn.
 export function recordWorker(env: Env): void {
   const { db, ev } = env
   const i = ev.input ?? {}
   if (!isGeneral(i.agent) || (typeof i.sessionID === "string" && i.sessionID) || isReadOnly(String(i.prompt ?? ""))) return
   try {
-    const cwd = String(i.cwd ?? ev.cwd)
-    const head = git(["rev-parse", "HEAD"], cwd)
-    const wt = q1<{ id: string }>(db, "select id from worktrees where removed_at is null and (? = path or ? like path || '/%') order by length(path) desc limit 1", cwd, cwd)
+    const prompt = String(i.prompt ?? "")
+    const targetCwd = parseWorktree(prompt) ?? String(i.cwd ?? ev.cwd)
+    const head = git(["rev-parse", "HEAD"], targetCwd)
+    const wt = q1<{ id: string }>(db, "select id from worktrees where removed_at is null and (? = path or ? like path || '/%') order by length(path) desc limit 1", targetCwd, targetCwd)
+    const acceptance = encodeAcceptance(prompt)
+    const route = parseRoute(prompt)
+    const explicitRetry = parseRetryOf(prompt)
+    let retryOf = explicitRetry ? (q1<{ id: string }>(db, "select id from workers where id = ?", explicitRetry)?.id ?? null) : null
+    if (!retryOf) {
+      retryOf =
+        q1<{ id: string }>(
+          db,
+          `select w.id from workers w
+           where w.parent_session_id = ?
+             and ((? is not null and w.worktree_id = ?) or w.acceptance = ?)
+             and (select b.verdict from bundles b where b.worker_id = w.id order by b.id desc limit 1) in ('red', 'partial')
+           order by w.id desc limit 1`,
+          ev.session,
+          wt?.id ?? null,
+          wt?.id ?? null,
+          acceptance,
+        )?.id ?? null
+    }
     db.query(
-      `insert into workers(id, parent_session_id, worktree_id, model, base_sha, test_hashes, acceptance, ladder_round)
-       values(?, ?, ?, ?, ?, ?, ?, 0)`,
+      `insert into workers(id, parent_session_id, worktree_id, model, base_sha, test_hashes, acceptance, ladder_round, complexity, task_kind, retry_of_worker_id)
+       values(?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
     ).run(
       ulid(),
       ev.session,
       wt?.id ?? null,
       typeof i.model === "string" ? i.model : null,
       head.ok ? head.out : null,
-      JSON.stringify(head.ok ? testHashes(cwd) : {}),
-      encodeAcceptance(String(i.prompt ?? "")),
+      JSON.stringify(head.ok ? testHashes(targetCwd) : {}),
+      acceptance,
+      route.complexity,
+      route.taskKind,
+      retryOf,
     )
   } catch {
     // no row: the tool.after step finds nothing to verify
@@ -148,10 +222,12 @@ export function startVerify(env: Env): { context: string; workerId: string } | n
   const i = ev.input ?? {}
   if (!isGeneral(i.agent) || ev.failed || (typeof i.sessionID === "string" && i.sessionID)) return null
   try {
+    const prompt = String(i.prompt ?? "")
+    const targetCwd = parseWorktree(prompt) ?? String(i.cwd ?? ev.cwd)
     const pending = db
       .query("select id, acceptance from workers where parent_session_id = ? and worker_session_id is null and last_activity is null order by id")
       .all(ev.session) as WorkerRow[]
-    const mine = encodeAcceptance(String(i.prompt ?? ""))
+    const mine = encodeAcceptance(prompt)
     const row = pending.find((w) => w.acceptance === mine) ?? pending[0]
     if (!row) return null
     // A background subagent (OpenCode always, Claude Code with run_in_background or an async launch) returns
@@ -166,13 +242,12 @@ export function startVerify(env: Env): { context: string; workerId: string } | n
       /async_launched|"isAsync"\s*:\s*true/.test(out) ||
       (/^agentId:/m.test(out) && !/"status"\s*:\s*"completed"/.test(out))
     if (child && launched) {
-      upsertSession(db, { id: child, tool: ev.tool, parent_session_id: ev.session, cwd: String(i.cwd ?? ev.cwd) })
+      upsertSession(db, { id: child, tool: ev.tool, parent_session_id: ev.session, cwd: targetCwd })
       db.query("update workers set worker_session_id = ? where id = ?").run(child, row.id)
       return { workerId: row.id, context: `Harness: worker ${row.id} is tracked. Its verify runs when it finishes, and the verdict arrives as a message.` }
     }
     db.query("update workers set last_activity = ? where id = ?").run(ev.time, row.id)
-    const cwd = String(i.cwd ?? ev.cwd)
-    spawnVerify(row.id, cwd)
+    spawnVerify(row.id, targetCwd)
     return { workerId: row.id, context: `Harness: verifying this worker's result in the background (worker ${row.id}). The verdict arrives as a message.` }
   } catch {
     return null

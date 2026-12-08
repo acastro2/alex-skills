@@ -1,12 +1,14 @@
 // Default base resolution for verify (origin/main -> origin/HEAD -> null) and the read-only wrapups MCP tool.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import type { Database } from "bun:sqlite"
+import { Database } from "bun:sqlite"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { openLedger } from "../src/ledger/db.ts"
 import { append, upsertSession } from "../src/ledger/journal.ts"
 import { TOOLS } from "../src/mcp/agent.ts"
+import { recordWorker } from "../src/policies/worker.ts"
 import type { Bundle } from "../src/proof/bundle.ts"
+import { runVerify } from "../src/proof/run-verify.ts"
 
 const TMP_ROOT = "/tmp/opencode"
 let dir: string
@@ -53,6 +55,7 @@ beforeEach(() => {
 afterEach(() => {
   db.close()
   delete process.env.HARNESS_STATE_DIR
+  delete process.env.HARNESS_OPENCODE_DB
   rmSync(dir, { recursive: true, force: true })
 })
 
@@ -198,5 +201,182 @@ describe("wrapups MCP tool", () => {
     expect(wider.days).toBe(30)
     expect(wider.rows).toHaveLength(1)
     expect(wider.rows[0].summary).toBe("Older wrapup")
+  })
+})
+
+describe("worker telemetry, retry chains, and worker_outcomes view", () => {
+  const spawnEnv = (session: string, cwd: string, prompt: string) => ({
+    db,
+    turn: 1,
+    ev: {
+      v: 1 as const,
+      event: "tool.before" as const,
+      tool: "opencode" as const,
+      session,
+      cwd,
+      time: Date.now(),
+      toolName: "subagent",
+      input: { agent: "general", model: "cursor/gemini-4-neon#Medium", prompt },
+    },
+  })
+
+  test("recordWorker resolves cross-repo WORKTREE base_sha/test_hashes, parses ROUTE, and links explicit + auto retries", async () => {
+    const parentRepo = initRepo("parent-repo")
+    writeAndCommit(parentRepo, { "parent.ts": "export const p = 1\n" }, "parent base")
+
+    const targetRepo = initRepo("target-repo")
+    const targetHead = writeAndCommit(targetRepo, { "app.ts": "export const a = 1\n", "tests/a.test.ts": "expect(1)\n" }, "target base")
+
+    upsertSession(db, { id: "s_p1", tool: "opencode", cwd: parentRepo })
+    db.query("insert into worktrees(id, session_id, repo, path, branch, state, created_at) values('wt_target', 's_p1', 'target', ?, 'feat-x', 'active', ?)").run(
+      targetRepo,
+      Date.now(),
+    )
+
+    const p1 = [
+      "OBJECTIVE: build feature",
+      `WORKTREE: \`${targetRepo}\` (branch feat-x)`,
+      "ROUTE: L3 feature",
+      "ACCEPTANCE:",
+      "- `exit 1`",
+    ].join("\n")
+    recordWorker(spawnEnv("s_p1", parentRepo, p1))
+
+    const w1 = db
+      .query("select id, worktree_id, base_sha, test_hashes, complexity, task_kind, retry_of_worker_id from workers where parent_session_id = 's_p1'")
+      .get() as Record<string, any>
+    expect(w1.worktree_id).toBe("wt_target")
+    expect(w1.base_sha).toBe(targetHead)
+    expect(Object.keys(JSON.parse(w1.test_hashes))).toEqual(["tests/a.test.ts"])
+    expect(w1.complexity).toBe("L3")
+    expect(w1.task_kind).toBe("feature")
+    expect(w1.retry_of_worker_id).toBeNull()
+
+    // Failing verify produces a red bundle so the next worker on the same worktree auto-links to w1.
+    await runVerify(db, w1.id, targetRepo)
+    recordWorker(spawnEnv("s_p1", parentRepo, p1))
+
+    const rowsAfterAuto = db.query("select id, retry_of_worker_id from workers where parent_session_id = 's_p1' order by id").all() as {
+      id: string
+      retry_of_worker_id: string | null
+    }[]
+    expect(rowsAfterAuto).toHaveLength(2)
+    expect(rowsAfterAuto[1].retry_of_worker_id).toBe(w1.id)
+
+    // Explicit RETRY_OF overrides auto-link.
+    const p3 = [
+      "OBJECTIVE: explicit retry",
+      `WORKTREE: ${targetRepo}`,
+      "ROUTE: L4 bugfix",
+      `RETRY_OF: ${w1.id}`,
+      "ACCEPTANCE:",
+      "- `test -f app.ts`",
+    ].join("\n")
+    recordWorker(spawnEnv("s_p1", parentRepo, p3))
+
+    const w3 = db.query("select complexity, task_kind, retry_of_worker_id from workers where parent_session_id = 's_p1' order by id desc limit 1").get() as {
+      complexity: string | null
+      task_kind: string | null
+      retry_of_worker_id: string | null
+    }
+    expect(w3).toEqual({ complexity: "L4", task_kind: "bugfix", retry_of_worker_id: w1.id })
+  })
+
+  test("runVerify stamps opencode.db session_v2 metrics and worker_outcomes returns the joined row", async () => {
+    const repo = initRepo("metrics-repo")
+    const baseSha = writeAndCommit(repo, { "app.ts": "export const x = 1\n" }, "init")
+
+    const ocDbPath = join(dir, "opencode.db")
+    const ocDb = new Database(ocDbPath, { create: true })
+    ocDb.exec(`CREATE TABLE session_v2 (
+      id TEXT PRIMARY KEY,
+      cost REAL,
+      time_created INTEGER,
+      time_idle INTEGER,
+      time_updated INTEGER,
+      tokens_input INTEGER,
+      tokens_output INTEGER,
+      tokens_reasoning INTEGER,
+      tokens_cache_read INTEGER,
+      tokens_cache_write INTEGER
+    )`)
+    ocDb
+      .query(
+        "insert into session_v2 values('ses_worker_1', 0.123456, 1000000, 1045200, 1045500, 1200, 450, 300, 8000, 200)",
+      )
+      .run()
+    ocDb.close()
+    process.env.HARNESS_OPENCODE_DB = ocDbPath
+
+    upsertSession(db, { id: "s_p2", tool: "opencode", cwd: repo })
+    upsertSession(db, { id: "ses_worker_1", tool: "opencode", parent_session_id: "s_p2", cwd: repo })
+    db.query("insert into worktrees(id, session_id, repo, path, branch, state, created_at) values('wt_m', 's_p2', 'metrics', ?, 'feat-m', 'active', ?)").run(
+      repo,
+      Date.now(),
+    )
+
+    const prompt = ["OBJECTIVE: metrics test", `WORKTREE: ${repo}`, "ROUTE: L2 docs", "ACCEPTANCE:", "- `test -f app.ts`"].join("\n")
+    recordWorker(spawnEnv("s_p2", repo, prompt))
+    const w = db.query("select id from workers where parent_session_id = 's_p2'").get() as { id: string }
+    db.query("update workers set worker_session_id = 'ses_worker_1' where id = ?").run(w.id)
+
+    await runVerify(db, w.id, repo)
+
+    const outcome = db.query("select * from worker_outcomes where worker_id = ?").get(w.id) as Record<string, any>
+    expect(outcome).toMatchObject({
+      worker_id: w.id,
+      parent_session_id: "s_p2",
+      worker_session_id: "ses_worker_1",
+      worktree_id: "wt_m",
+      repo: "metrics",
+      branch: "feat-m",
+      complexity: "L2",
+      task_kind: "docs",
+      retry_of_worker_id: null,
+      base_sha: baseSha,
+      cost_usd: 0.1235,
+      duration_ms: 45200,
+      finished_at: 1045200,
+      head_sha: baseSha,
+      verdict: "green",
+    })
+    expect(typeof outcome.bundle_id).toBe("string")
+    expect(typeof outcome.verified_at).toBe("number")
+    expect(JSON.parse(outcome.tokens_json)).toEqual({
+      input: 1200,
+      output: 450,
+      reasoning: 300,
+      cache_read: 8000,
+      cache_write: 200,
+    })
+  })
+
+  test("falls back cleanly when HARNESS_OPENCODE_DB is missing and WORKTREE/ROUTE/RETRY_OF are omitted", async () => {
+    const repo = initRepo("fallback-repo")
+    const head = writeAndCommit(repo, { "a.txt": "ok\n" }, "init")
+    process.env.HARNESS_OPENCODE_DB = join(dir, "does-not-exist.db")
+
+    upsertSession(db, { id: "s_p3", tool: "opencode", cwd: repo })
+    upsertSession(db, { id: "ses_worker_missing", tool: "opencode", parent_session_id: "s_p3", cwd: repo })
+
+    recordWorker(spawnEnv("s_p3", repo, "OBJECTIVE: plain spawn\nACCEPTANCE:\n- `test -f a.txt`"))
+    const w = db.query("select id from workers where parent_session_id = 's_p3'").get() as { id: string }
+    db.query("update workers set worker_session_id = 'ses_worker_missing' where id = ?").run(w.id)
+
+    await runVerify(db, w.id, repo)
+
+    const outcome = db.query("select * from worker_outcomes where worker_id = ?").get(w.id) as Record<string, any>
+    expect(outcome).toMatchObject({
+      worker_id: w.id,
+      base_sha: head,
+      complexity: null,
+      task_kind: null,
+      retry_of_worker_id: null,
+      cost_usd: null,
+      duration_ms: null,
+      finished_at: null,
+      tokens_json: null,
+      verdict: "green",
+    })
   })
 })

@@ -145,6 +145,65 @@ export function readSessionContextTokens(
   }
 }
 
+export interface WorkerSessionMetrics {
+  cost_usd: number | null
+  duration_ms: number | null
+  finished_at: number | null
+  tokens_json: string | null
+}
+
+/** Read one worker's cost, duration, finish timestamp, and token counts from OpenCode `session_v2` read-only. */
+export function readWorkerSessionMetrics(
+  sessionId: string,
+  opencodeDbPath = process.env.HARNESS_OPENCODE_DB ?? defaultOpenCodeDbPath(),
+): WorkerSessionMetrics | null {
+  if (!sessionId || !opencodeDbPath || !existsSync(opencodeDbPath)) return null
+  let db: Database | undefined
+  try {
+    db = new Database(opencodeDbPath, { readonly: true })
+    db.exec("PRAGMA busy_timeout = 1000")
+    const row = db
+      .query(
+        `select cost, time_created, time_idle, time_updated,
+                tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write
+         from session_v2
+         where id = ?`,
+      )
+      .get(sessionId) as {
+      cost: unknown
+      time_created: unknown
+      time_idle: unknown
+      time_updated: unknown
+      tokens_input: unknown
+      tokens_output: unknown
+      tokens_reasoning: unknown
+      tokens_cache_read: unknown
+      tokens_cache_write: unknown
+    } | null
+    if (!row) return null
+    const nonNegInt = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0)
+    const ts = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.trunc(v) : null)
+    const timeCreated = ts(row.time_created)
+    const finishedAt = ts(row.time_idle) ?? ts(row.time_updated)
+    const durationMs = finishedAt != null && timeCreated != null && finishedAt >= timeCreated ? finishedAt - timeCreated : null
+    const costUsd = typeof row.cost === "number" && Number.isFinite(row.cost) ? roundUsd(row.cost) : null
+    const tokensJson = JSON.stringify({
+      input: nonNegInt(row.tokens_input),
+      output: nonNegInt(row.tokens_output),
+      reasoning: nonNegInt(row.tokens_reasoning),
+      cache_read: nonNegInt(row.tokens_cache_read),
+      cache_write: nonNegInt(row.tokens_cache_write),
+    })
+    return { cost_usd: costUsd, duration_ms: durationMs, finished_at: finishedAt, tokens_json: tokensJson }
+  } catch {
+    return null
+  } finally {
+    try {
+      db?.close()
+    } catch {}
+  }
+}
+
 function collectJsonlFiles(dir: string, sinceMs: number, out: string[]): void {
   let entries: import("node:fs").Dirent[]
   try {

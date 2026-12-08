@@ -2,6 +2,7 @@
 // The core starts it detached when a general subagent returns (Phase 3). It re-runs the worker's
 // acceptance commands, stores the bundle, and tells the parent session the verdict.
 import type { Database } from "bun:sqlite"
+import { readWorkerSessionMetrics } from "../cost/usage.ts"
 import { openLedger } from "../ledger/db.ts"
 import { append } from "../ledger/journal.ts"
 import { seed } from "../ledger/registry.ts"
@@ -14,6 +15,7 @@ import { verify } from "./verify.ts"
 interface Worker {
   id: string
   parent_session_id: string
+  worker_session_id: string | null
   worktree_id: string | null
   base_sha: string | null
   acceptance: string | null
@@ -35,7 +37,7 @@ export function summaryOf(workerId: string, b: Bundle): string {
 }
 
 export async function runVerify(db: Database, workerId: string, cwdArg?: string): Promise<void> {
-  const w = db.query("select id, parent_session_id, worktree_id, base_sha, acceptance from workers where id = ?").get(workerId) as Worker | null
+  const w = db.query("select id, parent_session_id, worker_session_id, worktree_id, base_sha, acceptance from workers where id = ?").get(workerId) as Worker | null
   if (!w) throw new Error(`unknown worker: ${workerId}`)
   const parent = db.query("select tool, cwd from sessions where id = ?").get(w.parent_session_id) as { tool: string; cwd: string | null } | null
   const wt = w.worktree_id ? (db.query("select path from worktrees where id = ?").get(w.worktree_id) as { path: string } | null) : null
@@ -65,6 +67,22 @@ export async function runVerify(db: Database, workerId: string, cwdArg?: string)
     text = `Harness could not verify worker ${w.id}: ${msg.slice(0, 300)}`
     outcome = "error"
     data = { workerId: w.id, error: msg.slice(0, 500) }
+  }
+  if (w.worker_session_id) {
+    try {
+      const m = readWorkerSessionMetrics(w.worker_session_id)
+      if (m) {
+        db.query("update workers set cost_usd = ?, duration_ms = ?, finished_at = ?, tokens_json = ? where id = ?").run(
+          m.cost_usd,
+          m.duration_ms,
+          m.finished_at,
+          m.tokens_json,
+          w.id,
+        )
+      }
+    } catch {
+      // metrics stamping must never break verify
+    }
   }
   await deliver(db, { session: w.parent_session_id, tool, text, kind: "worker.verified" })
   append(db, { session_id: w.parent_session_id, event: "worker.verified", outcome, reason: text.split("\n")[1] ?? text, data })
