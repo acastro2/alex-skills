@@ -38,7 +38,7 @@ Record the probability in the evidence so a reader sees how close each call was.
 
 ## 4. Write grading.json
 
-Use the skill-creator schema (`skill-creator/vendor/claude/references/schemas.md`, section `grading.json`), so the viewer and the benchmark scripts read it unchanged:
+Use the skill-creator schema (`skill-creator/vendor/claude/references/schemas.md`, section `grading.json`), so the viewer and the benchmark scripts read it unchanged. Route unsure verdicts to the LLM grader before finalizing `pass_rate`, or exclude them from the denominator (`passed / len(firm)`, where `firm` excludes unsure verdicts) so unsure verdicts do not count as failures:
 
 ```json
 {
@@ -46,9 +46,11 @@ Use the skill-creator schema (`skill-creator/vendor/claude/references/schemas.md
     {"text": "Flags that no reason for the delay is given", "passed": true,
      "evidence": "jev noul 0.98 (jev-1.13-free, 2026-10-07)"},
     {"text": "Has at most one grill question", "passed": false,
-     "evidence": "code: 2 lines start with a question marker"}
+     "evidence": "code: 2 lines start with a question marker"},
+    {"text": "Notes that the rollback steps are missing", "passed": null,
+     "evidence": "jev noul 0.54 (unsure; pending LLM grader)"}
   ],
-  "summary": {"passed": 1, "failed": 1, "total": 2, "pass_rate": 0.5}
+  "summary": {"passed": 1, "failed": 1, "unsure": 1, "total": 3, "pass_rate": 0.5}
 }
 ```
 

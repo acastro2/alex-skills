@@ -96,6 +96,7 @@ When you report a Jev answer, give the number and name the band you applied ("0.
 
 - **Jev never passes a hard gate.** A rule, a policy, an exclusion list, or a user decision outranks any probability. Jev judges fit; rules judge what is allowed.
 - **Jev is not a source.** It judges the evidence you send; it adds no facts. Never cite it as evidence that something exists or happened.
+- **`state` leaves the machine.** Send only minimal sanitized fields; never send credentials, secrets, raw transcripts, or privileged text.
 - **Never invent a Jev answer.** If `ask_jev` and the CLI are unavailable (no server, no key, blocked network), say so and decide as you would without it. Report only answers from calls that ran.
 - **Typed output guarantees the shape, not the truth.** Test a new question set on a few cases with known answers before you trust it at scale.
 
