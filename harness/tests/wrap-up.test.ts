@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import type { Database } from "bun:sqlite"
+import { Database } from "bun:sqlite"
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { closeCore, decide } from "../src/core.ts"
@@ -7,6 +7,7 @@ import { openLedger } from "../src/ledger/db.ts"
 import { append, upsertSession } from "../src/ledger/journal.ts"
 import { ulid } from "../src/ledger/ulid.ts"
 import { TOOLS } from "../src/mcp/agent.ts"
+import { query } from "../src/mcp/query.ts"
 import { objectiveLine } from "../src/policies/objective.ts"
 import type { HarnessEvent } from "../src/types.ts"
 
@@ -21,6 +22,7 @@ beforeEach(() => {
   mkdirSync("/tmp/opencode", { recursive: true })
   dir = mkdtempSync(join("/tmp/opencode", "harness-wrap-up-"))
   process.env.HARNESS_STATE_DIR = dir
+  process.env.HARNESS_OPENCODE_DB = join(dir, "missing-opencode.db")
   process.env.HARNESS_JUDGE = "fallback"
   process.env.HARNESS_DISABLE = "stop-links" // this file tests stop-finish and wrap_up; stop-links has its own probe
   closeCore()
@@ -36,6 +38,7 @@ afterEach(() => {
   closeCore()
   db.close()
   delete process.env.HARNESS_STATE_DIR
+  delete process.env.HARNESS_OPENCODE_DB
   delete process.env.HARNESS_JUDGE
   delete process.env.HARNESS_JEV_MCP
   rmSync(dir, { recursive: true, force: true })
@@ -638,4 +641,121 @@ test("no_docs_reason is refused at 0.1 and accepted at 0.9", async () => {
   expect(data.docs).toEqual([])
   expect(data.scores).toEqual({ no_docs: 0.9 })
   expect(data.no_docs_reason).toBe(args.no_docs_reason)
+})
+
+function makeOpenCodeDb(path: string): Database {
+  const odb = new Database(path)
+  odb.exec(`
+    create table session_v2 (
+      id text primary key,
+      parent_id text,
+      cost real default 0 not null,
+      model text,
+      tokens_input integer default 0 not null,
+      tokens_output integer default 0 not null,
+      tokens_cache_read integer default 0 not null,
+      tokens_cache_write integer default 0 not null
+    );
+  `)
+  return odb
+}
+
+test("records recursive session tree cost (including estimated claude-agent spend), prints ### Cost, and exposes cost in shipped query", async () => {
+  const odbPath = join(dir, "opencode.db")
+  const odb = makeOpenCodeDb(odbPath)
+  odb
+    .query(
+      "insert into session_v2(id, parent_id, cost, model, tokens_input, tokens_output, tokens_cache_read, tokens_cache_write) values(?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .run("s_root", null, 4.25, JSON.stringify({ id: "gemini-4-neon", providerID: "cursor", variant: "Medium" }), 1000, 500, 0, 0)
+  odb
+    .query(
+      "insert into session_v2(id, parent_id, cost, model, tokens_input, tokens_output, tokens_cache_read, tokens_cache_write) values(?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .run("w_1", "s_root", 1.5, JSON.stringify({ id: "gemini-4-hydrogen", providerID: "cursor", variant: "High" }), 500, 200, 0, 0)
+  odb
+    .query(
+      "insert into session_v2(id, parent_id, cost, model, tokens_input, tokens_output, tokens_cache_read, tokens_cache_write) values(?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .run("w_2", "w_1", 0, JSON.stringify({ id: "opus", providerID: "claude-agent", variant: "medium" }), 100_000, 20_000, 0, 0)
+  odb
+    .query(
+      "insert into session_v2(id, parent_id, cost, model, tokens_input, tokens_output, tokens_cache_read, tokens_cache_write) values(?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .run("s_other", null, 99.99, JSON.stringify({ id: "gemini-4-neon", providerID: "cursor", variant: "Medium" }), 1000, 500, 0, 0)
+  odb.close()
+
+  process.env.HARNESS_OPENCODE_DB = odbPath
+  const now = Date.now()
+  await decide(ev({ event: "prompt", session: "s_root", prompt: "ship cost", time: now }))
+
+  const res = await callWrapUp("s_root", baseArgs())
+  expect(res.ok).toBe(true)
+  expect(res.overview).toContain("### Cost")
+  expect(res.overview).toContain("$4.25 driver")
+  expect(res.overview).toContain("across 2 workers")
+  expect(res.overview).toContain("estimated Claude")
+
+  const row = db
+    .query("select data_json from journal where session_id = ? and event = 'session.wrapup'")
+    .get("s_root") as { data_json: string }
+  const data = JSON.parse(row.data_json)
+  expect(data.cost).toBeDefined()
+  expect(data.cost.driver_usd).toBe(4.25)
+  expect(data.cost.worker_count).toBe(2)
+  expect(data.cost.estimated_claude_usd).toBeGreaterThan(0)
+  expect(data.cost.workers_usd).toBe(Math.round((1.5 + data.cost.estimated_claude_usd) * 10_000) / 10_000)
+  expect(data.cost.total_usd).toBe(Math.round((4.25 + data.cost.workers_usd) * 10_000) / 10_000)
+  expect(data.cost.delta_usd).toBeUndefined()
+  expect(data.cost.source).toBe("opencode.db")
+
+  const shipped = query(db, { report: "shipped" }, now + 1000) as { rows: { session: string; cost?: unknown }[] }
+  expect(shipped.rows[0]?.session).toBe("s_root")
+  expect(shipped.rows[0]?.cost).toEqual(data.cost)
+})
+
+test("computes delta_usd on subsequent wrap_up in same session and omits Cost when opencode.db is missing", async () => {
+  const now = Date.now()
+  await decide(ev({ event: "prompt", session: "s_missing", prompt: "no db", time: now }))
+  const noDbRes = await callWrapUp("s_missing", baseArgs())
+  expect(noDbRes.ok).toBe(true)
+  expect(noDbRes.overview).not.toContain("### Cost")
+  const noDbRow = db
+    .query("select data_json from journal where session_id = ? and event = 'session.wrapup'")
+    .get("s_missing") as { data_json: string }
+  expect(JSON.parse(noDbRow.data_json).cost).toBeUndefined()
+
+  const odbPath = join(dir, "opencode-delta.db")
+  const odb = makeOpenCodeDb(odbPath)
+  odb
+    .query("insert into session_v2(id, parent_id, cost, model) values(?, ?, ?, ?)")
+    .run("s_delta", null, 3.0, JSON.stringify({ id: "gemini-4-neon", providerID: "cursor" }))
+  odb.close()
+
+  process.env.HARNESS_OPENCODE_DB = odbPath
+  await decide(ev({ event: "prompt", session: "s_delta", prompt: "turn 1", time: now + 10 }))
+  const first = await callWrapUp("s_delta", baseArgs())
+  expect(first.ok).toBe(true)
+  expect(first.overview).toContain("$3.00 total ($3.00 driver, 0 workers)")
+  expect(first.overview).not.toContain("since last wrap-up")
+
+  const odb2 = new Database(odbPath)
+  odb2.query("update session_v2 set cost = 5.4 where id = 's_delta'").run()
+  odb2
+    .query("insert into session_v2(id, parent_id, cost, model) values(?, ?, ?, ?)")
+    .run("w_d1", "s_delta", 0.6, JSON.stringify({ id: "gemini-4-hydrogen", providerID: "cursor" }))
+  odb2.close()
+
+  await decide(ev({ event: "prompt", session: "s_delta", prompt: "turn 2", time: now + 100 }))
+  const second = await callWrapUp("s_delta", baseArgs())
+  expect(second.ok).toBe(true)
+  expect(second.overview).toContain("$6.00 total ($5.40 driver + $0.60 across 1 worker); +$3.00 since last wrap-up")
+
+  const rows = db
+    .query("select data_json from journal where session_id = ? and event = 'session.wrapup' order by seq asc")
+    .all("s_delta") as { data_json: string }[]
+  expect(rows).toHaveLength(2)
+  expect(JSON.parse(rows[0]!.data_json).cost.delta_usd).toBeUndefined()
+  expect(JSON.parse(rows[1]!.data_json).cost.total_usd).toBe(6)
+  expect(JSON.parse(rows[1]!.data_json).cost.delta_usd).toBe(3)
 })
