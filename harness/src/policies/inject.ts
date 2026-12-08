@@ -22,8 +22,8 @@ const CODING_TEXT = "Code change: load the `coding` skill first (AGENTS.md)."
 const WORKER_TEXT =
   "You are a worker with every skill and MCP tool the root has, harness included. Load the `coding` skill now, before you read or edit code."
 
-const isWorker = (env: Env): boolean =>
-  !!(env.ev.parentSession || q1<{ p: string | null }>(env.db, "select parent_session_id as p from sessions where id = ?", env.ev.session)?.p)
+const isCodingWorker = (env: Env): boolean =>
+  !!q1(env.db, "select 1 as x from workers where worker_session_id = ? limit 1", env.ev.session)
 
 const fired = (env: Env, ruleId: string): boolean =>
   !!q1(env.db, "select 1 as x from journal where session_id = ? and rule_id = ? limit 1", env.ev.session, ruleId)
@@ -43,19 +43,20 @@ export function injections(env: Env): Injection[] {
   const { ev, db } = env
   if (!ev.session) return []
   const out: Injection[] = []
-  const want = (ruleId: string, text: string) => {
+  const want = (ruleId: string, text: string, guard?: () => boolean) => {
     const m = mode(db, ruleId)
     if (m === "off" || out.some((x) => x.ruleId === ruleId) || fired(env, ruleId)) return
+    if (guard && !guard()) return
     out.push({ ruleId, text, advise: m === "advise" })
   }
   const edits = toolKind(ev.toolName) === "edit"
   // Claude: before the edit. OpenCode: after it.
   const editNow = ev.tool === "claude" ? ev.event === "tool.before" : ev.event === "tool.after"
-  if (editNow && ev.toolName !== "skill" && isWorker(env) && !codingLoaded(env)) want("inject-coding", WORKER_TEXT)
+  if (editNow && ev.toolName !== "skill" && isCodingWorker(env)) want("inject-coding", WORKER_TEXT, () => !codingLoaded(env))
   if (edits && editNow && !ev.failed) {
     const path = String(ev.input?.path ?? "")
     if (UI_FILE.test(path)) want("inject-ui", UI_TEXT)
-    if (CODE_FILE.test(path) && !codingLoaded(env)) want("inject-coding", CODING_TEXT)
+    if (CODE_FILE.test(path)) want("inject-coding", CODING_TEXT, () => !codingLoaded(env))
   }
   return out
 }

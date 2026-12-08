@@ -636,7 +636,9 @@ function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
       if (isHttpWrite(c[0], args) && args.some((a) => REVIEW_URL.test(a)) && /\bAPPROVE\b/.test(joined)) return true
     } else if (c[0] === "gh") {
       const pos = positionals(args, set("-R", "--repo"))
-      if (pos[0] === "pr" && pos[1] === "merge") return true
+      const beforeDash = args.includes("--") ? args.slice(0, args.indexOf("--")) : args
+      const isHelp = beforeDash.some((a) => a === "--help" || a === "-h")
+      if (pos[0] === "pr" && pos[1] === "merge" && !isHelp) return true
       if (pos[0] === "pr" && pos[1] === "review" && prReviewApproves(args)) return true
       if (pos[0] === "api") {
         const joined = args.join(" ")
@@ -646,11 +648,10 @@ function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
         if (REVIEW_URL.test(apiPath) && ghApiWrites(args) && /\bAPPROVE\b/.test(joined)) return true
       }
     } else if (c[0] === "git") {
-      const { sub, rest, dirChanged } = gitCmd(c)
+      const { sub, dirChanged } = gitCmd(c)
       if (sub !== "merge") continue
       // The target is the current branch. It is unknown after -C, so deny.
       if (dirChanged || !ctx.branch || isMainName(ctx.branch)) return true
-      if (rest.some((a) => !a.startsWith("-") && isMainName(a))) return true
     }
   }
   return false

@@ -85,6 +85,9 @@ const allowed: string[] = [
   "git worktree remove /tmp/wt",
   "git worktree prune",
   "git branch -d feat",
+  "git merge origin/main",
+  "git merge --no-edit main",
+  "gh pr merge --help",
   "rm -rf /tmp/build",
   'docker run --rm -v "$PWD":/src:ro python:3.15-alpine ls /src',
   "python3 -c \"import shutil; shutil.rmtree('/tmp/x')\"",
@@ -111,5 +114,9 @@ describe("checkShell", () => {
   })
   test.each(allowed)("allows %s", (line) => {
     expect(checkShell(line, ctx)).toBeNull()
+  })
+  test("denies git merge on main or after -C", () => {
+    expect(checkShell("git merge feat", { ...ctx, branch: "main" })?.ruleId).toBe("merge-in-shell")
+    expect(checkShell("git -C /other merge origin/main", ctx)?.ruleId).toBe("merge-in-shell")
   })
 })

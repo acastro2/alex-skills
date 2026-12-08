@@ -822,3 +822,96 @@ test("one PR per objective: 2nd+ merge in same workstream adds first line withou
   )
   expect(verifyChain(db).ok).toBe(true)
 })
+
+test("preflights refuse before asking: empty pending_deployments, --delete-branch with merge queue, and CONFLICTING PR", async () => {
+  let judgeCalls = 0
+  const spyJudge: typeof judge = async () => {
+    judgeCalls++
+    return { matters: { value: 0.1, source: "jev" } }
+  }
+
+  // (a) pending_deployments returning [] refuses before question/elicit
+  let elicited = 0
+  const emptyPendingGh: Gh = (args) => {
+    const endpoint = args[0] === "api" ? args.slice(1).find((a) => a.startsWith("repos/")) ?? "" : ""
+    if (args[0] === "api" && endpoint === "repos/acme/infra/actions/runs/9001/pending_deployments") {
+      return { code: 0, stdout: "[]", stderr: "" }
+    }
+    return { code: 0, stdout: "{}", stderr: "" }
+  }
+  const deployOut = await approveCommand(
+    makeElicitServer(() => {
+      elicited++
+    }),
+    db,
+    { session: "s1", command: "gh api repos/acme/infra/actions/runs/9001/pending_deployments -f state=approved -F 'environment_ids[]=12'" },
+    emptyPendingGh,
+    undefined,
+    spyJudge,
+  )
+  expect(deployOut.ok).toBe(false)
+  expect(deployOut.needs_question).toBeUndefined()
+  expect(deployOut.message).toBe("Refused: no pending deployment requests on run 9001.")
+  expect(elicited).toBe(0)
+  expect(judgeCalls).toBe(0)
+  const deployRows = gateRows("deploy.gate")
+  expect(deployRows).toHaveLength(1)
+  expect(deployRows[0]!.outcome).toBe("deny")
+  expect(deployRows[0]!.data).toMatchObject({ repo: "acme/infra", run_id: 9001, decision: "refuse", no_pending: true })
+
+  // (b) gh pr merge ... --delete-branch when GraphQL mergeQueue.id is non-null refuses before question/elicit
+  const mqGh: Gh = (args) => {
+    if (args[0] === "pr" && args[1] === "view") {
+      return { code: 0, stdout: JSON.stringify({ mergeable: "MERGEABLE", baseRefName: "main" }), stderr: "" }
+    }
+    if (args[0] === "api" && args[1] === "graphql") {
+      return { code: 0, stdout: JSON.stringify({ data: { repository: { mergeQueue: { id: "MQ_123" } } } }), stderr: "" }
+    }
+    return { code: 0, stdout: "", stderr: "" }
+  }
+  const mqOut = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: "gh pr merge 412 -R acme/app --squash --delete-branch" },
+    mqGh,
+    undefined,
+    spyJudge,
+  )
+  expect(mqOut.ok).toBe(false)
+  expect(mqOut.needs_question).toBeUndefined()
+  expect(mqOut.message).toBe(
+    "Refused: cannot use --delete-branch (-d) on acme/app because a merge queue is enabled on main. Re-run approve_command without -d/--delete-branch.",
+  )
+  expect(judgeCalls).toBe(0)
+
+  // (c) gh pr merge ... when mergeable is "CONFLICTING" refuses before question/elicit
+  const conflictGh: Gh = (args) => {
+    if (args[0] === "pr" && args[1] === "view") {
+      return { code: 0, stdout: JSON.stringify({ mergeable: "CONFLICTING", baseRefName: "main" }), stderr: "" }
+    }
+    return { code: 0, stdout: "", stderr: "" }
+  }
+  const conflictOut = await approveCommand(
+    makeElicitServer(() => {
+      elicited++
+    }),
+    db,
+    { session: "s1", command: "gh pr merge 413 -R acme/app --squash" },
+    conflictGh,
+    undefined,
+    spyJudge,
+  )
+  expect(conflictOut.ok).toBe(false)
+  expect(conflictOut.needs_question).toBeUndefined()
+  expect(conflictOut.message).toBe("Refused: PR #413 has merge conflicts. Rebase or merge base first, then ask again.")
+  expect(elicited).toBe(0)
+  expect(judgeCalls).toBe(0)
+
+  const ciRows = gateRows("ci.gate")
+  expect(ciRows).toHaveLength(2)
+  expect(ciRows[0]!.outcome).toBe("deny")
+  expect(ciRows[0]!.data).toMatchObject({ pr: 412, repo: "acme/app", decision: "refuse", merge_queue_delete_branch: true })
+  expect(ciRows[1]!.outcome).toBe("deny")
+  expect(ciRows[1]!.data).toMatchObject({ pr: 413, repo: "acme/app", decision: "refuse", conflicting: true })
+  expect(verifyChain(db).ok).toBe(true)
+})

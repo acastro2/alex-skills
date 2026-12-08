@@ -400,6 +400,7 @@ const PR_MERGE_SPEC: FlagSpec = {
     "--rebase": "--rebase", "-r": "--rebase",
     "--admin": "--admin",
     "--auto": "--auto",
+    "--delete-branch": "--delete-branch", "-d": "--delete-branch",
   },
 }
 
@@ -822,9 +823,55 @@ async function checkMergeCi(
   prTarget: string,
   run: Gh,
   runJudge: typeof judge,
+  deleteBranch = false,
 ): Promise<CiGateResult> {
   const pr = Number.parseInt(prTarget, 10)
   const repoFlags = repo ? ["-R", repo] : []
+  const prState = ghJson(repo, ["pr", "view", prTarget, ...repoFlags, "--json", "mergeable,baseRefName"], run) as {
+    mergeable?: unknown
+    baseRefName?: unknown
+  } | null
+  if (prState?.mergeable === "CONFLICTING") {
+    const msg = `Refused: PR #${pr} has merge conflicts. Rebase or merge base first, then ask again.`
+    recordGate(db, session, "ci.gate", "refuse", { pr, repo, failing: [], pending: [], none: false, p: null, conflicting: true }, msg)
+    return { kind: "refuse", message: msg }
+  }
+  if (deleteBranch && repo) {
+    const parts = repo.split("/")
+    const owner = parts[0]
+    const name = parts[1]
+    if (parts.length === 2 && owner && name) {
+      const baseBranch = typeof prState?.baseRefName === "string" && prState.baseRefName ? prState.baseRefName : "main"
+      const mq = ghJson(
+        repo,
+        [
+          "api",
+          "graphql",
+          "-f",
+          "query=query($o:String!,$r:String!,$b:String!){repository(owner:$o,name:$r){mergeQueue(branch:$b){id}}}",
+          "-f",
+          `o=${owner}`,
+          "-f",
+          `r=${name}`,
+          "-f",
+          `b=${baseBranch}`,
+        ],
+        run,
+      ) as { data?: { repository?: { mergeQueue?: { id?: unknown } | null } } } | null
+      if (mq?.data?.repository?.mergeQueue?.id) {
+        const msg = `Refused: cannot use --delete-branch (-d) on ${repo} because a merge queue is enabled on ${baseBranch}. Re-run approve_command without -d/--delete-branch.`
+        recordGate(
+          db,
+          session,
+          "ci.gate",
+          "refuse",
+          { pr, repo, failing: [], pending: [], none: false, p: null, merge_queue_delete_branch: true },
+          msg,
+        )
+        return { kind: "refuse", message: msg }
+      }
+    }
+  }
   const checks = parseChecks(safeRunGh(repo, ["pr", "checks", prTarget, ...repoFlags, "--json", "name,state,bucket,workflow"], run))
   if (checks === null) {
     recordGate(db, session, "ci.gate", "unsure", { pr, repo, failing: [], pending: [], none: false, p: null, unknown: true })
@@ -877,6 +924,19 @@ async function checkDeployApproval(
   runJudge: typeof judge,
 ): Promise<CiGateResult> {
   const runIdNum = Number.parseInt(runId, 10)
+  const pending = ghJson(repo, ["api", `repos/${repo}/actions/runs/${runId}/pending_deployments`], run)
+  if (Array.isArray(pending) && pending.length === 0) {
+    const msg = `Refused: no pending deployment requests on run ${runId}.`
+    recordGate(
+      db,
+      session,
+      "deploy.gate",
+      "refuse",
+      { repo, run_id: runIdNum, pr: null, plan_summary: null, plan_lines: 0, p: null, no_pending: true },
+      msg,
+    )
+    return { kind: "refuse", message: msg }
+  }
   const info = ghJson(repo, ["api", `repos/${repo}/actions/runs/${runId}`, "--jq", "{head_branch,head_sha,pull_requests:[.pull_requests[].number]}"], run) as { head_branch?: unknown; head_sha?: unknown; pull_requests?: unknown[] } | null
   const headBranch = typeof info?.head_branch === "string" && info.head_branch ? cleanLine(info.head_branch) : null
   const headSha = typeof info?.head_sha === "string" && info.head_sha ? cleanLine(info.head_sha) : null
@@ -1029,7 +1089,7 @@ async function runApprovalGate(
       recordGate(db, session, "ci.gate", "unsure", { pr: null, repo, failing: [], pending: [], none: false, p: null, unknown: true })
       return { kind: "warn", line: "CI: state unknown, Jev unsure (n/a): check before you tap Yes" }
     }
-    return checkMergeCi(db, session, resolved.repo, resolved.pr, run, runJudge)
+    return checkMergeCi(db, session, resolved.repo, resolved.pr, run, runJudge, gh.flags.has("--delete-branch"))
   }
   if (args[0] === "pr" && gh?.prSubcmd === "review" && gh.flags.has("--approve")) {
     return checkPrApproval(db, session, repo, gh.prTarget, run, runJudge)

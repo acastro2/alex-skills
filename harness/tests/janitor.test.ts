@@ -204,3 +204,32 @@ test("a sh -c wrapper is not judged on its tree CPU (a chained npm ci counts the
   expect(killed).not.toContain(WRAP2)
   expect(killed).toContain(WRAP2_CHILD)
 })
+
+test("a 90 s CPU runner under run-verify.ts or with /harness-verify-* in cmdline is not killed", async () => {
+  const VERIFY = 9950
+  const VERIFY_CHILD = 9951
+  const VERIFY_TMP = 9952
+  const all = [
+    sample(ROOT, 1),
+    sample(VERIFY, ROOT, "bun"),
+    sample(VERIFY_CHILD, VERIFY),
+    sample(VERIFY_TMP, ROOT),
+  ]
+  const cmds: Record<number, string> = {
+    [VERIFY]: "bun /home/u/.agents/skills/harness/src/proof/run-verify.ts --worktree /tmp/wt",
+    [VERIFY_CHILD]: "node /repo/node_modules/.bin/vitest run",
+    [VERIFY_TMP]: "node /tmp/harness-verify-abc123/node_modules/.bin/playwright test",
+  }
+  const signalled: number[] = []
+  await janitorTick(db, Date.now(), {
+    all,
+    ageS: () => 90,
+    cpuS: () => 90,
+    cmd: (pid) => cmds[pid] ?? "",
+    cgroup: () => "",
+    signal: (pid) => signalled.push(pid),
+    escalateMs: 0,
+  })
+  expect(signalled).toEqual([])
+  expect(killedRows()).toHaveLength(0)
+})

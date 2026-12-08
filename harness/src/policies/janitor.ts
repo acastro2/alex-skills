@@ -37,7 +37,7 @@ const DEV_PROGS = /^(vite|nodemon|nodemon\.js|playwright-mcp)$/
 const WRAPPERS = new Set(["exec", "time", "timeout", "nice", "ionice", "nohup", "sudo", "env", "command", "builtin", "stdbuf", "setsid", "unbuffer", "chrt", "taskset"])
 const TAKES_VALUE = new Set(["-u", "-g", "-n", "-c", "-p", "-s", "-U", "-G", "--user", "--group", "--nice", "--chdir", "--gid", "--uid"])
 // The harness's own long-running scripts: a replay or a verify takes minutes on purpose and is never a stray run.
-const HARNESS_OWNED = /harness\/(?:src\/eval\/(?:replay|corpus)\.ts|src\/proof\/run-verify\.ts|bin\/harness(?:-service)?|src\/cli\.ts)|harness[^\s]*\/canon-generate\.mjs/
+const HARNESS_OWNED = /harness\/(?:src\/eval\/(?:replay|corpus)\.ts|src\/proof\/run-verify\.ts|bin\/harness(?:-service)?|src\/cli\.ts)|harness[^\s]*\/canon-generate\.mjs|\/harness-verify-[A-Za-z0-9_-]+/
 const REAPER = /^(systemd|init)$/
 // `sh -c "npm ci; vitest run"`: the wrapper's tree CPU holds the reaped install too (82 s, seen live 2026-12-04).
 // The runner it starts is its own process and is judged on its own tree.
@@ -385,6 +385,8 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
   const byPid = new Map(all.map((s) => [s.pid, s]))
   const isOrphan = (s: Sample): boolean =>
     s.ppid === 1 || REAPER.test(base(byPid.get(s.ppid)?.comm ?? "")) || cgroup(s.pid).includes(`${PARENT_GROUP}/`)
+  const isHarnessOwned = (pid: number): boolean =>
+    HARNESS_OWNED.test(cmd(pid)) || ancestorsOf(all, pid).some((a) => HARNESS_OWNED.test(cmd(a)))
 
   const victims: Victim[] = []
   const seen = new Set<number>()
@@ -395,7 +397,7 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
     for (const pid of descendants(all, root)) {
       if (pid <= 1 || skip.has(pid) || seen.has(pid)) continue
       const c = cmd(pid)
-      if (!lineIsRunner(c) || HARNESS_OWNED.test(c)) continue // a replay or verify is long on purpose
+      if (!lineIsRunner(c) || isHarnessOwned(pid)) continue // a replay or verify is long on purpose
       if (SHELL_WRAPPER.test(c)) continue
       const start = getStart(pid)
       const cpu = cpuS(pid)
@@ -416,7 +418,7 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
     if (s.ageS < ORPHAN_AGE_S) continue
     if (!isOrphan(s)) continue
     const c = cmd(pid)
-    if (!c || HARNESS_OWNED.test(c)) continue
+    if (!c || isHarnessOwned(pid)) continue
     const orphanRunner = s.ageS >= ORPHAN_AGE_S && lineIsRunner(c)
     const orphanDev = s.ageS >= ORPHAN_DEV_AGE_S && lineIsDev(c)
     const orphanGen = !orphanRunner && !orphanDev && lineIsGenerator(c)

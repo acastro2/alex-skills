@@ -73,7 +73,7 @@ export function builtinJobs(db: Database): JobDef[] {
       name: "prune",
       schedule: "0 3 * * *",
       run: async () => {
-        const n = prune(db, 90 * DAY)
+        const n = prune(db, 14 * DAY)
         db.exec("PRAGMA incremental_vacuum")
         return `ok: pruned ${n} journal rows`
       },
