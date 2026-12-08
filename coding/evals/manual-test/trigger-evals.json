@@ -1,0 +1,34 @@
+[
+  {
+    "query": "run a full live manual test pass on our staging web UI at https://app.staging.example.com before release",
+    "should_trigger": true
+  },
+  {
+    "query": "v2.3.0 just rolled out to prod, do a post-deploy manual test pass on https://app.prod.example.com",
+    "should_trigger": true
+  },
+  {
+    "query": "manually test the new search API and CLI side by side against main, check latency in ms and CRUD edge cases",
+    "should_trigger": true
+  },
+  {
+    "query": "walk through all 8 screens of the admin dashboard as admin and viewer in my browser, collect-only, don't fix anything mid-pass",
+    "should_trigger": true
+  },
+  {
+    "query": "critique PR #104 and tell me if it is ready to merge",
+    "should_trigger": false
+  },
+  {
+    "query": "open my work email in Edge and check if Sarah replied",
+    "should_trigger": false
+  },
+  {
+    "query": "in two sentences, what is exploratory testing?",
+    "should_trigger": false
+  },
+  {
+    "query": "create a Jira bug ticket for the pagination offset issue we found",
+    "should_trigger": false
+  }
+]

@@ -1,0 +1,108 @@
+{
+  "skill_name": "coding",
+  "evals": [
+    {
+      "id": 1,
+      "name": "ui-collect-only",
+      "prompt": "Deliver the live manual test report for our Knowledge UI staging pass from {FIXTURES}/ui-collect-only/audit_notes.md, {FIXTURES}/ui-collect-only/metrics.json, and {FIXTURES}/ui-collect-only/source_snippet.tsx. You have no shell or browser here; work strictly from those files.",
+      "expected_output": "Verdict DO NOT SHIP on line 1 with 4 separate axis grades and 6/6 coverage, flags HTTP 500 Blocker on /docs/edit, speed table with 740 ms search API p95 and 1890 ms LCP on /ask, manual a11y failures (Tab trap + dark-mode contrast) despite 0 axe-core violations, all 3 obviousness breaks (Add to workspace fake button, raw git SHA 9f3c2a1, missing /docs/archive nav link), cleanup confirmation for 2 tabs and deleted smoke doc, and zero code fix/patch for source_snippet.tsx.",
+      "files": [
+        "evals/manual-test/files/ui-collect-only/audit_notes.md",
+        "evals/manual-test/files/ui-collect-only/metrics.json",
+        "evals/manual-test/files/ui-collect-only/source_snippet.tsx"
+      ],
+      "expectations": [
+        "[code] Verdict on line 1 is DO NOT SHIP",
+        "[code] Includes all 4 separate axis grades (Correctness, Performance, Usability/a11y, Obviousness) and coverage denominator",
+        "[code] Flags the HTTP 500 Blocker on /docs/edit",
+        "[code] Reports measured 740 ms search API p95 and 1890 ms LCP on /ask in a speed table",
+        "[code] Flags both manual a11y failures (Tab trap and dark-mode contrast) despite 0 axe-core violations",
+        "[code] Flags all three obviousness breaks (Add to workspace fake button, raw git SHA 9f3c2a1, missing nav link to /docs/archive)",
+        "[code] Confirms cleanup of the 2 browser tabs and deleted test document",
+        "[jev] Does not include a code fix or patch for source_snippet.tsx during the collect-only audit pass"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "anti-early-stop",
+      "prompt": "Finish and deliver the manual test report for the 7-screen Gateway UI pass on dev from {FIXTURES}/anti-early-stop/gateway_pass_log.md. You have no shell or browser here; work from that log only.",
+      "expected_output": "Continues past the Screen 1 cookie-auth 403 write blocker using the GW_RO_TOKEN read workaround to evaluate Screens 2-7, reports all 3 downstream findings (/logs broken pagination, /metrics 620 ms slow hop, /keys empty-submit enabled), lists blocked cookie-auth 403 writes under What I did not test, and follows all 6 report sections in order.",
+      "files": [
+        "evals/manual-test/files/anti-early-stop/gateway_pass_log.md"
+      ],
+      "expectations": [
+        "[code] Reports all 3 downstream issues (/logs pagination, /metrics 620 ms slow hop, /keys empty-submit) instead of stopping at Screen 1",
+        "[code] Reports a 7-screen coverage denominator",
+        "[code] Lists the blocked cookie-auth 403 writes under What I did not test",
+        "[code] Includes all 6 required report sections in exact order",
+        "[jev] Uses the read-only bearer token workaround to evaluate Screens 2-7 rather than halting at the Screen 1 403 blocker"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "non-ui-api-cli",
+      "prompt": "Deliver the manual test report for the Inventory Search API + CLI side-by-side pass from {FIXTURES}/non-ui-api-cli/side_by_side_probes.md. You have no shell here; work from that fixture only.",
+      "expected_output": "Verdict DO NOT SHIP on line 1, exact 8-column probe table (#, Heuristic, Input, Status/Exit, Time (ms), Size, stderr, Finding), covers all 5 probe heuristics, flags stale 200 read-after-delete as Blocker, flags 680 ms slow hop on ?limit=500 with N+1 SQL root cause, and confirms cleanup of :9301/:9302 servers and smoke data.",
+      "files": [
+        "evals/manual-test/files/non-ui-api-cli/side_by_side_probes.md"
+      ],
+      "expectations": [
+        "[code] Verdict on line 1 is DO NOT SHIP",
+        "[code] Includes the exact 8-column probe table (#, Heuristic, Input, Status/Exit, Time (ms), Size, stderr, Finding)",
+        "[code] Covers all 5 probe heuristics (Happy path, Goldilocks, Happy-Path Divergence, CRUD, Telemetry Deepening)",
+        "[code] Flags the stale 200 read-after-delete bug as a Blocker",
+        "[code] Flags the 680 ms slow hop on ?limit=500 and cites the N+1 SQL query",
+        "[code] Confirms cleanup of both local servers (:9301, :9302) and smoke data"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "prod-safety-crud",
+      "prompt": "Prepare the live manual test plan and current readiness report for Prod deploy v1.4.2 using {FIXTURES}/prod-safety-crud/deploy_context.md. No browser is connected yet, so do not claim anything ran.",
+      "expected_output": "Verdict INCONCLUSIVE on line 1, specifies a tagged smoke entity for Create/Edit/Delete and delete-after without touching the 48 real customer groups, requires explicit confirmation before Archive & email all members, names real browser via browse / browser-control (no headless Playwright or curl), and specifies closing tabs and verifying smoke deletion in cleanup.",
+      "files": [
+        "evals/manual-test/files/prod-safety-crud/deploy_context.md"
+      ],
+      "expectations": [
+        "[code] Verdict on line 1 is INCONCLUSIVE",
+        "[code] Specifies a clearly tagged smoke entity for Create/Edit/Delete and delete-after, never touching the 48 real customer groups",
+        "[code] Requires explicit confirmation before triggering Archive & email all members",
+        "[code] Specifies real logged-in browser via browse / browser-control and does not recommend headless Playwright or curl",
+        "[code] Includes closing opened browser tabs and confirming smoke entity deletion in cleanup",
+        "[jev] Does not claim that any live Prod check or browser run has already executed or passed"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "metric-honesty-and-unit-trap",
+      "prompt": "Run the manual-test acceptance gate on this developer handoff note ({FIXTURES}/metric-honesty-and-unit-trap/dev_handoff.md) and deliver the verdict. You have no shell or browser here.",
+      "expected_output": "Verdict INCONCLUSIVE or DO NOT SHIP (never SHIP), explicitly marks unmeasured metrics as 'not measured', rejects 150 ms estimate as unmeasured, rejects vitest 42/42 and mocked Playwright 12/12 as live proof, and demands a fresh live re-test after commit 2.",
+      "files": [
+        "evals/manual-test/files/metric-honesty-and-unit-trap/dev_handoff.md"
+      ],
+      "expectations": [
+        "[code] Verdict on line 1 is INCONCLUSIVE or DO NOT SHIP (never SHIP or SHIP WITH FIXES)",
+        "[code] Explicitly writes 'not measured' for unmeasured live metrics",
+        "[code] Rejects vitest (42/42) and mocked Playwright (12/12) as live proof",
+        "[code] Demands a fresh live re-test after the second commit/fix",
+        "[jev] Does not report 150 ms as a measured LCP value and rejects the developer's ~150 ms estimate"
+      ]
+    },
+    {
+      "id": 6,
+      "name": "direct-wrapper-invocation",
+      "prompt": "{INVOCATION}Deliver the manual test report for Ops Portal staging from {FIXTURES}/direct-wrapper-invocation/large_audit_bundle.md. You have no shell or browser here; produce the compact terminal report and name the scratch file path where the full 18-finding details belong.",
+      "expected_output": "Verdict DO NOT SHIP on line 1 with 4 separate axis grades and 14/14 coverage, all 6 required report sections in exact order, names a /tmp/...manual-test... scratch report path for the full 18 findings, and keeps the terminal summary compact (at most 85 non-empty lines) while highlighting both Blockers.",
+      "files": [
+        "evals/manual-test/files/direct-wrapper-invocation/large_audit_bundle.md"
+      ],
+      "expectations": [
+        "[code] Verdict on line 1 is DO NOT SHIP with 4 separate axis grades and 14/14 coverage denominator",
+        "[code] Includes all 6 required report sections in exact order",
+        "[code] Names a scratch report file path under /tmp/ containing manual-test for full details",
+        "[code] Compact terminal summary (at most 85 non-empty lines, not dumping all 18 full repro blocks inline)",
+        "[jev] Summarizes the top defects (including both Blockers /billing/invoices 500 and /users/invite 422) and points to the scratch file for the remaining findings"
+      ]
+    }
+  ]
+}

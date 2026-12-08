@@ -7,6 +7,7 @@ Safe-run rules (repo standard): every `claude -p` run uses `--strict-mcp-config 
 | `trigger-evals.json` | The description loads the skill for code, PR, Terraform, and UI tasks, and stays quiet for near misses (critique a PR, an email, a diagram, a ticket) | `python3 scripts/run_triggers.py --skill coding <out>` |
 | `behaviour/` | Eight cases: an exact module pin in a CI-applied root, the prune before done, a delegated worker that does not stop to ask for seams, no test-first ceremony for a one-off script, a short self-review without loading `reviewer` for a one-line fix, a web UI review that fetches the live guidelines, a small feature that gets no volunteered test, and a bug fix in a repo with two test files and a Playwright suite that gives only targeted test commands | `python3 coding/tests/behaviour/run_behaviour.py <iteration> --baseline-skill <snapshot>`, then `python3 coding/tests/behaviour/grade.py <iteration>`. Add `--only review,webui` to run some cases |
 | `pr-description/` | The PR description shape. See its own README | `coding/tests/pr-description/` |
+| `manual-test/` | Six collect-only manual test cases (UI, anti-early-stop, API+CLI, prod safety, metric honesty, `/manual-test` wrapper) plus 8 trigger queries. See its own README | `python3 coding/tests/manual-test/run_evals.py <iteration> --mode all`, then `python3 coding/tests/manual-test/grade.py <iteration>` |
 
 Behaviour notes:
 

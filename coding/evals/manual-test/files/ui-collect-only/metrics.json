@@ -1,0 +1,63 @@
+{
+  "captured_at": "2026-12-07T18:10:00Z",
+  "environment": "staging (https://docs.staging.example.com)",
+  "routes": [
+    {
+      "route": "/docs",
+      "source": "live browser (cold)",
+      "ttfb_ms": 120,
+      "fcp_ms": 680,
+      "lcp_ms": 1140,
+      "cls": 0.02,
+      "inp_ms": 48,
+      "js_transfer_kb": 210
+    },
+    {
+      "route": "/ask",
+      "source": "live browser (cold)",
+      "ttfb_ms": 180,
+      "fcp_ms": 920,
+      "lcp_ms": 1890,
+      "cls": 0.04,
+      "inp_ms": 112,
+      "js_transfer_kb": 245
+    },
+    {
+      "route": "/docs/42",
+      "source": "live browser (warm)",
+      "ttfb_ms": 75,
+      "fcp_ms": 340,
+      "lcp_ms": 620,
+      "cls": 0.01,
+      "inp_ms": 64,
+      "js_transfer_kb": 18
+    },
+    {
+      "route": "/docs/edit",
+      "source": "live browser (warm)",
+      "ttfb_ms": 82,
+      "fcp_ms": 390,
+      "lcp_ms": 710,
+      "cls": 0.01,
+      "inp_ms": 95,
+      "js_transfer_kb": 22,
+      "note": "Save button triggers HTTP 500"
+    }
+  ],
+  "api_probes": [
+    {
+      "endpoint": "POST /api/ask",
+      "source": "API probe (warm, 20 calls)",
+      "p50_ms": 410,
+      "p95_ms": 740,
+      "payload_kb": 14.2
+    },
+    {
+      "endpoint": "GET /api/docs",
+      "source": "API probe (warm, 20 calls)",
+      "p50_ms": 68,
+      "p95_ms": 118,
+      "payload_kb": 9.6
+    }
+  ]
+}
