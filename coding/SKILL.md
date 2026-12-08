@@ -1,6 +1,6 @@
 ---
 name: coding
-description: "Alex's coding standards: read the code first, make the smallest change that holds, prove it by running it, avoid tests and prove the change by validation, add a test only when strictly necessary, review your own diff, and write every PR description. References for Terraform and OpenTofu, and for web UI. Use before you write, change, or review code, including UI and accessibility reviews, and before you open a PR or change its body, or when asked to write or rewrite a PR description. Not for critiquing a PR: that is reviewer."
+description: "Alex's coding standards: read the code first, make the smallest change that holds, prove it by running it, avoid tests and prove the change by validation, add a test only when strictly necessary, review your own diff, run full live manual test passes, and write every PR description. References for Terraform and OpenTofu, web UI, and manual testing. Use before you write, change, or review code, including UI and accessibility reviews, when asked to manually test a live UI, API, CLI, or deploy end to end, and before you open a PR or change its body, or when asked to write or rewrite a PR description. Not for critiquing a PR: that is reviewer."
 license: MIT
 ---
 
@@ -67,6 +67,7 @@ Every result ends with a **MANUAL PROOF** block:
 - **Prove the outcome the user asked for, not the config.** "Dan can open Meter" is proven by Dan's own request in the logs or a live call that succeeds, not by reading that his user exists and a code line grants a role. Before you say "no change needed", look at the real failure first: the request, its log line, its status code.
 - **Map every gate before the first release step.** List each step from code to the user outcome: merge, each apply gate, tag, each deploy gate, the roll, the check. Send the approvals I must give together, and start the next step the moment one finishes. Never discover the next gate after the last one passed.
 - **When a live run fails, find every blocker before you fix one.** Keep going down the flow to the end: read each next hop, run the AWS IAM policy simulator for every action the flow calls, and check AWS limits (10 tags per resource, description characters, rule priorities, body sizes). Then ship one fix PR for all of them, and prove it with the same full run. Never ship one PR per blocker.
+- **For full live acceptance passes (UI, API, CLI, or post-deploy Dev/Prod), follow [the manual test protocol](references/manual-test.md).** It enforces collect-only discovery across correctness, performance in ms, usability/a11y, and obviousness, with cleanup and a verdict-first report.
 
 Tests:
 
@@ -87,7 +88,7 @@ Tests:
 - **Check the diff for test cheating:** an edited or deleted existing test, a new skip, or code that special-cases a test's input.
 - **Fix every Blocker and Should-fix you can.** Bring the rest to me through the `question` tool.
 - **Before you write any PR body, read [the PR description standards](references/pr-description.md) in full, in this session.** This applies to `gh pr create` and to `gh pr edit --body*`, for root sessions and workers alike. A summary of it, your memory of it, or this line is not a read. Then follow it end to end: gather the facts, use [the template](references/pr-description-template.md) and [the diagram patterns](references/pr-description-diagrams.md), write the body to a file, post it with `--body-file`, and run the render check it gives. The harness denies `gh pr create` and `gh pr edit --body*` until the file was read (rule `pr-body`).
-- **The `pr-description` and `prune-tests` skills are manual-only.** Only Alex can call them. You cannot load them, so read the reference files above directly.
+- **The `pr-description`, `prune-tests`, and `manual-test` skills are manual-only.** Only Alex can call them. You cannot load them, so read the reference files above directly.
 
 **Why:** a finding I make after you report done costs a whole extra round. A reviewer that saw only the spec caught more seeded faults than the builder's own check ([arXiv 2610.28667](https://arxiv.org/abs/2610.28667)). A reader must understand a PR before the diff, and a body from memory gets a number wrong. From 2026-11-13 to 12-04, 26 of 48 sessions that opened a PR never read the standards, and 11 of the 13 worker PRs were among them.
 
@@ -102,5 +103,6 @@ Read in full the reference that matches the task, before you start that part of 
 | Opening a PR, or changing its body | [PR description standards](references/pr-description.md), with its [template](references/pr-description-template.md) and [diagram patterns](references/pr-description-diagrams.md) |
 | Writing an allowed test, or fixing an existing one | [Test shapes](references/test-shapes.md) |
 | Finishing a change that added or changed tests | [The prune](references/prune-tests.md) |
+| Running a full manual test pass on a live UI, API, CLI, or deploy | [Manual test protocol](references/manual-test.md) |
 | Defending or changing a rule in part 3 | [Verify and test evidence](references/verify-and-test-evidence.md), [real-work tracking](references/real-work-tracking.md) |
 | Writing or updating repo docs (README, specs, ADRs, runbooks, references) | [Docs standards](references/docs.md) |
