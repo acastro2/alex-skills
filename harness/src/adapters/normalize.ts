@@ -84,6 +84,11 @@ function normalizeInput(tool: ToolName, raw: Obj, cwd: string, opencode: boolean
         sessionID: str(raw.sessionID), // a follow-up to a running worker (OpenCode)
         run_in_background: raw.run_in_background === true ? true : undefined, // Claude Code background agent
       })
+    case "subtask":
+      return compact({
+        prompt: str(raw.task) ?? "",
+        model: str(raw.model),
+      })
     case "execute":
       return compact({
         code: str(raw.code) ?? "",
