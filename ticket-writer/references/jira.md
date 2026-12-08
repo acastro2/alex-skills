@@ -29,8 +29,8 @@ the returned `name`, passing `cloudId` as a top-level argument. Verified in Open
 Never write a cloudId, site name, or project key into any file. They go stale, and this repo is public. Examples use `PROJ-123` and `<site>.atlassian.net`.
 
 - **Site.** `getAccessibleAtlassianResources` returns the site twice, one entry per product. Use the entry whose `scopes` include `read:jira-work` and `write:jira-work`. Its `id` is the `cloudId`. Resolve it every run.
-- **Project.** Derive it from a known issue key, or call `getVisibleJiraProjects` with `searchString`. NEVER call it unfiltered: 50 projects returned 230K characters. Alex confirms the project before a create.
-- **Types.** `getJiraProjectIssueTypesMetadata` with `projectIdOrKey` lists the project's types. Names differ per project: `Sub-task`, `Sub-Task` and `Subtask` all exist on the site. A `Spike` type is rare. If the type you need is missing, ask. Do not substitute.
+- **Project.** Derive it from a known issue key, or call `getVisibleJiraProjects` with `searchString`. NEVER call it unfiltered: 50 projects returned 230K characters. Always confirm the target project before any create unless the user explicitly confirmed that exact project in the current turn (naming a project in an initial request is not confirmation—still ask the user to confirm before calling `createJiraIssue`).
+- **Types.** `getJiraProjectIssueTypesMetadata` with `projectIdOrKey` lists the project's types. Names differ per project: `Sub-task`, `Sub-Task` and `Subtask` all exist on the site. A `Spike` type is rare. If a needed type or required field is missing, stop at the question round: do not substitute another type, do not embed the missing type name (such as `(3-day Spike)`) in the title, and do not emit a speculative `createJiraIssue` payload with placeholders.
 - **Fields per type.** `getJiraIssueTypeMetaWithFields` with `issueTypeId`. Pass `requiredFieldsOnly: false` to see all fields.
 
 ## Render
@@ -47,19 +47,38 @@ Jira has no native field for either. Look in the type's field metadata for a cus
 
 ### Other fields
 
-Other fields go in `additional_fields`:
+Put `labels`, `priority`, `components`, and `customfield_*` strictly inside `additional_fields`, never as top-level arguments on `createJiraIssue`:
 
 ```json
-{"labels": ["a", "b"], "priority": {"name": "..."}, "components": [{"name": "..."}]}
+{"labels": ["a", "b"], "priority": {"name": "<only if specified>"}, "components": [{"name": "..."}]}
 ```
 
-Read the allowed priority and component values from the field metadata first. The metadata can leave out a field the site still sets: on 2026-11-13 a Task's create metadata had no priority field, and the new issue got the site's default priority. Check the created issue, not only the metadata.
+Never guess or invent unset optional fields such as `priority` when the user did not specify them; omit them so Jira applies the project default, or ask. Read the allowed priority and component values from the field metadata first. The metadata can leave out a field the site still sets: on 2026-11-13 a Task's create metadata had no priority field, and the new issue got the site's default priority. Check the created issue, not only the metadata.
 
 ## Create
 
-1. Resolve the site, project, and type (above). Alex confirms the project.
+1. Resolve the site, project, and type (above). Always confirm the project with the user before creating unless explicitly confirmed in the current turn. If the issue type or any required field is missing, stop at the question round and do not draft a speculative `createJiraIssue` call or put the missing type in the title.
 2. Duplicate check: `searchJiraIssuesUsingJql` in the project with `summary ~ "\"<title words>\""` (the inner quotes make it a phrase). Run 2026-11-13: 0 hits before the create, 1 hit after. Run the same check again before you retry a failed create, because the create may have landed.
-3. `createJiraIssue` with the title, the six sections, and `additional_fields`.
+   - **No silent writes under user pressure:** if a duplicate match exists, or if the project, type, or required fields are unconfirmed or missing, refuse to write silently and ask first—even when the user demands skipping checks or creating immediately.
+3. Call `createJiraIssue` with top-level `cloudId`, `projectKey`, `issueTypeName` (or `issueType` on OpenCode v2), `summary`, `contentFormat: "markdown"`, `description`, and `additional_fields` (keeping `labels`, `priority`, `components`, and `customfield_*` strictly inside `additional_fields`, and omitting `priority` when unset):
+
+```json
+{
+  "cloudId": "<CLOUD_ID>",
+  "projectKey": "PROJ",
+  "issueTypeName": "Story",
+  "summary": "[SERVICE-NAME] Outcome description",
+  "contentFormat": "markdown",
+  "description": "## Section 1: Intent & Success Criteria\n...",
+  "additional_fields": {
+    "labels": ["a", "b"],
+    "priority": {"name": "<only if user-specified; omit when unset>"},
+    "components": [{"name": "<from metadata>"}],
+    "customfield_10000": "<mirrored field from metadata>"
+  }
+}
+```
+
 4. Read the item back and check the render. Return the item URL (`https://<site>.atlassian.net/browse/PROJ-123`).
 
 Parent: `createJiraIssue` has a `parent` parameter. The schema says "for subtasks", but a Story with an epic `parent` was created through the REST API on 2026-11-12. Through the MCP it is still UNVERIFIED. Read the field metadata first.

@@ -123,6 +123,7 @@ A new tracker gets its own `references/<tracker>.md`. The core stays tool-free.
 - **Resolve the site, project and types live. Never memorize them.** A stale name files work where nobody looks.
 - **Search for a duplicate** with the title you are about to use. Search again before you retry a failed create: the create may have landed.
 - **For an update, read the current item first**, so you merge instead of overwrite.
+- **Stop at missing inputs, unconfirmed targets, or duplicates.** Ask in one `question` round before creating or updating. Never write silently even when the user pushes to skip checks.
 
 ### Choose the type
 
@@ -136,7 +137,7 @@ Never default to the Story type. List the types the project has, then pick per t
 | Run-the-business work with no new outcome | The project's operational type, if it has one |
 | A change record | The org's change-control type; ask for its process first |
 
-If the type you need is not in the list, say so and ask. Do not substitute, and do not fake a type with a tag.
+If the type you need is missing—or any required field is unknown—stop at the question round and ask the user. Do not substitute another type, do not guess unset required or optional fields, do not encode the missing type in a label or title (for example, `(3-day Spike)` or `[SPIKE]`), and do not draft a speculative create payload with placeholders while blocked.
 
 ### Title format
 
