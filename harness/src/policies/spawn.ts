@@ -27,10 +27,10 @@ export const isReadOnly = (prompt: string) => {
   return /\bread[- ]only\b|\bchange nothing\b|\bdo not (?:edit|change|write)\b|\bno (?:file )?(?:edits|writes|changes)\b/i.test(task)
 }
 
-// A worker may start workers only on the cheap lane (Alex 2026-12-04): Hydrogen, or the DeepSeek fallback at #high.
-export const CHEAP_LANE = /^(?:cursor\/gemini-4-hydrogen(?:#.*)?|opencode-go\/deepseek-v4\.1-flash#high)$/
+// A worker may start workers only on the cheap lane (Alex 2026-12-04, Haiku #High added 2026-12-07): Haiku #High, Hydrogen, or the DeepSeek fallback at #high.
+export const CHEAP_LANE = /^(?:cursor\/claude-haiku-5-5#High|cursor\/gemini-4-hydrogen(?:#.*)?|opencode-go\/deepseek-v4\.1-flash#high)$/
 export const LANE_MSG =
-  "A worker may start workers only on the cheap lane: `cursor/gemini-4-hydrogen#High`, or `opencode-go/deepseek-v4.1-flash#high` when Cursor is down. Only for files in your own allowlist. Anything that needs a stronger model goes back to your parent under NEEDS PARENT."
+  "A worker may start workers only on the cheap lane: `cursor/claude-haiku-5-5#High`, `cursor/gemini-4-hydrogen#High`, or `opencode-go/deepseek-v4.1-flash#high` when Cursor is down. Only for files in your own allowlist. Anything that needs a stronger model goes back to your parent under NEEDS PARENT."
 
 const isWorker = (env: Env): boolean =>
   !!(env.ev.parentSession || q1<{ p: string | null }>(env.db, "select parent_session_id as p from sessions where id = ?", env.ev.session ?? "")?.p)
