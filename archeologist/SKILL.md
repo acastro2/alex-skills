@@ -25,11 +25,20 @@ reality, track its provenance, and present it with structured confidence scoring
 
 ## Source routing
 
-Load the linked reference before searching that store. Links resolve from this skill directory;
-reading a reference does not change the shell's working directory. Store paths and command
-examples retain their stated roots; relative storage-layout paths belong to that store, not
-`references/`. For a named source/session lookup, load that source first and keep the requested
-scope. Use the tiers below for cross-store searches or when the named source is not enough.
+**Lazy reference loading — check availability before reading `references/*.md`:** Before
+loading any reference file, check which stores exist and are reachable in the current
+workspace or host (for example, list `./stores/`, check directory or CLI presence, or check
+available MCP tools). Load a store's `references/<store>.md` **only** when that store is
+present, reachable, and actually going to be queried — and load `references/jev-gates.md`
+**only** when the host exposes `ask_jev` and a gate is ambiguous. Never preload references
+for unavailable, absent, or out-of-scope stores: even on an A–J sweep, check availability
+first and skip reading references for stores you will mark `unavailable` or `not searched`.
+
+Links resolve from this skill directory; reading a reference does not change the shell's
+working directory. Store paths and command examples retain their stated roots; relative
+storage-layout paths belong to that store, not `references/`. For a named source/session
+lookup, check availability first, load that source's reference, and keep the requested scope.
+Use the tiers below for cross-store searches or when the named source is not enough.
 
 | Source | Load when |
 | --- | --- |
@@ -151,8 +160,9 @@ After gathering from all sources:
    - **Tier 2** (secondary, knowledge base): Developer repos + OneDrive Architecture + Microsoft 365 + Slack + GitHub
    - **Tier 3** (historical fallback): Legacy opencode database
 3. Select the top 10-15 leads, then read full content for the strongest ones (A6 / C2 / D2 / E4 / F3 / direct read).
-4. Cross-reference bonus: if a transcript says "we decided X" and an ADR in OneDrive formalizes
-   it, or Obsidian notes confirm it, that's HIGH confidence.
+4. Cross-reference bonus: if a transcript says "we decided X", an ADR in OneDrive or an
+   Obsidian note confirms it, **and** Phase 4 verifies it is implemented in current files/code
+   (not merely `Planned`), that supports HIGH confidence.
 
 ## Phase 3: Deep Understanding & Synthesis
 
@@ -171,36 +181,51 @@ contradictions, and track temporal evolution. Pipe JSON through `jq` for readabi
 
 ## Phase 5: Structured Output
 
-**Contract: summary and references first.** Every briefing leads with the finding
-summary, then the references, then the narrative. The reader uses the references to go
-read the raw source; a briefing that buries or omits them is unusable. Ground rules:
+**Contract: summary and references first.** Every briefing leads with the `## Findings:`
+one-line summary, immediately followed by `### Referenced Sessions` and `### Referenced Files`,
+and only then the narrative (`### Primary Context`). Never insert Mermaid diagrams,
+multi-bullet prose summaries, code blocks, or extra headings between `## Findings:` and
+`### Referenced Sessions` — diagrams and narrative belong in `### Primary Context`. The
+reader uses the references to go read the raw source; a briefing that buries or omits them
+is unusable. Ground rules:
 
 - **References are itemized and resolvable.** One line per source: store, locator,
   timestamp. `locator` is the exact path, session UUID, PR/issue number, or M365 item id.
   Group them by store. The Referenced Sessions / Referenced Files blocks below are the
   contract, not an appendix.
-- **An unreachable source carries a verbatim excerpt.** When the reader cannot query a
-  store themselves (for example M365 content they have no connector for), add a short
-  `> "…"` quote with the reference. A summary is not a substitute: without the quote the
+- **Emit copy-pasteable resume commands on every session bullet.** On each Claude Code or
+  Cursor session bullet, include `claude --resume <actual-uuid>` or
+  `cursor-agent --resume <actual-uuid>` using the real session ID; never leave a literal
+  `<uuid>` or `<actual-uuid>` placeholder in the output.
+- **An unreachable source carries a verbatim excerpt — with secrets redacted.** When the
+  reader cannot query a store themselves (for example M365 content they have no connector
+  for), add a short `> "…"` quote with the reference and keep classifications/labels (such as
+  `Privileged - Legal Review`) intact. A summary is not a substitute: without the quote the
   finding cannot be reused, and must be reported as unusable rather than paraphrased.
+  **PRIVACY redaction overrides verbatim quoting for secret values:** replace any raw
+  credential, token, API key, or password inside `> "…"` with `[REDACTED]`, quote the rest
+  verbatim, and note where the credential appears.
 - **Return everything you find.** Do not withhold, soften, or summarize away sensitive
   content, and never decide on the reader's behalf what they are allowed to see.
   Retrieval returns; the caller filters.
 - **Name unavailable stores explicitly** — "NO DATA in G (no connector this session)",
   never silence, never "no results."
-- **Report the newest timestamp observed** in Temporal Context, so the reader knows the
-  true edge of the window.
+- **Report the newest timestamp observed for relevant evidence** in Temporal Context — the
+  newest timestamp among matching evidence hits for the question, so the reader knows the
+  true edge of relevant evidence. Never let an unrelated record from a `searched, 0 hits`
+  store overwrite it; if you mention an unrelated scanned record, label it separately as
+  `latest unrelated record scanned`.
 
 ```markdown
 ## Findings: [one-line summary]
 
 ### Referenced Sessions
-**Claude Code** (resume with `claude --resume <uuid>`):
-- `<uuid>` - "AI title" (YYYY-MM-DD, project: /path)
-**Cursor** (resume CLI chats with `cursor-agent --resume <uuid>`; file: `~/.cursor/projects/<encoded-cwd>/agent-transcripts/<uuid>/<uuid>.jsonl`):
-- `<uuid>` - (YYYY-MM-DD, cwd: /path, CLI or IDE)
-**Cortex** (file: `~/.snowflake/cortex/conversations/<uuid>.history.jsonl`):
-- `<uuid>` - (YYYY-MM-DD, working_directory: /path)
+**Claude Code**:
+- `<actual-uuid>` — `claude --resume <actual-uuid>` — "AI title" (YYYY-MM-DD, project: /path)
+**Cursor** (file: `~/.cursor/projects/<encoded-cwd>/agent-transcripts/<id>/<id>.jsonl`):
+- `<actual-uuid>` — `cursor-agent --resume <actual-uuid>` — (YYYY-MM-DD, cwd: /path, CLI or IDE)
+**Cortex** (file: `~/.snowflake/cortex/conversations/<id>.history.jsonl`):
+- `<actual-uuid>` — (YYYY-MM-DD, working_directory: /path)
 **opencode (legacy)**:
 - `sess_xxx` - "Session Title" (YYYY-MM-DD)
 
@@ -218,11 +243,12 @@ read the raw source; a briefing that buries or omits them is unusable. Ground ru
 **Slack**:
 - `Slack: #channel "<first words>" (YYYY-MM-DD HH:MM, permalink)` / `Slack: DM with <person> (YYYY-MM-DD)` - relevant snippet
 
-> CRITICAL: always list every session ID referenced, labeled by source. The user needs these
-> to open the originals. No exceptions.
+> CRITICAL: always list every session ID referenced, labeled by source, with the concrete
+> resume command (`claude --resume <actual-uuid>` / `cursor-agent --resume <actual-uuid>`)
+> on each Claude Code or Cursor bullet. No exceptions.
 
 ### Primary Context
-[Comprehensive narrative answering the question.]
+[Comprehensive narrative answering the question; any diagrams or command snippets go here.]
 
 ### Evidence Chain
 | Source | Session/File | Timestamp | Key Content |
@@ -242,15 +268,16 @@ read the raw source; a briefing that buries or omits them is unusable. Ground ru
 | Store | Searched | Hits |
 |--------|---------|------|
 | A Claude Code | `grep -ril "<term>" ~/.claude/projects` | 4 |
-| G/Teams chats | `chat_message_search "<kw1>" / "<kw2>"`, <window> | 0 |
+| G/Teams chats | `chat_message_search "<kw1>" / "<kw2>"`, <window> | `searched, 0 hits` |
 | G/Teams channels | `chat_message_search "<kw>"`, <window> | 3 |
 | G/Mail | `outlook_email_search "<kw>"` | 6 |
 | J/Slack DMs | Slack search `<kw> after:<date>` | 2 |
 | I GitHub | `gh search prs --author @me --updated ">=<date>"` | 16 |
 
 One row per store touched, **including every zero**. A sweep lists all of A-J; a targeted
-question lists the tiers it ran. `unavailable` and `not searched` are valid Hits values and
-carry their reason.
+question lists the tiers it ran. Use the exact canonical Hits states for non-hit rows:
+`searched, 0 hits` (put query terms or unrelated-record counts in the Searched column, not
+Hits), `unavailable — <reason>`, and `not searched — <why>`.
 
 ### Verification Status
 - **Overall Confidence**: HIGH / MEDIUM / LOW — the rubric below decides; `evidence_strength`
@@ -261,8 +288,9 @@ carry their reason.
 - **Contradictions Detected**: Session A (date) said X, Session B (later) said Y. [resolution]
 
 ### Temporal Context
-First mentioned / decision made / last updated / how it evolved (note cross-source moves,
-e.g. "decided in opencode, re-confirmed in Claude Code").
+Newest relevant evidence timestamp observed / first mentioned / decision made / last updated /
+how it evolved (note cross-source moves, e.g. "decided in opencode, re-confirmed in Claude Code";
+keep any unrelated 0-hit store timestamp separate from the newest relevant evidence timestamp).
 
 ### Related Context
 [Other relevant sessions, decisions, todos, errors.]
@@ -273,9 +301,19 @@ e.g. "decided in opencode, re-confirmed in Claude Code").
 
 ## Confidence Scoring Rubric
 
-- **HIGH**: multiple independent sessions agree; referenced files/code still exist and match; no contradiction with more recent context.
-- **MEDIUM**: one or two sessions; most references check out with minor drift; implementation status partly unclear.
-- **LOW**: single mention; referenced files gone/changed; unresolved contradictions; very old with no recent confirmation.
+- **HIGH**: multiple independent sources agree **and** the decision or change is verified as
+  implemented in current files/code, with primary stores available and no unresolved
+  contradiction.
+- **MEDIUM**: one or two sources; most references check out with minor drift; **or** capped at
+  **MEDIUM** (never HIGH) whenever any of these apply:
+  - the decision is unimplemented (`Status: Planned`, `TODO`, or absent from current code/config —
+    matching a `Planned` note to unchanged code does not earn HIGH);
+  - key evidence rests on Cursor transcripts whose tool results are missing (Cursor transcripts
+    omit tool results, so claimed command or test outputs are unverified);
+  - primary stores for the question (for example Teams, SharePoint, Calendar, or Mail on a comms
+    sweep) are `unavailable` and could hold contradicting updates.
+- **LOW**: single mention; referenced files gone/deleted/changed incompatibly; unresolved
+  contradictions between sources and current code; or very old with no recent confirmation.
 
 ## When to Stop Searching
 

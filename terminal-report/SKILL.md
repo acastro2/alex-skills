@@ -48,7 +48,7 @@ Nothing sits above the answer. No preamble, no "I looked into", no restating the
 
 **Answer.** One bold line, then at most two plain lines. Put the number in the line, not in the proof. If the finding needs a caveat, the caveat costs one line and never a whole section.
 
-**Proof.** One visual. Two only when they answer two different questions, and never side by side to look thorough. A chart when the reader needs the *shape*; a table when he will read *exact figures* one at a time. No visual at all when the finding is one number.
+**Proof.** One visual. Two only when they answer two different questions, and never side by side to look thorough. A chart when the reader needs the *shape*; a Markdown table when he will read *exact per-item figures* across multiple columns (vendor renewals, cost tables, per-service metrics), even when the prompt says "visualize" or "show a breakdown". No visual at all when the finding is one number.
 
 **Evidence.** One line each, at most five. Format: the fact, then where it came from. Not prose, not a paragraph with the source at the end. If a line wraps past the pane width, the fact is too big and needs cutting.
 
@@ -61,9 +61,10 @@ A visual must replace at least three numbers that would otherwise sit in prose. 
 - **The title is the claim.** "Churn doubled after the March price change" earns a chart. "Churn by month" is decoration, because it states a dataset, not a finding.
 - **Never narrate the picture.** The chart is the sentence. Repeating its numbers in prose above it wastes the rows the chart just spent.
 - **No chart for one number, two numbers, or a list of three.** A gauge for a single percentage is a sentence with extra rows.
+- **Table over chart for multi-column per-item decisions.** When the user says "visualize" or "show a breakdown" for items that carry multiple exact columns (vendor renewals, cost tables, per-service metrics where exact per-item numbers matter), choose a Markdown table over a `chart` fence. A `chart` fence plots one series and drops the rest.
 - **Do not decorate.** A visual that repeats what the answer line already said is noise, and it makes a weak report look confident.
 
-Charts in this terminal are drawn from a `chart` fence, and the renderer owns that contract: copy the worked chart in [references/example.md](references/example.md) instead of inventing options. This skill owns layout, not chart syntax.
+Charts in this terminal use a `chart` fence, and tables use Markdown: copy the worked chart or table in [references/example.md](references/example.md) instead of inventing options. This skill owns layout, not chart syntax.
 
 ## Anti-patterns, by name
 

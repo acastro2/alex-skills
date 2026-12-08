@@ -73,12 +73,12 @@ Tests:
 
 - **Avoid tests. Prove the change by validation.** Run the real code path and show it works. Then show nothing else broke: run the existing tests the change touches, and the lint, typecheck and build the repo has. A throwaway script, a spike, a config value or a rename needs only the run.
 - **Run only the existing tests the change touches. Never the full suite locally.** Name the files or filter by test name. CI runs the full suite: on a PR, read its result and report it.
-- **Add a new test only when it is strictly necessary.** That is: the change touches money, auth or security, data writes or migrations, or it fixes a bug that needs a regression guard, and a run of the real code cannot prove the behavior or keep it proven. Nothing else gets a test: not other logic, not a helper, not coverage, not a snapshot of what the code does now. Take the expected values from the rule, not from the code. Shapes and the tests to reject: [test shapes](references/test-shapes.md).
-- **The full test suite of any repository must finish in under 60 seconds of CI wall clock,** shards included. Read the time from the last CI run before you add a test. If the suite takes 60 seconds or more, add no test: report it as a Blocker with the measured time, and propose the fix from `improve-cicd` (prune, isolate, shard). Do not delete tests yourself to get under the budget.
+- **Add a new test only when it is strictly necessary.** That is: the change touches money, auth or security, data writes or migrations, or it fixes a bug that needs a regression guard, and a run of the real code cannot prove the behavior or keep it proven. Nothing else gets a test: not other logic, not a helper, not coverage, not a snapshot of what the code does now. Take the expected values from the rule, not from the code. Read [test shapes](references/test-shapes.md) only when you write an allowed test or fix an existing one.
+- **The full test suite of any repository must finish in under 60 seconds of CI wall clock,** shards included. Read the time from the last CI run before you add a test. If the suite takes 60 seconds or more, add no test: report it as a Blocker with the measured time, and propose the fix (prune, isolate, or shard; load `improve-cicd` only when editing CI workflows). Do not delete tests yourself to get under the budget.
 - **When an existing test fails, the code is wrong until you show otherwise.** Change a test only when you can name the rule that changed and I agreed. If it looks wrong, stop and flag it; in delegated work return `blocked`. Never delete, skip or weaken a test to get green, and never special-case a test's input.
 - **In delegated work,** the orchestrator writes any allowed test and agrees its seam with me. The worker writes no other test.
 
-**Why:** a run is a signal the agent did not write itself. In one week (2026-11-27 to 12-03) product repos needed 72 fix PRs after changes shipped as working: 39 were real-environment facts that plans and mocks cannot see (IAM, security groups, AWS limits), 11 were mocks that skipped the real path, and one dev flow took 17 fix PRs, one blocker each. A suite over 60 seconds stops being run, so every test added to it is a cost nobody checks. A test derived from the agent's own code holds the same reading of the task as the code, so it confirms the error. Evidence: [verify and test evidence](references/verify-and-test-evidence.md).
+**Why:** a run is a signal the agent did not write itself. In one week (2026-11-27 to 12-03) product repos needed 72 fix PRs after changes shipped as working: 39 were real-environment facts that plans and mocks cannot see (IAM, security groups, AWS limits), 11 were mocks that skipped the real path, and one dev flow took 17 fix PRs, one blocker each. A suite over 60 seconds stops being run, so every test added to it is a cost nobody checks. A test derived from the agent's own code holds the same reading of the task as the code, so it confirms the error. Evidence (read only when defending or changing a rule in part 3): [verify and test evidence](references/verify-and-test-evidence.md).
 
 ## 4. Finish
 
@@ -94,13 +94,13 @@ Tests:
 
 ## 5. By domain
 
-Read in full the reference that matches the task, before you start that part of the task. A row is not optional. Tasks outside these need only parts 1 to 4.
+Load **only** the reference row that matches your current step, right before you start that step. Do not glob `references/` or read other rows ahead of time. A matched row is not optional; tasks outside these rows need only parts 1 to 4. Do not read `verify-and-test-evidence.md`, `reviewer`, or `improve-cicd` unless you are defending or changing a rule in part 3, executing a diff review, or editing CI workflows.
 
-| When the task touches | You must read |
+| Current step | You must read |
 | --- | --- |
-| Terraform or OpenTofu code, its tooling, or its CI | [Terraform and OpenTofu standards](references/terraform-opentofu.md) |
-| Web UI code: HTML, CSS, components, pages, forms | [Web interface standards](references/web-interface.md) |
-| Opening a PR, or changing its body | [PR description standards](references/pr-description.md), with its [template](references/pr-description-template.md) and [diagram patterns](references/pr-description-diagrams.md) |
+| Writing or changing Terraform or OpenTofu code, its tooling, or its CI | [Terraform and OpenTofu standards](references/terraform-opentofu.md) |
+| Writing or reviewing Web UI code: HTML, CSS, components, pages, forms | [Web interface standards](references/web-interface.md) |
+| Opening a PR, writing its body, or changing its body | [PR description standards](references/pr-description.md), with its [template](references/pr-description-template.md) and [diagram patterns](references/pr-description-diagrams.md) |
 | Writing an allowed test, or fixing an existing one | [Test shapes](references/test-shapes.md) |
 | Finishing a change that added or changed tests | [The prune](references/prune-tests.md) |
 | Running a full manual test pass on a live UI, API, CLI, or deploy | [Manual test protocol](references/manual-test.md) |

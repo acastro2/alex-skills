@@ -81,7 +81,7 @@ When a Blocker or Should-fix depends on a choice only the author can make, or th
 - A decision with one plausible answer is not a question. Decide it, and say what you decided and why.
 - Keep the chat to the verdict, the findings, and at most one line of context per question. Never restate a question in prose and then ask it again.
 
-**If the host has no `question` tool, use this text form instead**, in the same place the call would go:
+**If the host has no `question` tool, or the `question` tool fails, is cancelled, or cannot run in this session, use this text form instead**, in the same place the call would go:
 
 ```
 ❓ **Q1 - <title>**: <question, with the options>
@@ -91,7 +91,7 @@ When a Blocker or Should-fix depends on a choice only the author can make, or th
 
 ## 6. Output
 
-Start with one verdict line: **Ship**, **Fix first**, or **Rethink**, plus the single biggest reason. **Fix first** needs at least one Blocker; with only Should-fix and Nice-to-have findings, the verdict is **Ship**, and the Should-fixes say what to do. **Rethink** is for a wrong premise (check 1). A message review has no ranks: there, **Fix first** means "send the rewrite, not the draft".
+Start with one verdict line: **Ship**, **Fix first**, or **Rethink**, plus the single biggest reason. Never put prose or a `question` call before the verdict line. **Fix first** needs at least one Blocker; with only Should-fix and Nice-to-have findings, the verdict is **Ship**, and the Should-fixes say what to do. **Rethink** is for a wrong premise (check 1). A message review has no ranks: there, **Fix first** means "send the rewrite, not the draft".
 
 Then the findings, grouped under rank headers in this order, skipping empty ranks. Use this shape, word for word for the headers and labels:
 
@@ -114,7 +114,7 @@ Not verified: <what you could not check, or "nothing">
 
 Never put a rank only as a word inside a bullet. The rank is the header the finding sits under. Why: Alex scans for 🚨 first, and a Blocker hidden in a list of bullets is a Blocker he misses.
 
-Then the first grill round, if step 5 applies, asked with the `question` tool. Do not also write it out in the chat.
+Then, after `Not verified:`, run the first grill round if step 5 applies: call the `question` tool and do not duplicate it in chat. If there is no `question` tool, or the call fails, is cancelled, or is skipped, emit ONLY the Step 5 text fallback (`❓ **Q1 - <title>**: ...` / `➡️ ...`) instead of repeating the review or dropping the round.
 
 **Word limits.** Hold these; they are where reviews go wrong:
 
@@ -135,7 +135,7 @@ Then the first grill round, if step 5 applies, asked with the `question` tool. D
 Not verified: <what you could not check, or "nothing">
 ```
 
-If the rewrite needs a fact only the author has, ask it with the `question` tool after the shape (step 5), not as a line inside it.
+If the rewrite needs a fact only the author has, finish the shape above (starting with the verdict line) first, then run step 5 after `Not verified:` (call `question`, or emit ONLY `❓ **Q1 - <title>**: ...` / `➡️ ...` if `question` is absent, cancelled, or skipped; never repeat the review above it), never before or inside the shape.
 
 No sections, no confidence tags, no "What works". Why: a message review that runs longer than the message gets skimmed, and the rewrite is what the author uses.
 

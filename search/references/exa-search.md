@@ -2,6 +2,8 @@
 
 **The `curl` blocks below are for a host without the Exa MCP**, and for what each API field means. There, set up the key first: see **Exa authentication** in `../SKILL.md`.
 
+> **MCP hosts (Claude Code / OpenCode):** Most of this file (everything after **In Claude Code and OpenCode: use the MCP**) is raw REST `curl` and `/search` field reference for non-MCP hosts. For routine `web_search_exa` calls on an MCP host, skip this file.
+
 Use `POST https://api.exa.ai/search` for semantic web retrieval, ranked results, and optional result-level extraction in one raw HTTP call. Start with `type: "auto"` for general retrieval, and add filters or deeper search types when needed. Route long, multi-step research to [Exa Agent](exa-agent.md). Route known-URL extraction to [Exa Contents](exa-contents.md).
 
 ## In Claude Code and OpenCode: use the MCP

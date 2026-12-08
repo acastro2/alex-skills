@@ -67,3 +67,26 @@ The evidence is the same. The incident IDs, the task count, the freeze date, all
 2. Bold text only: one line, and it holds the answer.
 3. Chart titles: one claim, with a number in the picture.
 4. Rows: 17 against a budget of 40.
+
+## Table example: multi-column per-item decision (14 rows)
+
+Use a Markdown table instead of a `chart` fence when the reader needs exact per-item figures across several columns (cost tables, vendor renewals, per-service metrics), even if the prompt asks to "visualize" or "show a breakdown".
+
+```markdown
+**Downsize auth-worker and billing-cron now.** Cutting both drops monthly compute
+by $6,400/mo ($76,800/yr) with zero latency impact.
+
+| Service | Current | Proposed | Peak CPU | Action | ID |
+|---|---|---|---|---|---|
+| api-gateway | $4,200 | $4,200 | 78% | Keep | SVC-11 |
+| auth-worker | $5,100 | $1,900 | 14% | Cut | SVC-12 |
+| billing-cron | $4,400 | $1,200 | 9% | Cut | SVC-14 |
+| ledger-core | $6,800 | $6,800 | 81% | Keep | SVC-19 |
+
+- Peak CPU: 30-day p99 stays under 15% on both cut services. GRAF-204
+- Headroom: api-gateway and ledger-core stay above 75% peak load. OPS-88
+
+Next: approve downsizing SVC-12 and SVC-14 before Friday's deploy freeze.
+```
+
+Where the 14 rows go: 2 answer, 1 gap, 6 table, 1 gap, 2 evidence, 1 gap, 1 next. A `chart` fence here would plot only one column and hide the per-service figures needed to approve each change.

@@ -12,6 +12,7 @@ Then add the checks below. The register does not cover them, because they only s
 4. **Current and owned.** Check that commands, paths, links, and names still exist where you can verify them (read the repo, run a read-only command). Flag a step that refers to something that no longer exists as Confirmed. The doc must route the reader to a person or a channel when it does not cover their case.
 5. **Rejected options for a decision.** An ADR or RFC names the options it did not pick and why each lost. Without them, the forum re-argues the same options and the next reader cannot tell if they were considered. Missing options is a Should-fix; for a decision that is hard to reverse it is a Blocker.
 6. **One question per doc.** A doc that answers two questions (a design and its runbook, a decision and a tutorial) gets read for one and missed for the other. Recommend the split and say which part goes where.
+7. **Rollback and reversal.** Missing rollback or reversal on a production cutover, migration, or hard-to-reverse ADR (including deleting the old system before a soak window) is a Blocker. Report it as its own Blocker; do not split a missing `## Reversal` section out into Nice-to-have.
 
 ## Output additions
 

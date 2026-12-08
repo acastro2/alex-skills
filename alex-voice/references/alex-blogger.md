@@ -77,7 +77,7 @@ Encourage, then the mentoring CTA
 ### Structural rules
 
 - H2 sparingly, 4 to 6 per post, plain descriptive wording. No catchy headers (his correction: "too catchy, feel a bit artificial, just make it like standard wording").
-- Paragraphs are 2 to 5 sentences. One-sentence paragraphs are for a real turn, at most one per section.
+- Paragraphs are 2 to 5 sentences, max 120 words (~60 words typical). One-sentence paragraphs are for a real turn, at most one per section.
 - Mermaid in every technical post, introduced with "Let me diagram that" or "Let's diagram that for more visibility". Cap at about 10 nodes.
 - Code is realistic and runnable, language-tagged, with imports. Comments only where the why is not obvious.
 - Callouts: NOTE for context, TIP for the shortcut, WARNING for the trade-off that can bite. The WARNING is where the honesty lives.
@@ -130,7 +130,7 @@ Keep: open source tools, general patterns, sanitized code, the problem shape. If
 - [ ] A WARNING or "when not to use this" with the honest trade-off
 - [ ] Mermaid diagram (technical) or a concrete practice list (mentor)
 - [ ] Exclamation marks and parentheses present; em dashes absent; never-use list clean
-- [ ] Paragraphs of 2 to 5 sentences, headers plain, title searchable
+- [ ] Paragraphs of 2 to 5 sentences (max 120 words, ~60 words typical), headers plain, title searchable
 - [ ] `voice_check.py --register blog` shows no BLOCKER
 - [ ] Read aloud: does it sound like Alex explaining over coffee, not a blog template?
 

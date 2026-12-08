@@ -2,6 +2,8 @@
 
 **The `curl` blocks below are for a host without the Exa MCP**, and for what each API field means. There, set up the key first: see **Exa authentication** in `../SKILL.md`.
 
+> **MCP hosts (Claude Code / OpenCode):** Most of this file is raw REST `curl` polling, streaming, and SSE docs for non-MCP hosts. On an MCP host, read only the MCP table, **Plan the run first**, **`completed` does not mean correct**, **Read the citations**, and **Zero Data Retention teams**—skip the `curl` blocks unless writing a bulk script.
+
 Use `POST https://api.exa.ai/agent/runs` when one search is not enough: multi-hop research, list building, and row enrichment. A run is asynchronous. Create it, then poll or stream until it reaches a terminal status.
 
 Use [Exa Search](exa-search.md) for one-call retrieval. Use [Exa Contents](exa-contents.md) when the URLs are already known.
