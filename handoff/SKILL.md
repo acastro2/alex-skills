@@ -52,8 +52,11 @@ Every write:
 
 1. Re-read the file just before you write. Another session may have changed it since you
    read it.
-2. Edit only your workstream's block. Leave every other block as it is, even when it looks
-   stale: its session may still be running. Report the stale block to Alex instead.
+2. Edit only your workstream's block and your workstream's rows in shared
+   `## Running processes` and `## Pointers`. Leave every other workstream's block and
+   its rows in those shared sections as they are, even when they look stale: its session
+   may still be running. Report the stale block to Alex instead. When you delete a
+   finished workstream's block, remove its merged PR pointers from `## Pointers` too.
 3. Update the `Updated:` line, with the current `HEAD` sha.
 
 Inside your block, rewrite to the current truth. Do not append a paragraph per session:
@@ -109,8 +112,9 @@ when you kill it. If the repo has no handoff file, put the same line in your fin
 - **History:** git. One line on why the file changed is enough.
 - **Anything a fresh session can find in seconds:** file contents, code, the README.
 - **Secrets and tokens: never**, in any repo. **Private names** (employers, ticket keys,
-  people, account ids): only when the repo is private. Check with
-  `gh repo view --json visibility` before you write them.
+  people, account IDs): only when the repo is confirmed private. Check with
+  `gh repo view --json visibility` before you write them; if the command cannot run or
+  returns unknown, fail closed — treat the repo as public and omit them.
 
 ## Done when
 
