@@ -176,7 +176,10 @@ function isBoundedCursorBgLauncher(line: string): boolean {
   }
   const stripped = trimmed.replace(/cat >"\$cursor_job\/command\.sh" <<'(CURSOR_COMMAND_[0-9a-f]+)'[^\n]*\n[\s\S]*?\n\1(?:\n|$)/, "")
   if (stripped === trimmed) return false
-  if (!stripped.includes('nohup "$cursor_runner" "$cursor_job/runner.sh"')) return false
+  const hasLauncher =
+    stripped.includes('nohup "$cursor_runner" "$cursor_job/runner.sh"') ||
+    stripped.includes('cursor_own_group "$cursor_job/launcher.log" "$cursor_runner" "$cursor_job/runner.sh"')
+  if (!hasLauncher) return false
   const dm = /\bcursor_deadline\s+(\d+)\s+start-expired\b/.exec(stripped)
   if (!dm || Number(dm[1]) > 60) return false
   const withoutKnown = stripped.replace(/\bsleep\s+"\$1"/g, "").replace(/\bsleep\s+0\.05\b/g, "")
