@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { closeCore, decide } from "../src/core.ts"
 import { openLedger } from "../src/ledger/db.ts"
+import { seed, setMode } from "../src/ledger/registry.ts"
 import { clearContextCeilingCache } from "../src/policies/contextceiling.ts"
 import type { HarnessEvent } from "../src/types.ts"
 
@@ -58,6 +59,7 @@ beforeEach(() => {
   clearContextCeilingCache()
   closeCore()
   db = openLedger()
+  seed(db)
 })
 
 afterEach(() => {
@@ -87,7 +89,20 @@ const ev = (over: Partial<HarnessEvent>): HarnessEvent => ({
   ...over,
 })
 
+test("is off by default even above hard ceiling", async () => {
+  writeOpenCodeRows(opencodeDbPath, [
+    { session_id: "s_root", time_created: BASE_TIME - 5_000, input: 50_000, cacheRead: 550_000 },
+  ])
+  await decide(ev({ event: "prompt", prompt: "turn 1" }))
+
+  const d = await decide(ev({ toolName: "shell", input: { command: "echo ok" } }))
+  expect(d.outcome).toBe("allow")
+  expect(d.context).toBeUndefined()
+  expect(d.ruleId).toBeUndefined()
+})
+
 test("allows with no injected context when below soft ceiling", async () => {
+  setMode(db, "context-ceiling", "enforce")
   writeOpenCodeRows(opencodeDbPath, [
     { session_id: "s_root", time_created: BASE_TIME - 5_000, input: 10_000, output: 50_000, cacheRead: 350_000, cacheWrite: 20_000 },
   ])
@@ -100,6 +115,7 @@ test("allows with no injected context when below soft ceiling", async () => {
 })
 
 test("warns once per turn between soft and hard ceiling", async () => {
+  setMode(db, "context-ceiling", "enforce")
   writeOpenCodeRows(opencodeDbPath, [
     { session_id: "s_root", time_created: BASE_TIME - 5_000, input: 10_000, cacheRead: 420_000, cacheWrite: 20_000 },
   ])
@@ -123,6 +139,7 @@ test("warns once per turn between soft and hard ceiling", async () => {
 })
 
 test("denies non-exempt tools at/above hard ceiling and allows exempt tools", async () => {
+  setMode(db, "context-ceiling", "enforce")
   writeOpenCodeRows(opencodeDbPath, [
     { session_id: "s_root", time_created: BASE_TIME - 5_000, input: 10_000, cacheRead: 530_000, cacheWrite: 20_000 },
   ])
@@ -151,6 +168,7 @@ test("denies non-exempt tools at/above hard ceiling and allows exempt tools", as
 })
 
 test("new prompt raises effective hard ceiling by +100k after prior deny and denies again above new ceiling", async () => {
+  setMode(db, "context-ceiling", "enforce")
   // Turn 1: 560k -> denied against 550k hard ceiling
   writeOpenCodeRows(opencodeDbPath, [
     { session_id: "s_root", time_created: BASE_TIME - 5_000, input: 10_000, cacheRead: 550_000 },
@@ -186,6 +204,7 @@ test("new prompt raises effective hard ceiling by +100k after prior deny and den
 })
 
 test("worker session with parent_session_id is exempt even above hard ceiling", async () => {
+  setMode(db, "context-ceiling", "enforce")
   writeOpenCodeRows(opencodeDbPath, [
     { session_id: "s_worker", time_created: BASE_TIME - 5_000, input: 50_000, cacheRead: 600_000 },
   ])

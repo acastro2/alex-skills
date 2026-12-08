@@ -47,7 +47,7 @@ export const RULES: Rule[] = [
   rule("egress", "tool.before", "egress", "9", "advise"), // advisory only (D62)
   rule("page-port", "tool.before", "pageport", "9"), // agents never reach the page (D61)
   rule("turn-budget", "tool.before", "turnbudget", "9", "inject"), // Alex 2026-12-06: cap root-turn work calls (warn once at 80% and 100%, inject by default)
-  rule("context-ceiling", "tool.before", "contextceiling", "9"), // Alex 2026-12-06: cap root context size (warn at 400k, deny work tools at 550k, +100k on new prompt)
+  rule("context-ceiling", "tool.before", "contextceiling", "9", "off"), // Alex 2026-12-08: off by default; OpenCode background_compaction + compact-state handle long sessions
   rule("compact-state", "session.start", "compact", "9", "inject"), // D65
   also(rule("inject-ui", "tool.before", "inject", "7", "inject"), "tool.after"), // OpenCode injects after the edit
   also(rule("inject-coding", "tool.before", "inject", "7", "inject"), "tool.after"),
