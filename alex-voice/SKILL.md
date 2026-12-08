@@ -20,12 +20,12 @@ Load order:
 
 1. This file, always.
 2. Select the register under **Registers**, then load its linked reference. Blog posts and blog reviews use `references/alex-blogger.md`.
-3. `references/voice-fingerprint.md` when calibrating, reviewing, or arguing about voice.
+3. Do NOT load `references/voice-fingerprint.md` during routine drafting; load it only when calibrating, reviewing, or arguing about voice.
 4. Private exemplars, if the file exists on this machine: `~/Developer/obsidian/Alex/40 Writing/Voice/Alex voice exemplars.md`. Real scrubbed excerpts per register, sampled at random so they show his typical message, not his most colorful one. Never copy them into this public repo.
 
 Paths in this file, including script commands, are relative to the `alex-voice/` skill directory, even after loading a register reference. Resolve them to absolute paths before use. The blog and fingerprint references use reference-local `../` paths; resolve those from their own directory to the same skill files.
 
-Before handing over any draft, run `python3 scripts/voice_check.py <draft-file> --register <name>` (a file path, not pasted text) and fix every BLOCKER. Act on every length warning: cut words before you hand it over (his real messages are shorter than first drafts). Other warnings are judgment calls. For chat, write one message per line. Output is one verdict line plus only the problems; add `--stats` only when you need the raw metrics. Fix and re-run without narrating each score.
+Before handing over any draft, run `python3 scripts/voice_check.py <draft-file> --register <name>` (a file path, not pasted text) and fix every BLOCKER. If `scripts/voice_check.py` is absent, skip shell `ls`/`find` probes and run the inline 7-point **The "Is it Alex?" test** below instead. Act on every length warning: cut words before you hand it over (his real messages are shorter than first drafts). Other warnings are judgment calls. For chat, write one message per line. Output is one verdict line plus only the problems; add `--stats` only when you need the raw metrics. Fix and re-run without narrating each score.
 
 ## Who Alex is
 
@@ -158,7 +158,7 @@ Read it aloud, then ask:
 4. Is every "!" on thanks, a win, or a welcome?
 5. Zero em dashes, zero phrases from the never-use list, "I will" not "I'll"?
 6. For chat: put it under the last five real messages in the thread. Does it match their length, casing, and end marks?
-7. Did `scripts/voice_check.py` pass without blockers?
+7. Did `scripts/voice_check.py` pass without blockers (skip when the script is absent)?
 
 ## Maintenance
 
