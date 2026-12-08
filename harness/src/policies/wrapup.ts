@@ -3,6 +3,7 @@
 import type { Database } from "bun:sqlite"
 import { existsSync, statSync } from "node:fs"
 import { isAbsolute, relative, resolve, sep } from "node:path"
+import { readSessionTreeCost } from "../cost/usage.ts"
 import { judge, type Question } from "../judgment.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
 import type { Turn } from "../turn.ts"
@@ -264,6 +265,33 @@ function sessionStartTime(db: Database, session: string, now: number): number {
   return started ?? now
 }
 
+export interface WrapUpCost {
+  total_usd: number
+  driver_usd: number
+  workers_usd: number
+  worker_count: number
+  delta_usd?: number
+  estimated_claude_usd?: number
+  source: "opencode.db"
+}
+
+function formatCostLine(cost: WrapUpCost): string {
+  const total = cost.total_usd.toFixed(2)
+  const driver = cost.driver_usd.toFixed(2)
+  const workers = cost.workers_usd.toFixed(2)
+  let line =
+    cost.worker_count === 0
+      ? `- $${total} total ($${driver} driver, 0 workers)`
+      : cost.worker_count === 1
+        ? `- $${total} total ($${driver} driver + $${workers} across 1 worker)`
+        : `- $${total} total ($${driver} driver + $${workers} across ${cost.worker_count} workers)`
+  if (cost.delta_usd != null) line += `; +$${cost.delta_usd.toFixed(2)} since last wrap-up`
+  if (cost.estimated_claude_usd != null && cost.estimated_claude_usd > 0) {
+    line += ` (includes ~$${cost.estimated_claude_usd.toFixed(2)} estimated Claude)`
+  }
+  return line
+}
+
 function renderOverview(a: {
   summary: string
   shipped: ShippedItem[]
@@ -271,6 +299,7 @@ function renderOverview(a: {
   noDocsReason: string
   docsScoreLine: string
   proof: string
+  cost: WrapUpCost | null
   open: OpenItem[]
   later: string[]
 }): string {
@@ -296,6 +325,9 @@ function renderOverview(a: {
   }
   lines.push(a.docsScoreLine)
   lines.push("", "### Proof", a.proof)
+  if (a.cost) {
+    lines.push("", "### Cost", formatCostLine(a.cost))
+  }
   if (a.open.length > 0) {
     lines.push("", "### Open")
     for (const o of a.open) lines.push(`- ${o.what} (${o.owner})`)
@@ -575,6 +607,33 @@ export async function wrapUp(
   upsertSession(db, { id: session, tool: "unknown" })
   const workstreams_closed = closeSessionWorkstreams(db, session)
   const docEntries = verifiedDocs.map(({ repo, path, sha, url }) => ({ repo, path, sha, ...(url ? { url } : {}) }))
+  const treeCost = readSessionTreeCost(session)
+  let cost: WrapUpCost | null = null
+  if (treeCost) {
+    const prevRow = q1<{ prev: unknown }>(
+      db,
+      `select json_extract(data_json, '$.cost.total_usd') as prev
+       from journal
+       where session_id = ? and event = 'session.wrapup'
+         and json_extract(data_json, '$.cost.total_usd') is not null
+       order by seq desc limit 1`,
+      session,
+    )
+    const prevTotal = prevRow?.prev
+    const deltaUsd =
+      typeof prevTotal === "number" && Number.isFinite(prevTotal)
+        ? Math.round(Math.max(0, treeCost.total_usd - prevTotal) * 10_000) / 10_000
+        : null
+    cost = {
+      total_usd: treeCost.total_usd,
+      driver_usd: treeCost.driver_usd,
+      workers_usd: treeCost.workers_usd,
+      worker_count: treeCost.worker_count,
+      ...(deltaUsd != null ? { delta_usd: deltaUsd } : {}),
+      ...(treeCost.estimated_claude_usd > 0 ? { estimated_claude_usd: treeCost.estimated_claude_usd } : {}),
+      source: treeCost.source,
+    }
+  }
   append(db, {
     session_id: session,
     turn,
@@ -590,6 +649,7 @@ export async function wrapUp(
       scores: docsScores,
       no_docs_reason: noDocsReason || null,
       proof,
+      ...(cost ? { cost } : {}),
       open,
       later,
       workstreams_closed,
@@ -606,6 +666,7 @@ export async function wrapUp(
       noDocsReason,
       docsScoreLine,
       proof,
+      cost,
       open,
       later,
     }),

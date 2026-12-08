@@ -81,7 +81,7 @@ export function query(db: Database, a: QueryArgs, now = Date.now()): Record<stri
       days,
       rows: rows.map((r) => {
         const d = r.data_json ? JSON.parse(r.data_json) : {}
-        return deep({ seq: r.seq, time: r.time, session: r.session_id, tool: r.tool, repo: r.repo, cwd: r.cwd, summary: d.summary, shipped: d.shipped ?? [], proof: d.proof, open: d.open ?? [], later: d.later ?? [] })
+        return deep({ seq: r.seq, time: r.time, session: r.session_id, tool: r.tool, repo: r.repo, cwd: r.cwd, summary: d.summary, shipped: d.shipped ?? [], proof: d.proof, open: d.open ?? [], later: d.later ?? [], ...(d.cost ? { cost: d.cost } : {}) })
       }),
     }
   }

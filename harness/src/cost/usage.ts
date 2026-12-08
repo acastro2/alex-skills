@@ -152,6 +152,112 @@ export interface WorkerSessionMetrics {
   tokens_json: string | null
 }
 
+export interface SessionTreeCost {
+  total_usd: number
+  driver_usd: number
+  workers_usd: number
+  worker_count: number
+  estimated_claude_usd: number
+  source: "opencode.db"
+}
+
+/**
+ * Read recursive cost for an OpenCode session and its descendant workers (up to depth 10) from `session_v2`.
+ * When a `claude-agent` row reports `cost = 0`, estimates spend from its token counts via `priceTokens`.
+ */
+export function readSessionTreeCost(
+  rootSessionId: string,
+  opencodeDbPath = process.env.HARNESS_OPENCODE_DB ?? defaultOpenCodeDbPath(),
+): SessionTreeCost | null {
+  if (!rootSessionId || !opencodeDbPath || !existsSync(opencodeDbPath)) return null
+  let db: Database | undefined
+  try {
+    db = new Database(opencodeDbPath, { readonly: true })
+    db.exec("PRAGMA busy_timeout = 1000")
+    const rows = db
+      .query(
+        `with recursive tree(id, depth) as (
+           select id, 0 from session_v2 where id = ?
+           union all
+           select s.id, tree.depth + 1
+           from session_v2 s
+           join tree on s.parent_id = tree.id
+           where tree.depth < 10
+         )
+         select s.id, t.depth, s.cost, s.model,
+                s.tokens_input, s.tokens_output, s.tokens_cache_read, s.tokens_cache_write
+         from tree t
+         join session_v2 s on s.id = t.id`,
+      )
+      .all(rootSessionId) as {
+      id: string
+      depth: number
+      cost: unknown
+      model: unknown
+      tokens_input: unknown
+      tokens_output: unknown
+      tokens_cache_read: unknown
+      tokens_cache_write: unknown
+    }[]
+    if (rows.length === 0) return null
+
+    let driverUsd = 0
+    let workersUsd = 0
+    let workerCount = 0
+    let estimatedClaudeUsd = 0
+    let priceTable: PriceTable | null = null
+
+    for (const row of rows) {
+      const rawCost = typeof row.cost === "number" && Number.isFinite(row.cost) && row.cost > 0 ? row.cost : 0
+      let rowCost = rawCost
+      if (rawCost === 0 && typeof row.model === "string" && row.model) {
+        try {
+          const parsed = JSON.parse(row.model) as { providerID?: unknown; id?: unknown } | null
+          if (parsed?.providerID === "claude-agent" && typeof parsed.id === "string") {
+            priceTable ??= loadPriceTable()
+            const res = priceTokens(
+              parsed.id,
+              {
+                input: num(row.tokens_input),
+                output: num(row.tokens_output),
+                cacheRead: num(row.tokens_cache_read),
+                cacheWrite: num(row.tokens_cache_write),
+              },
+              priceTable,
+            )
+            if (res.usd != null && res.usd > 0) {
+              rowCost = res.usd
+              estimatedClaudeUsd += res.usd
+            }
+          }
+        } catch {}
+      }
+
+      if (row.depth === 0) {
+        driverUsd += rowCost
+      } else {
+        workersUsd += rowCost
+        workerCount++
+      }
+    }
+
+    return {
+      total_usd: roundUsd(driverUsd + workersUsd),
+      driver_usd: roundUsd(driverUsd),
+      workers_usd: roundUsd(workersUsd),
+      worker_count: workerCount,
+      estimated_claude_usd: roundUsd(estimatedClaudeUsd),
+      source: "opencode.db",
+    }
+  } catch {
+    return null
+  } finally {
+    try {
+      db?.close()
+    } catch {}
+  }
+}
+
 /** Read one worker's cost, duration, finish timestamp, and token counts from OpenCode `session_v2` read-only. */
 export function readWorkerSessionMetrics(
   sessionId: string,
