@@ -79,4 +79,4 @@ Under the verdict line, add the fixed point used. Then report **Spec**, **Standa
 - ...
 ```
 
-An axis with no findings is one line ("Standards: nothing found"), not a section, so a small diff gets a small review. For each risk finding give: the risk, a concrete failing scenario, and the fix. End with one line: finding count per axis and the worst issue in each. Then the first grill round, if step 5 of SKILL.md applies, asked with the `question` tool.
+An axis with no findings is one line ("**Standards:** nothing found"), not a section, so a small diff gets a small review. For each risk finding give: the risk, a concrete failing scenario, and the fix. End with one line: finding count per axis and the worst issue in each. Then, after `Not verified:`, if any Blocker or Should-fix depends on an author or product choice (for example, intended business rules or which fix path to take), run step 5 of SKILL.md: call `question`, or if there is no `question` tool or the call fails, is cancelled, or is skipped, emit ONLY the Step 5 text fallback (`❓ **Q1 - <title>**: ...` / `➡️ ...`) instead of dropping the round.
