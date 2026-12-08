@@ -54,6 +54,11 @@ Default search order:
 - **Exception**: when the question is about shipped work or activity ("my PRs this week",
   "what did I commit", "which repos did I touch", performance/activity reviews), promote
   Source I into Tier 1 — transcripts show intent; GitHub shows what landed.
+- **Harness ledger fast-path (read-only MCP)**: when the host exposes `harness_query` (plus
+  `wrapups`, `agents`, and `harness_status`), use `harness_query(report='shipped')` / `wrapups`
+  for recent session wrap-ups with links and proof, `harness_query(report='session', target_session=...)`
+  for one session's journal, and `harness_query(report='verdicts'|'rule_hits')` for worker outcomes.
+  Never open `~/.local/state/harness/ledger.db` directly via `sqlite3`.
 
 ## Typed gates — `ask_jev`
 
