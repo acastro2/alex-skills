@@ -85,4 +85,17 @@ describe("the OpenCode path denies the same shapes", () => {
     expect(await raw("shell", { command: `echo a && ${RM}` })).toContain("Recursive delete")
     expect((await evaluate("shell", ["git status", "ls"])).effect).toBeUndefined()
   })
+  test("subtask with no model is denied by spawn-model", async () => {
+    expect(await raw("subtask", { task: "summarize the diff" })).toContain("Set `model`")
+  })
+  test("subtask from a root session with an explicit model is allowed without ACCEPTANCE", async () => {
+    expect(await raw("subtask", { task: "summarize the diff", model: "cursor/gemini-4-neon#Medium" })).toBeNull()
+  })
+  test("subtask from a worker session enforces spawn-lane (cheap lane only)", async () => {
+    const now = Date.now()
+    db.query("insert or replace into sessions(id, tool, parent_session_id, cwd, started_at) values(?, 'opencode', null, '/tmp', ?)").run("root-parent", now)
+    db.query("insert or replace into sessions(id, tool, parent_session_id, cwd, started_at) values(?, 'opencode', ?, '/tmp', ?)").run("oc-guard", "root-parent", now)
+    expect(await raw("subtask", { task: "nested work", model: "cursor/gemini-4-neon#Medium" })).toContain("cheap lane")
+    expect(await raw("subtask", { task: "nested work", model: "cursor/gemini-4-hydrogen#High" })).toBeNull()
+  })
 })

@@ -11,6 +11,7 @@ const DIRECT = new Map<string, Kind>([
   ["write", "edit"],
   ["read", "read"],
   ["subagent", "subagent"],
+  ["subtask", "subagent"],
   ["question", "question"],
   ["askuserquestion", "question"],
   ["todowrite", "todo"],
