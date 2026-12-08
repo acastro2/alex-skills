@@ -1,6 +1,18 @@
 # HANDOFF: alex-skills
 
-Updated: 2026-12-08 00:10 CST, manual-test skill and evals
+Updated: 2026-12-08 10:25 CST, top-11 Hydrogen skill eval fixes
+
+## top-11 Hydrogen eval fixes
+
+State (2026-12-08): Audited the 11 most-used repo skills (`coding`, `alex-voice`, `reviewer`, `archeologist`, `ops-console-design`, `handoff`, `search`, `browser-control`, `jev`, `ticket-writer`, `terminal-report`) with Neon `#Medium`-generated adversarial evals and Hydrogen `#High` runs (`~/.agents/skill-workspace/alex-skills/top11-hydrogen-eval/`). Applied all P0 + P1 fixes across all 11 skills and re-ran Hydrogen `with_skill` evals: mean pass rate rose `89.0%` -> `94.4%` (`+5.4pp`, vs `52.1%` baseline), mean latency dropped `121.0s` -> `112.9s`, and `ops-console-design` went from `2/4` 180s timeouts (`45.0%`) to `4/4` complete (`85.0%`) after splitting `SKILL.md` (`745` -> `179` lines + 4 `references/`). `archeologist` rose `72.7%` -> `100.0%` (`22/22`).
+
+Next:
+1. Merge the consolidated PR (`chore-top11-skill-eval-fixes`), pull `main`, and verify live.
+2. Optional follow-up: apply remaining P2 items (e.g., `jev` response JSON example, `reviewer` inlined cross-skill bullets) if needed.
+
+Gotchas and dead ends:
+- Running 44 concurrent `opencode run` Hydrogen processes (`11 lanes x --jobs 4`) triggers provider queuing and 180s timeouts; run `--jobs 2 --timeout 240` for large skills like `ops-console-design`.
+- Workspace eval artifacts stay under `~/.agents/skill-workspace/alex-skills/top11-hydrogen-eval/` (never inside the repo).
 
 ## desk (gather, bard, weekly-report and projects-curator folded in)
 
