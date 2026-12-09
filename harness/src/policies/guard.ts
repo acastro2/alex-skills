@@ -40,7 +40,7 @@ export function guardShell(env: Env): Out | null {
   let advised: Out | null = null
   let rules = background ? SHELL_RULES.filter((r) => r !== "long-wait") : SHELL_RULES
   while (rules.length) {
-    const found = checkShell(command, { ...ctx, only: rules })
+    const found = checkShell(command, { ...ctx, only: rules, agentType: env.ev.agentType })
     if (!found) break
     const out = hit(env, found.ruleId, found.message)
     if (!out) {

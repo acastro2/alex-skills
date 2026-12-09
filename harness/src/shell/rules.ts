@@ -15,6 +15,7 @@ export interface ShellCtx {
   isMergedLocal?: (branch: string) => boolean
   branch?: string // current branch of the repo at cwd; unknown means every `git merge` is denied
   only?: readonly string[] // run only these rule ids (guard-lite)
+  agentType?: string
 }
 
 export interface ShellHit {
@@ -35,6 +36,8 @@ const MSG = {
 } as const
 
 const DECODED_MSG = "Running decoded text as a shell is not allowed. Run the command itself."
+const BABYSITTER_CURSOR_BG_MSG =
+  "Do not use the top-level Shell tool with block_until_ms: 0 in babysitter (it wraps as cursor_job= and never auto-resumes when the watch finishes). Call OpenCode's shell tool via CallDynamicTool (namespace: \"opencode\", toolName: \"shell\", arguments: { command: \"...\", background: true })."
 
 const set = (...s: string[]) => new Set(s)
 
@@ -1446,6 +1449,7 @@ export function checkShell(line: string, ctx: ShellCtx): ShellHit | null {
     ["merge-in-shell", () => mergeInShell(P, ctx) || codeIs("merge-in-shell")()],
     ["recursive-delete", () => recursiveDelete(P, ctx)],
     ["local-iac", () => localIac(P)],
+    ["long-wait", () => ctx.agentType === "babysitter" && isBoundedCursorBgLauncher(P, line), BABYSITTER_CURSOR_BG_MSG],
     ["long-wait", () => longWait(P, line, ctx)],
     [
       "opaque-exec",

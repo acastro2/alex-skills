@@ -155,7 +155,7 @@ export function fromClaude(name: EventName, stdin: any): HarnessEvent & AgentFie
 
 /**
  * OpenCode input is what the plugin collects from its hooks:
- * { sessionID, parentSession?, cwd?, tool?, input?, result?, error?, failed?, prompt?, reply?, stopActive? }
+ * { sessionID, parentSession?, agentType?, cwd?, tool?, input?, result?, error?, failed?, prompt?, reply?, stopActive? }
  */
 export function fromOpenCode(name: EventName, data: any): HarnessEvent {
   const d: Obj = data ?? {}
@@ -169,6 +169,7 @@ export function fromOpenCode(name: EventName, data: any): HarnessEvent {
     cwd,
     time: Date.now(),
   }
+  if (str(d.agentType)) ev.agentType = str(d.agentType)
   if (name === "tool.before" || name === "tool.after") {
     const toolName = opencodeToolName(str(d.tool) ?? "")
     ev.toolName = toolName

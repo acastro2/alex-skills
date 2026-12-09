@@ -47,7 +47,7 @@ export default {
     setBusyTimeout(HOOK_BUSY_MS)
     const controller = new AbortController()
     const cwd = ctx.location?.directory ?? process.cwd()
-    const parents = new Map<string, string | null>()
+    const metas = new Map<string, { parent: string | null; agent: string | null }>()
     const sentBack = new Set<string>()
 
     const owners = new Map<string, boolean>()
@@ -65,21 +65,29 @@ export default {
       return mine
     }
 
-    async function parentOf(sessionID: string): Promise<string | null> {
-      if (!sessionID) return null
-      if (parents.has(sessionID)) return parents.get(sessionID)!
+    async function sessionMeta(sessionID: string): Promise<{ parent: string | null; agent: string | null }> {
+      if (!sessionID) return { parent: null, agent: null }
+      const hit = metas.get(sessionID)
+      if (hit) return hit
       let parent: string | null = null
+      let agent: string | null = null
       try {
         const info = await ctx.session.get({ sessionID })
         parent = info?.parentID ?? info?.parentSessionID ?? info?.parent?.id ?? null
+        agent = typeof info?.agent === "string" && info.agent ? info.agent : null
       } catch {}
-      parents.set(sessionID, parent)
-      return parent
+      const meta = { parent, agent }
+      metas.set(sessionID, meta)
+      return meta
     }
 
     async function ask(name: EventName, data: Record<string, unknown>, extra: Partial<HarnessEvent> = {}): Promise<Decision> {
       const sessionID = String(data.sessionID ?? "")
-      const ev: HarnessEvent = { ...fromOpenCode(name, { cwd, ...data, parentSession: await parentOf(sessionID) }), ...extra }
+      const meta = await sessionMeta(sessionID)
+      const ev: HarnessEvent = {
+        ...fromOpenCode(name, { cwd, ...data, parentSession: meta.parent, agentType: meta.agent ?? undefined }),
+        ...extra,
+      }
       return withTimeout(decide(ev), DECIDE_TIMEOUT_MS)
     }
 

@@ -16,6 +16,7 @@ export interface HarnessEvent {
   tool: HostTool
   session: string
   parentSession?: string | null
+  agentType?: string
   cwd: string
   time: number // Unix ms
   toolName?: ToolName

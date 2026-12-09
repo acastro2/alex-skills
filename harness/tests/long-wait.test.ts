@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { fromClaude, fromOpenCode } from "../src/adapters/normalize.ts"
 import { closeCore, decide } from "../src/core.ts"
+import { checkShell } from "../src/shell/rules.ts"
 import type { HarnessEvent } from "../src/types.ts"
 
 const LONG_WAIT_MSG =
@@ -70,4 +71,31 @@ test("long-wait respects background through fromOpenCode and fromClaude, and den
   expect(clFg.outcome).toBe("deny")
   expect(clFg.ruleId).toBe("long-wait")
   expect((await oc({ command: "bun test", timeout: 120_000 })).outcome).toBe("allow")
+})
+
+test("babysitter is denied on bounded Cursor background shell launcher while other agents remain allowed", async () => {
+  const cursorBgWatch =
+    "cursor_job='/tmp/j'\ncat >\"$cursor_job/command.sh\" <<'CURSOR_COMMAND_ab12'\ntimeout 1800 gh pr checks 1719 --repo o/r --watch --interval 30 --fail-fast\nCURSOR_COMMAND_ab12\ncursor_runner=$(command -v bash 2>/dev/null || true)\ncursor_own_group \"$cursor_job/launcher.log\" \"$cursor_runner\" \"$cursor_job/runner.sh\" \"$@\"\ncursor_deadline 10 start-expired\nwhile [ ! -f \"$cursor_job/ready\" ]; do sleep 0.05; done\nprintf '\\n__CURSOR_BACKGROUND_SHELL__%s:%s:%s\\n' a b c"
+  const baseCtx = { cwd: "/tmp/opencode", home: "/home/test", allowRoots: ["/tmp/opencode"] }
+
+  const denied = checkShell(cursorBgWatch, { ...baseCtx, agentType: "babysitter" })
+  expect(denied?.ruleId).toBe("long-wait")
+  expect(denied?.message).toContain("CallDynamicTool")
+  expect(denied?.message).toContain("background: true")
+
+  expect(checkShell(cursorBgWatch, baseCtx)).toBeNull()
+  expect(checkShell(cursorBgWatch, { ...baseCtx, agentType: "general" })).toBeNull()
+
+  const ev = fromOpenCode("tool.before", {
+    sessionID: "s-bs",
+    cwd: "/tmp/opencode",
+    agentType: "babysitter",
+    tool: "shell",
+    input: { command: cursorBgWatch },
+  })
+  expect(ev.agentType).toBe("babysitter")
+  const d = await decide(ev)
+  expect(d.outcome).toBe("deny")
+  expect(d.ruleId).toBe("long-wait")
+  expect(d.message).toContain("CallDynamicTool")
 })
