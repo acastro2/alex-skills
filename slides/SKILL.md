@@ -49,8 +49,8 @@ Run this check before handing any deck link to Alex or a recipient:
 - [ ] Every metric tied to a primary source with an explicit "as of" date.
 - [ ] Estimates lead with the floor; spend attribution is strict with untied remainder shown.
 - [ ] Sponsor vision and asks kept verbatim unless a rewrite was requested.
-- [ ] No invented dates, owners, or next steps; gaps left blank or highlighted as `[PLACEHOLDER]`.
-- [ ] Slide copy passes: claim-with-number title, 1 big stat per panel, 3 to 4 short bullets max, no paragraphs.
+- [ ] No invented dates, owners, or next steps; gaps left blank or highlighted as `[PLACEHOLDER]`. Do not fill next steps from leftover facts (hiring, rejected proposals, open threads).
+- [ ] Slide copy passes: claim-with-number title (decision title on next-steps, goals and ask slides), 1 big stat per panel, 3 to 4 short bullets max, no paragraphs.
 - [ ] At most one isometric scene per slide, placed inside the box it explains, with tiles large enough for glyphs (`>= 16` px).
 - [ ] Every slide ends above `1022` px with balanced headings and no clipped text.
 - [ ] Builder Hub `artifact___share` grants verified for every intended viewer (not left `private`).
