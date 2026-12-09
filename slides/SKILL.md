@@ -18,6 +18,8 @@ This skill owns deck workflow, content discipline, HTML assembly, and delivery. 
 | Isometric system drawings | [ops-console-scenes](../ops-console-scenes/SKILL.md) |
 | `.pptx` file creation and edits | `pptx` |
 
+When Alex asks for a `.pptx` or gives one to edit, this skill still owns the content: run the exec-deck rules and the pre-share checklist, then build the file with `pptx`. `pptx` is synced from claude.ai, so never copy or rename it here.
+
 Default target is **Builder Hub slides**: self-contained HTML with `<section class="slide">` elements at `1920x1080`. Builder Hub detects 2 or more slides as a `presentation` artifact, renders PNGs server-side, and provides PDF export.
 
 ## References
