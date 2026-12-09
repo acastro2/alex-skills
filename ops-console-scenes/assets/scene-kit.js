@@ -156,7 +156,8 @@ P.render=function(width,opt){
   var SYM={ok:"\u2713",warn:"\u25B2",crit:"\u2715",info:"i"};
   function topArt(i){var bx=i.bx,o=i.o,a=bx[3]-bx[0],bb=bx[4]-bx[1],s="",sym=!o.glyph&&!o.mono&&!o.logo&&SYM[o.tone];
     if(sym){o={mono:sym,gs:.95}}
-    if(o.glyph||o.mono||o.logo){var gs=Math.min(a,bb)*(o.gs||0.6),sc=gs/24,go=Q(bx[0]+(a-gs)/2,bx[1]+(bb-gs)/2,bx[5]),mt='matrix('+(ux*sc).toFixed(4)+' '+(uy*sc).toFixed(4)+' '+(-ux*sc).toFixed(4)+' '+(uy*sc).toFixed(4)+' '+go[0]+' '+go[1]+')';
+    /* an icon too small to read is a blob: below 16px across it is not drawn */
+    if((o.glyph||o.mono||o.logo)&&Math.min(a,bb)*(o.gs||0.6)*u>=16){var gs=Math.min(a,bb)*(o.gs||0.6),sc=gs/24,go=Q(bx[0]+(a-gs)/2,bx[1]+(bb-gs)/2,bx[5]),mt='matrix('+(ux*sc).toFixed(4)+' '+(uy*sc).toFixed(4)+' '+(-ux*sc).toFixed(4)+' '+(uy*sc).toFixed(4)+' '+go[0]+' '+go[1]+')';
       s+=o.logo?'<g transform="'+mt+'"><image href="'+esc(o.logo)+'" width="24" height="24"/></g>':o.glyph?'<g class="sc-glyph" transform="'+mt+'">'+o.glyph+'</g>':'<g transform="'+mt+'"><text class="sc-mono" x="12" y="17" text-anchor="middle">'+esc(o.mono)+'</text></g>'}
     if(i.o.led){var l2=Q(bx[0]+Math.min(.18,a/4),bx[1]+Math.min(.18,bb/4),bx[5]);s+='<circle class="sc-led" cx="'+l2[0]+'" cy="'+l2[1]+'" r="2.6"/>'}
     return s}
@@ -211,7 +212,11 @@ P.render=function(width,opt){
   var area=function(h){var a=0;for(var n=0,m=h.length-1;n<h.length;m=n++)a+=(h[m][0]+h[n][0])*(h[m][1]-h[n][1]);return Math.abs(a/2)},
     snap=function(A,E){var U=function(p){return[(p[0]-ox)/u,(p[1]-oy)/u]},hs=hulls.filter(function(h){return inPoly(U(A),h)});if(!hs.length)return A;
       var h=hs.sort(function(p,q){return area(p)-area(q)})[0],lo=0,hi=1,P=function(t){return[A[0]+(E[0]-A[0])*t,A[1]+(E[1]-A[1])*t]};
-      if(inPoly(U(E),h))return A;for(var k=0;k<24;k++){var mid=(lo+hi)/2;if(inPoly(U(P(mid)),h))lo=mid;else hi=mid}var r=P(hi);return[+r[0].toFixed(1),+r[1].toFixed(1)]};
+      var out1=function(h,t0){var lo=t0,hi=1;if(inPoly(U(E),h))return null;for(var k=0;k<24;k++){var mid=(lo+hi)/2;if(inPoly(U(P(mid)),h))lo=mid;else hi=mid}return hi};
+      /* if the exit point lands on a neighbouring block of similar size (one standing in front), keep walking past it too; floors and slabs are much larger and stay put */
+      var t=out1(h,0),lim=area(h)*4,n=0;if(t==null)return A;
+      while(n++<4){var q=U(P(t)),nb=hulls.filter(function(g){return g!==h&&area(g)<lim&&inPoly(q,g)})[0];if(!nb)break;var t2=out1(nb,t);if(t2==null)break;t=t2;h=nb}
+      var r=P(t);return[+r[0].toFixed(1),+r[1].toFixed(1)]};
   labels.forEach(function(i){var o=i.o,A=[+(i.ax+ox).toFixed(1),+(i.ay+oy).toFixed(1)],g='<g class="sc-'+i.k+(o.kind==="prompt"?" prompt":"")+' sc-i"'+st()+ga(i)+'>',x,y,ty,pr=o.kind==="prompt";
     if(i.pin){g+='<circle class="sc-pinb" cx="'+A[0]+'" cy="'+A[1]+'" r="9"/><text class="sc-pint" x="'+A[0]+'" y="'+(A[1]+3.2)+'" text-anchor="middle">'+i.pin+'</text>';out+=wrap(i,g+'</g>');return}
     if(i.band){x=(W-i.w)/2;y=i.band==="top"?pad+i.off:H-pad-band.bottom+12+i.off;if(!pr||o.lead){A=snap(A,[A[0],i.band==="top"?y+i.h:y]);g+='<path class="sc-lead" d="M'+A[0]+" "+A[1]+"L"+A[0]+" "+(i.band==="top"?y+i.h:y).toFixed(1)+'"/><circle class="sc-pin" cx="'+A[0]+'" cy="'+A[1]+'" r="2.5"/>'}}
