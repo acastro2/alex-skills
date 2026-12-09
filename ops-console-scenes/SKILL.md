@@ -5,7 +5,7 @@ description: "Fast animated isometric scenes of systems in Alex's Ops Console st
 
 # Ops Console scenes
 
-Version 1.3 (2026-12-03). Changelog at the end.
+Version 1.4 (2026-12-09). Changelog at the end.
 
 ## Asking
 
@@ -162,7 +162,7 @@ Every call takes `group`; `Scene.focus(el, "name")` dims everything outside that
 
 **Glyphs.** `GL["name"]` in the build script. A real product logo goes in `logo` as an image URL, only when Alex supplies the official file. Never redraw a logo.
 
-**Labels.** Give the anchor and the text; the kit places labels in the free space left and right of the drawing, clear of blocks and zones, and keeps them apart. Labels sit on a zone only when clearing it would shrink the drawing by more than 15%. `cap:true` is a small uppercase tag for naming a layer. Otherwise a label is a name plus one `sub` line in the signal ink for one live number. Aim for five labels, seven at most. Pass `dx` and `dy` only for a label that must sit in one exact spot, such as a prompt above an agent.
+**Labels.** Give the anchor and the text; the kit places labels in the free space left and right of the drawing, clear of blocks and zones, and keeps them apart. Labels sit on a zone only when clearing it would shrink the drawing by more than 15%. `cap:true` is a small uppercase tag for naming a layer. Otherwise a label is a name plus one `sub` line in the signal ink for one live number. Aim for five labels, seven at most. A leader starts on the outline of the block it names, not on its face or glyph: put the anchor anywhere on the block and the kit moves the dot to the edge facing the label. Pass `dx` and `dy` only for a label that must sit in one exact spot, such as a prompt above an agent.
 
 **Phones.** When labels would squeeze the drawing, and always below 540 px, the kit switches to numbered pins on the drawing and a legend under it. Zones get lettered tags. Cards move to a band above or below.
 
@@ -176,7 +176,7 @@ Scenes are the one place in Ops Console where ambient loops are allowed, because
 | Packet on a path | Data moving along that link | `packet:1..3` |
 | Marching dashes | The one live path | kind `hot` |
 | Tiles lighting in turn | Work moving across a field | `seq` on tiles, `cycle:ms` in `opt` |
-| Halo pulse | This is the active block | `halo:true` |
+| Halo pulse | This is the active block | `halo:true`. A ring on the floor around the footprint, in the block's own isometric plane; never a screen-space circle |
 | Bob, antenna blink | An agent is working | Automatic on `bot` |
 | Walk, drive | Something carried between two spots | `walk:[x,y]` on a bot, `move:[dx,dy,dz]` on blocks |
 | Door | Something opening | `open` on a mark |
@@ -242,6 +242,7 @@ Measured on the examples: 53 parts in about 8 ms, 127 parts in about 15 ms, 940 
 
 ## Changelog
 
+- **1.4 (2026-12-09):** the halo is now a ring on the floor around the block's footprint, drawn in the isometric plane, so it no longer floats as a tilted circle above the top face. Callout leaders start on the edge of the block they name, so the dot no longer sits on the glyph in the middle of the top face.
 - **1.3 (2026-12-03):** planned (`ghost`) blocks are filled with the card surface, so ground dots and zone borders no longer show through them. Labels clear zones as well as blocks when there is room. The audit reports a label that hits a zone name. The platform example's blocked path now ends on a visible face.
 - **1.2 (2026-12-02):** aligned with `ops-console-design` and reviewed. Colors now derive from design tokens only. Labels drop to mono 500 and tags rise to 11px. Paths take the diagram weights. A planned block is a solid outline. Status blocks print their symbol; `info` tone added. Cards and pins follow the overlay and tooltip rules; the figure card is a dashed panel. Entrance fits the 500ms budget; the halo pulses and no longer scales; the door slides and no longer morphs; fill changes no longer animate. `pause()` and `destroy()` on a mount, and a Pause button on built pages. Fixes: element ids could collide between two scenes on one page, and pin layout could leak from a phone render into a wide one.
 - **1.1 (2026-12-02):** the kit moves to files with a build script. Measured draw order, automatic label placement, pins and legend on phones, `scene.audit()`. New parts: round corners, cylinders, gable roofs, face marks, rack units, vents, screws, pillars, moving blocks, doors, lift-apart levels. Dark theme redrawn as night. Heavier outlines and bolder labels. The figure card.

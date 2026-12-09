@@ -193,7 +193,7 @@ P.render=function(width,opt){
       bars.forEach(function(v,n){cs+='<rect class="sc-scrb'+(n===hot?" hot":"")+'" style="--i:'+n+'" x="'+(.25+n*bw+bw*.15).toFixed(2)+'" y="'+(shh-.2-ch*v).toFixed(2)+'" width="'+(bw*.7).toFixed(2)+'" height="'+(ch*v).toFixed(2)+'"/>'});
       out+=wrap(i,'<g class="sc-tile paper sc-i sc-screen"'+st()+ga(i)+'>'+box3(bx[0],bx[1],bx[2],sw2,.14,shh)+'<g transform="matrix('+ux.toFixed(3)+" "+uy.toFixed(3)+" 0 "+u.toFixed(3)+" "+so[0]+" "+so[1]+')">'+cs+'</g></g>');return}
     var t=o.tone||"paper",inner="";
-    if(o.halo){var hc=Q((bx[0]+bx[3])/2,(bx[1]+bx[4])/2,bx[5]),hr=Math.max(bx[3]-bx[0],bx[4]-bx[1])*.95;inner+='<ellipse class="sc-halo" cx="'+hc[0]+'" cy="'+hc[1]+'" rx="'+(hr*ux).toFixed(1)+'" ry="'+(hr*uy).toFixed(1)+'"/>'}
+    if(o.halo){/* a ring on the floor around the footprint, in the same isometric plane as the block: never a screen-space circle */var hm=Math.max(.22,.16*Math.min(bx[3]-bx[0],bx[4]-bx[1]));inner+=pg("sc-halo",[Q(bx[0]-hm,bx[1]-hm,bx[2]),Q(bx[3]+hm,bx[1]-hm,bx[2]),Q(bx[3]+hm,bx[4]+hm,bx[2]),Q(bx[0]-hm,bx[4]+hm,bx[2])])}
     if(o.title)inner+='<title>'+esc(o.title)+'</title>';
     if(i.k==="roof"){var rx=o.ridge!=="y",z0=bx[2],z1=bx[5],xm=(bx[0]+bx[3])/2,ym=(bx[1]+bx[4])/2,A1=Q(bx[0],bx[1],z0),B1=Q(bx[3],bx[1],z0),C1=Q(bx[3],bx[4],z0),D1=Q(bx[0],bx[4],z0),R0,R1;
       if(rx){R0=Q(bx[0],ym,z1);R1=Q(bx[3],ym,z1);if((bx[4]-bx[1])/2>z1-z0)inner+=pg("top roofp",[A1,B1,R1,R0]);inner+=pg("right roofp",[B1,C1,R1])+pg("left roofp",[D1,C1,R1,R0])}
@@ -206,10 +206,16 @@ P.render=function(width,opt){
     out+=wrap(i,'<g'+ga(i)+'>'+mv+'<g class="sc-i"'+st()+'><g class="'+cls+'"'+(o.seq!=null?' data-seq="'+o.seq+'"':'')+(o.float?' style="--f:'+o.float+'"':'')+'>'+inner+'</g></g></g>')});
   /* labels */
   var lbox=[];
+  /* A leader starts on the outline of the block it names, never on the block's face or glyph:
+     walk from the anchor toward the label end and stop where the line leaves the innermost hull. */
+  var area=function(h){var a=0;for(var n=0,m=h.length-1;n<h.length;m=n++)a+=(h[m][0]+h[n][0])*(h[m][1]-h[n][1]);return Math.abs(a/2)},
+    snap=function(A,E){var U=function(p){return[(p[0]-ox)/u,(p[1]-oy)/u]},hs=hulls.filter(function(h){return inPoly(U(A),h)});if(!hs.length)return A;
+      var h=hs.sort(function(p,q){return area(p)-area(q)})[0],lo=0,hi=1,P=function(t){return[A[0]+(E[0]-A[0])*t,A[1]+(E[1]-A[1])*t]};
+      if(inPoly(U(E),h))return A;for(var k=0;k<24;k++){var mid=(lo+hi)/2;if(inPoly(U(P(mid)),h))lo=mid;else hi=mid}var r=P(hi);return[+r[0].toFixed(1),+r[1].toFixed(1)]};
   labels.forEach(function(i){var o=i.o,A=[+(i.ax+ox).toFixed(1),+(i.ay+oy).toFixed(1)],g='<g class="sc-'+i.k+(o.kind==="prompt"?" prompt":"")+' sc-i"'+st()+ga(i)+'>',x,y,ty,pr=o.kind==="prompt";
     if(i.pin){g+='<circle class="sc-pinb" cx="'+A[0]+'" cy="'+A[1]+'" r="9"/><text class="sc-pint" x="'+A[0]+'" y="'+(A[1]+3.2)+'" text-anchor="middle">'+i.pin+'</text>';out+=wrap(i,g+'</g>');return}
-    if(i.band){x=(W-i.w)/2;y=i.band==="top"?pad+i.off:H-pad-band.bottom+12+i.off;if(!pr||o.lead)g+='<path class="sc-lead" d="M'+A[0]+" "+A[1]+"L"+A[0]+" "+(i.band==="top"?y+i.h:y).toFixed(1)+'"/><circle class="sc-pin" cx="'+A[0]+'" cy="'+A[1]+'" r="2.5"/>'}
-    else{x=i.lx+ox;y=i.ly+oy;var ex2=i.dir>0?x:x+i.w,ey=y+(i.k==="call"?(o.sub?10:7):i.h/2);if(!pr||o.lead||!i.manual)g+='<path class="sc-lead" d="M'+A[0]+" "+A[1]+"L"+(ex2-i.dir*(i.k==="call"?5:0)).toFixed(1)+" "+ey.toFixed(1)+'"/><circle class="sc-pin" cx="'+A[0]+'" cy="'+A[1]+'" r="2.5"/>'}
+    if(i.band){x=(W-i.w)/2;y=i.band==="top"?pad+i.off:H-pad-band.bottom+12+i.off;if(!pr||o.lead){A=snap(A,[A[0],i.band==="top"?y+i.h:y]);g+='<path class="sc-lead" d="M'+A[0]+" "+A[1]+"L"+A[0]+" "+(i.band==="top"?y+i.h:y).toFixed(1)+'"/><circle class="sc-pin" cx="'+A[0]+'" cy="'+A[1]+'" r="2.5"/>'}}
+    else{x=i.lx+ox;y=i.ly+oy;var ex2=i.dir>0?x:x+i.w,ey=y+(i.k==="call"?(o.sub?10:7):i.h/2);if(!pr||o.lead||!i.manual){var EE=[+(ex2-i.dir*(i.k==="call"?5:0)).toFixed(1),+ey.toFixed(1)];A=snap(A,EE);g+='<path class="sc-lead" d="M'+A[0]+" "+A[1]+"L"+EE[0]+" "+EE[1]+'"/><circle class="sc-pin" cx="'+A[0]+'" cy="'+A[1]+'" r="2.5"/>'}}
     lbox.push({i:i,x:x,y:y,w:i.w,h:i.h});
     if(i.k==="call"){var tx=(i.dir>0?x:x+i.w).toFixed(1),an=i.dir>0?"start":"end";g+='<text class="'+(o.cap?"sc-cap":"sc-lab")+'" x="'+tx+'" y="'+(y+12).toFixed(1)+'" text-anchor="'+an+'">'+esc(i.text)+'</text>'+(o.sub?'<text class="sc-sub" x="'+tx+'" y="'+(y+29).toFixed(1)+'" text-anchor="'+an+'">'+esc(o.sub)+'</text>':'')}
     else{ty=y+(pr?23:21);g+='<rect class="sc-box" rx="3" x="'+x.toFixed(1)+'" y="'+y.toFixed(1)+'" width="'+i.w.toFixed(1)+'" height="'+i.h+'"/>';
