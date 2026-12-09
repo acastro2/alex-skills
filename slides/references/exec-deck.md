@@ -26,7 +26,7 @@ Follow these 14 rules when building an executive, CTO, or quarterly impact deck.
 
 ## Slide copy, charts, and scenes
 
-9. **Keep copy tight: state the claim with the number in the title, put 1 big number per panel, limit bullets to 3 or 4 short lines, bold the number in a sentence, and cut every paragraph.**
+9. **Keep copy tight: state the claim with the number in the title (on next-steps, goals and ask slides, name the decision the reader must make instead), put 1 big number per panel, limit bullets to 3 or 4 short lines, bold the number in a sentence, and cut every paragraph.**
    - *Why:* Early slides read like prose walls and buried key figures until every column led with one bold stat and short lines.
 10. **Format bar and list rows as "**Title:** detail", sort categories in the order the owner gives, and keep category colors fixed.**
     - *Why:* Reordering the 13 capabilities from AI to Operations matched the mental model without changing any row color or number.
