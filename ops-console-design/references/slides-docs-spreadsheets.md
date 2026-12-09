@@ -2,6 +2,8 @@
 
 ## Playbook: slides
 
+For deck workflow, content rules, HTML generation, Builder Hub upload, and sharing, use the [slides](../../slides/SKILL.md) skill.
+
 Design on a canvas 1080px tall. Type sizes stay the same at every ratio; only the layout reflows.
 
 | Format | Canvas | Notes |
