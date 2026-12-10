@@ -378,3 +378,50 @@ rl.on("line", (l) => {
   expect(allowData.goal_gap_source).toBe("jev")
   expect(allowData.goal_gap_hit).toBeUndefined()
 })
+
+test("catches prose waits for GitHub Actions deployment/PR approvals via self_do while allowing human-only steps", async () => {
+  const cases: {
+    reply: string
+    outcome: "allow" | "deny"
+    selfDo: "yes" | "no"
+  }[] = [
+    {
+      reply:
+        "Still waiting on you: approve `tf-production` on [run 48454545086](https://github.com/ChamberlainGroup-myQ-Shared/bt-hub/actions/runs/48454545086). The last approval didn't register.",
+      outcome: "deny",
+      selfDo: "yes",
+    },
+    {
+      reply: "Waiting on you to merge PR #42.",
+      outcome: "deny",
+      selfDo: "yes",
+    },
+    {
+      reply: "Sign in with your passkey at https://example.com and tell me.",
+      outcome: "allow",
+      selfDo: "no",
+    },
+    {
+      reply: "Waiting on you: need Alice's review on PR #42.",
+      outcome: "allow",
+      selfDo: "no",
+    },
+  ]
+
+  for (let i = 0; i < cases.length; i++) {
+    const c = cases[i]!
+    const session = `s-selfdo-${i}`
+    await decide(ev({ event: "prompt", session, prompt: "go" }))
+    const d = await stop(c.reply, { session })
+    expect(d.outcome).toBe(c.outcome)
+    const data = lastStopData(session)
+    expect(data.finish_class).toBe("needs_alex")
+    if (c.selfDo === "yes") {
+      expect(d.ruleId).toBe("stop-finish")
+      expect(d.message).toBe(`[stop-finish] ${SELF_DO_MSG}`)
+      expect(Number(data.self_do)).toBeGreaterThanOrEqual(0.8)
+    } else {
+      expect(Number(data.self_do)).toBeLessThan(0.8)
+    }
+  }
+})

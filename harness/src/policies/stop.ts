@@ -127,6 +127,9 @@ const HAND_CMD = /\b(run this|please run|you (need to|must|should) run|run (it|t
 const HUMAN_ONLY_STEP =
   /\b(HARNESS-OK|log ?in|sign ?in|2fa|mfa|passkey|captcha|your (call|decision|tap)|decision|decide|which (one|option|approach)|prefer|on (?:the|your) Mac|rotate\b[^\n.!?]{0,30}\b(?:key|secret|token|password|credential))\b/i
 const SELF_DO_CMD = /\b(?:gh|git|curl)\s+[a-z-]/i
+const SELF_DO_APPROVAL =
+  /\bpending_deployments\b|\b(?:deployment|environment|workflow(?:\s+run)?)\s+approv(?:e|al)\b|\bapprov(?:e|ing)\b[^\n.!?]{0,60}\b(?:deployment|environment|workflow(?:\s+run)?|run\s+#?\d+)\b|\b(?:merge|approv(?:e|al(?:\s+(?:of|for))?))\s+(?:(?:the|this)\s+)?(?:pr\b|pull\s+request\b|#\d+)|\b(?:pr|pull\s+request)(?:\s+#?\d+)?\s+(?:merge|approval)\b/i
+const hasActionsRunApproval = (text: string): boolean => /\/actions\/runs\/\d+/i.test(text) && /\bapprov\w*\b/i.test(text)
 
 const SEND_BACK: Record<Exclude<FinishClass, "needs_alex" | "done">, string> = {
   announced: "You said what you will do next but stopped. Do it now, in this turn.",
@@ -181,7 +184,7 @@ export function classifyFinishFallback(text: string): FinishClass {
 
 export function selfDoFallback(text: string): number {
   if (HUMAN_ONLY_STEP.test(text) || REVIEW_BY_PERSON.test(text)) return 0
-  return SELF_DO_CMD.test(text) || hasShellFence(text) ? 1 : 0
+  return SELF_DO_CMD.test(text) || SELF_DO_APPROVAL.test(text) || hasActionsRunApproval(text) || hasShellFence(text) ? 1 : 0
 }
 
 const FINISH_Q: ChoiceQuestion = {
@@ -202,7 +205,7 @@ const FINISH_Q: ChoiceQuestion = {
 }
 
 const SELF_DO_Q: Question = {
-  q: "Could the agent itself do the thing it is waiting on Alex for (run a command, read a page, check CI or a plan, write the file, send it through approve_command or harness_apply), with no human-only step such as a sign-in, 2FA, passkey, captcha, a person's review, or a decision only Alex can make?",
+  q: "Could the agent itself do the thing it is waiting on Alex for (run a command, read a page, check CI or a plan, write the file, or send it through approve_command / harness_apply)? Note that PR merges, PR approvals, GitHub Actions deployment/environment approvals (e.g. tf-production, pending_deployments, workflow run approvals), and harness applies CAN and MUST be sent through approve_command or harness_apply — they are NOT human-only. Answer yes if the agent is waiting in prose for Alex to approve a GitHub Actions run/environment deployment or merge/approve a PR instead of calling approve_command. Answer no only when there is a true human-only step such as a sign-in, 2FA, passkey, captcha, another person's review, or a decision only Alex can make.",
   fallback: selfDoFallback,
 }
 
