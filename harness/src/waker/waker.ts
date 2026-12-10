@@ -208,7 +208,7 @@ const LAND_CHECK_MS = 10 * 60_000
 
 // A worktree whose HEAD already sits in origin/<default> (merged PR, push from elsewhere) lands.
 // Fresh worktrees (branch never committed to) are skipped. Never throws.
-function landMergedWorktrees(db: Database, now: number): void {
+export function landMergedWorktrees(db: Database, now: number, git = spawnGit): void {
   try {
     const rows = db.query("select id, repo, path, session_id, branch from worktrees where state = 'active'").all() as {
       id: string
@@ -217,24 +217,30 @@ function landMergedWorktrees(db: Database, now: number): void {
       session_id: string | null
       branch: string | null
     }[]
+    const fetchedRepos = new Set<string>()
     for (const w of rows) {
       try {
         const key = `land_check:${w.id}`
         const last = Number(getMeta(db, key) ?? 0)
         if (now - last < LAND_CHECK_MS) continue
         setMeta(db, key, String(now))
-        const head = spawnGit(["rev-parse", "HEAD"], w.path)
+        const head = git(["rev-parse", "HEAD"], w.path)
         if (!head.ok) continue
         if (w.branch) {
-          const log = spawnGit(["reflog", "show", "--format=%gs", w.branch], w.repo)
+          const log = git(["reflog", "show", "--format=%gs", w.branch], w.repo)
           if (!log.out.split("\n").some((l) => l && !l.startsWith("branch: Created"))) continue
         }
-        if (spawnGit(["remote", "get-url", "origin"], w.repo).ok) spawnGit(["fetch", "-q", "origin"], w.repo)
-        const sym = spawnGit(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], w.repo)
+        const fetchKey = `land_fetch:${w.repo}`
+        if (!fetchedRepos.has(w.repo) && now - Number(getMeta(db, fetchKey) ?? 0) >= LAND_CHECK_MS) {
+          fetchedRepos.add(w.repo)
+          setMeta(db, fetchKey, String(now))
+          if (git(["remote", "get-url", "origin"], w.repo).ok) git(["fetch", "-q", "origin"], w.repo)
+        }
+        const sym = git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], w.repo)
         const tip = sym.ok && sym.out ? sym.out : "origin/main"
         // Merged as is, or every commit is on main by patch (cherry-picked, re-split): nothing is missing from main.
-        const merged = spawnGit(["merge-base", "--is-ancestor", head.out, tip], w.repo).ok
-        const cherry = merged ? null : spawnGit(["cherry", tip, head.out], w.repo)
+        const merged = git(["merge-base", "--is-ancestor", head.out, tip], w.repo).ok
+        const cherry = merged ? null : git(["cherry", tip, head.out], w.repo)
         const picked = !!cherry?.ok && !!cherry.out && !cherry.out.split("\n").some((l) => l.startsWith("+"))
         if (!merged && !picked) continue
         try {

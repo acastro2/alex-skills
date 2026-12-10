@@ -60,9 +60,15 @@ export async function checkConflicts(
   const rows = db.query("select id, session_id, repo, path, branch, sync_state, conflict_files from worktrees where state = 'active'").all() as Worktree[]
   const results: ConflictResult[] = []
   const live: Worktree[] = []
+  const fetchedByRepo = new Map<string, { code: number; stdout: string; stderr: string }>()
 
   for (const w of rows) {
-    const fetched = await git(["git", "-C", w.path, "fetch", "-q", "origin"])
+    const repoKey = w.repo || w.path
+    let fetched = fetchedByRepo.get(repoKey)
+    if (!fetched) {
+      fetched = await git(["git", "-C", w.path, "fetch", "-q", "origin"])
+      fetchedByRepo.set(repoKey, fetched)
+    }
     const base = fetched.code === 0 ? await baseRef(git, w.path) : null
     if (!base) {
       append(db, { session_id: known(db, w.session_id), event: "worktree.sync_failed", data: { worktree: w.id, error: fetched.stderr.trim().slice(0, 200) || "no base ref" } })

@@ -8,7 +8,8 @@ import { seed, setMode } from "../src/ledger/registry.ts"
 import { ulid } from "../src/ledger/ulid.ts"
 import { RULE, THROTTLE_MS, interruptPath, staleInjections, staleMs, staleWorkers } from "../src/policies/staleworker.ts"
 import type { HarnessEvent } from "../src/types.ts"
-import { wakerTick } from "../src/waker/waker.ts"
+import { checkConflicts } from "../src/waker/conflicts.ts"
+import { landMergedWorktrees, wakerTick } from "../src/waker/waker.ts"
 
 const MIN = 60_000
 let dir: string
@@ -295,4 +296,74 @@ test("active parent OpenCode escalation via staleInjections aborts worker and jo
 
   // Subsequent due time stays silent
   expect(staleInjections({ db, ev: parentEvent("opencode", parent, t3 + THROTTLE_MS + 1000), turn: 4 }, syncRun)).toHaveLength(0)
+})
+
+test("landMergedWorktrees deduplicates git fetch per repo with 10m cooldown", () => {
+  const t0 = 1_700_000_000_000
+  const addWt = (id: string, repo: string, path: string, branch: string) =>
+    db
+      .query("insert into worktrees(id, repo, path, branch, state, created_at) values(?, ?, ?, ?, 'active', ?)")
+      .run(id, repo, path, branch, t0)
+
+  addWt("wt_a1", "/repo/a", "/wt/a1", "br-a1")
+  addWt("wt_a2", "/repo/a", "/wt/a2", "br-a2")
+  addWt("wt_a3", "/repo/a", "/wt/a3", "br-a3")
+  addWt("wt_b1", "/repo/b", "/wt/b1", "br-b1")
+
+  const fetches: string[] = []
+  const mockGit = (args: string[], cwd: string) => {
+    if (args[0] === "rev-parse") return { ok: true, out: "deadbeef", err: "" }
+    if (args[0] === "reflog") return { ok: true, out: "commit: change", err: "" }
+    if (args[0] === "remote") return { ok: true, out: "https://github.com/org/repo.git", err: "" }
+    if (args[0] === "fetch") {
+      fetches.push(cwd)
+      return { ok: true, out: "", err: "" }
+    }
+    if (args[0] === "symbolic-ref") return { ok: true, out: "origin/main", err: "" }
+    return { ok: false, out: "", err: "" }
+  }
+
+  landMergedWorktrees(db, t0, mockGit)
+  expect(fetches).toEqual(["/repo/a", "/repo/b"])
+
+  // New worktree in /repo/a within the 10-minute cooldown triggers 0 additional fetches.
+  fetches.length = 0
+  addWt("wt_a4", "/repo/a", "/wt/a4", "br-a4")
+  landMergedWorktrees(db, t0 + 5 * MIN, mockGit)
+  expect(fetches).toEqual([])
+
+  // After the 10-minute cooldown, /repo/a fetches once across all its due worktrees.
+  fetches.length = 0
+  landMergedWorktrees(db, t0 + 11 * MIN, mockGit)
+  expect(fetches.filter((r) => r === "/repo/a")).toHaveLength(1)
+  expect(fetches.filter((r) => r === "/repo/b")).toHaveLength(1)
+})
+
+test("checkConflicts deduplicates git fetch per repo within a pass", async () => {
+  const t0 = 1_700_000_000_000
+  for (let i = 1; i <= 3; i++) {
+    db.query("insert into worktrees(id, repo, path, branch, state, created_at) values(?, ?, ?, ?, 'active', ?)").run(
+      `wt_c${i}`,
+      "/repo/a",
+      `/wt/c${i}`,
+      `br-c${i}`,
+      t0,
+    )
+  }
+
+  const fetches: string[][] = []
+  const mockGit = async (cmd: string[]) => {
+    if (cmd.includes("fetch")) {
+      fetches.push(cmd)
+      return { code: 0, stdout: "", stderr: "" }
+    }
+    if (cmd.includes("symbolic-ref")) return { code: 0, stdout: "origin/main\n", stderr: "" }
+    if (cmd.includes("merge-tree")) return { code: 0, stdout: "tree123\n", stderr: "" }
+    if (cmd.includes("rev-list")) return { code: 0, stdout: "0\n", stderr: "" }
+    return { code: 0, stdout: "", stderr: "" }
+  }
+
+  const results = await checkConflicts(db, { git: mockGit, deliver: async () => ({ ok: true }) })
+  expect(results).toHaveLength(3)
+  expect(fetches).toHaveLength(1)
 })
