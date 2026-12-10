@@ -76,7 +76,9 @@ function linksCheck(env: Env, reply: string): Check | null {
 export const FINISH_NUDGES = 3
 const FINISH_TIMEOUT_MS = 1500
 const FINISH_STATE_CHARS = 1500
+const FINISH_MAX_STATE_CHARS = 2500
 const SELF_DO_THRESHOLD = 0.8
+const GOAL_GAP_THRESHOLD = 0.8
 
 export type FinishClass = "announced" | "wait_own" | "ask_go" | "needs_alex" | "done"
 
@@ -135,6 +137,8 @@ const SEND_BACK: Record<Exclude<FinishClass, "needs_alex" | "done">, string> = {
 }
 const SELF_DO_MSG =
   "You are waiting on Alex for something you may be able to do yourself. Check: if you can run it, read it, or send it through approve_command / harness_apply, do that now. Hand it to Alex only if it truly needs him (a sign-in, a review, or his decision), and say why."
+const GOAL_GAP_MSG =
+  "Every user message is a goal to drive to 100% completion. Unblocked work from the user request or workstream objective is still unfinished. Do not stop to report partial progress or wait on an external blocker while other parts are unblocked: finish every unblocked part now, then wrap up."
 const WRAPUP_NUDGE_MSG =
   "You finished real work. Call wrap_up with a summary, what shipped (with links), the proof, and anything open, then start your final reply with its overview (first line: 🏁 WRAPPED UP)."
 
@@ -202,6 +206,11 @@ const SELF_DO_Q: Question = {
   fallback: selfDoFallback,
 }
 
+const GOAL_GAP_Q: Question = {
+  q: "Compare the User request (and Workstream objective, if shown) against the Agent reply. Are there unfinished deliverables or tasks requested by the user that the agent has NOT finished or started yet, and that the reply does not show are strictly blocked on a human-only step (sign-in, 2FA, passkey, captcha, or a decision only Alex can make)? Answer yes if the agent stopped to wait on CI, a worker, or one approval while other requested parts are still unbuilt or undone. Answer no if the user only asked a question, if all requested work is done, or if every unfinished part is explicitly blocked on a human-only step.",
+  fallback: () => 0,
+}
+
 async function finishCheck(c: StopCtx): Promise<Check | null> {
   const lastQ = q1<{ event: string; turn: number | null }>(
     c.env.db,
@@ -209,19 +218,57 @@ async function finishCheck(c: StopCtx): Promise<Check | null> {
     c.env.ev.session,
   )
   if (lastQ?.event === "question.asked" && lastQ.turn === c.env.turn) return null
-  const state = c.reply.slice(-FINISH_STATE_CHARS)
-  if (!state.trim()) {
+  const replyTail = c.reply.slice(-FINISH_STATE_CHARS)
+  if (!replyTail.trim()) {
     c.data.finish_class = "done"
     c.data.finish_source = "fallback"
     return null
   }
-  // Speculative fan-out: ask both questions in one Jev call and read `self_do` only when `cls` is `needs_alex`.
-  const answers = await judge({ cls: FINISH_Q, self_do: SELF_DO_Q }, state, { timeoutMs: FINISH_TIMEOUT_MS, failFast: true })
+  const turnPrompt = (
+    q1<{ prompt_text: string | null }>(
+      c.env.db,
+      "select prompt_text from journal where session_id = ? and turn = ? and event in ('prompt', 'question.answered') and prompt_text is not null order by seq desc limit 1",
+      c.env.ev.session,
+      c.env.turn,
+    )?.prompt_text ?? ""
+  ).trim()
+  const objective = (
+    q1<{ objective: string | null }>(
+      c.env.db,
+      "select objective from workstreams where owner_session_id = ? and coalesce(state, '') != 'done' and objective is not null and trim(objective) != '' order by updated_at desc, id desc limit 1",
+      c.env.ev.session,
+    )?.objective ?? ""
+  ).trim()
+  const hasGoalContext = Boolean(objective || turnPrompt)
+  const state = hasGoalContext
+    ? [
+        ...(objective ? [`Workstream objective: ${objective.slice(0, 400)}`] : []),
+        ...(turnPrompt ? [`User request: ${turnPrompt.slice(0, 500)}`] : []),
+        `Agent reply:\n${replyTail}`,
+      ].join("\n\n")
+    : replyTail
+  // Speculative fan-out: ask all questions in one Jev call; fallbacks still run on `replyTail` only.
+  const answers = await judge(
+    {
+      cls: { ...FINISH_Q, fallback: () => classifyFinishFallback(replyTail) },
+      self_do: { ...SELF_DO_Q, fallback: () => selfDoFallback(replyTail) },
+      ...(hasGoalContext ? { goal_gap: GOAL_GAP_Q } : {}),
+    },
+    state,
+    { timeoutMs: FINISH_TIMEOUT_MS, failFast: true, maxState: FINISH_MAX_STATE_CHARS },
+  )
   const clsAns = answers.cls!
-  const cls = (clsAns.choice as FinishClass | undefined) ?? classifyFinishFallback(state)
+  const cls = (clsAns.choice as FinishClass | undefined) ?? classifyFinishFallback(replyTail)
   c.data.finish_class = cls
   c.data.finish_source = clsAns.source
+  const goalGap = answers.goal_gap
+  if (goalGap) {
+    c.data.goal_gap = goalGap.value
+    c.data.goal_gap_source = goalGap.source
+  }
+  const hasGoalGap = !!goalGap && goalGap.value >= GOAL_GAP_THRESHOLD && !/\bHARNESS-OK\b/.test(replyTail)
   if (cls === "done") {
+    if (hasGoalGap) return { id: "stop-finish", message: GOAL_GAP_MSG, data: { goal_gap_hit: true } }
     if (!hasRealWorkThisTurn(c.env.db, c.env.ev.session, c.env.turn, c.turn)) return null
     const nudged = q1(
       c.env.db,
@@ -237,9 +284,14 @@ async function finishCheck(c: StopCtx): Promise<Check | null> {
     const selfDo = answers.self_do!
     c.data.self_do = selfDo.value
     c.data.self_do_source = selfDo.source
-    return !/\bHARNESS-OK\b/.test(state) && selfDo.value >= SELF_DO_THRESHOLD ? { id: "stop-finish", message: SELF_DO_MSG } : null
+    if (!/\bHARNESS-OK\b/.test(replyTail) && selfDo.value >= SELF_DO_THRESHOLD) {
+      return { id: "stop-finish", message: SELF_DO_MSG }
+    }
+    if (hasGoalGap) return { id: "stop-finish", message: GOAL_GAP_MSG, data: { goal_gap_hit: true } }
+    return null
   }
   if (cls === "wait_own") {
+    if (hasGoalGap) return { id: "stop-finish", message: GOAL_GAP_MSG, data: { goal_gap_hit: true } }
     // A tracked background worker messages back when idle (the parent must not poll it), so allow and log advise.
     if (liveWorkers(c.env.db, c.env.ev.session, c.env.ev.time).length > 0) {
       c.data.finish_grounded = true

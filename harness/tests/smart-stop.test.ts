@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { closeCore, decide } from "../src/core.ts"
 import { openLedger } from "../src/ledger/db.ts"
+import { upsertSession } from "../src/ledger/journal.ts"
+import { ulid } from "../src/ledger/ulid.ts"
 import { classifyFinishFallback } from "../src/policies/stop.ts"
 import type { HarnessEvent } from "../src/types.ts"
 
@@ -14,6 +16,8 @@ const ASK_GO_MSG =
   "You asked Alex to say go. If the step is a gh write or a harness apply, call approve_command or harness_apply now: it asks him itself. Otherwise do it."
 const SELF_DO_MSG =
   "You are waiting on Alex for something you may be able to do yourself. Check: if you can run it, read it, or send it through approve_command / harness_apply, do that now. Hand it to Alex only if it truly needs him (a sign-in, a review, or his decision), and say why."
+const GOAL_GAP_MSG =
+  "Every user message is a goal to drive to 100% completion. Unblocked work from the user request or workstream objective is still unfinished. Do not stop to report partial progress or wait on an external blocker while other parts are unblocked: finish every unblocked part now, then wrap up."
 
 let dir: string
 let db: Database
@@ -267,4 +271,110 @@ test("checks a done stop in the same turn after a question-tool approval is answ
   expect(afterAnswered.ruleId).toBe("stop-finish")
   expect(afterAnswered.message).toContain("Call wrap_up")
   expect(lastStopData(session).finish_class).toBe("done")
+})
+
+test("passes goal context to Jev and denies wait_own, needs_alex, and done when goal_gap >= 0.8", async () => {
+  const answerFile = join(dir, "jev-answer.json")
+  const stateFile = join(dir, "jev-state.txt")
+  const fakeJevPath = join(dir, "fake-jev-goal.ts")
+  writeFileSync(
+    fakeJevPath,
+    `#!${process.execPath}
+const fs = require("node:fs")
+const rl = require("node:readline").createInterface({ input: process.stdin })
+const send = (id, result) => console.log(JSON.stringify({ jsonrpc: "2.0", id, result }))
+rl.on("line", (l) => {
+  const m = JSON.parse(l)
+  if (m.method === "initialize") send(m.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake-jev", version: "1" } })
+  else if (m.method === "tools/list") send(m.id, { tools: [{ name: "ask_jev" }] })
+  else if (m.method === "tools/call") {
+    fs.writeFileSync(${JSON.stringify(stateFile)}, String(m.params?.arguments?.state ?? ""))
+    const answers = JSON.parse(fs.readFileSync(${JSON.stringify(answerFile)}, "utf8"))
+    send(m.id, { content: [{ type: "text", text: JSON.stringify({ answers }) }] })
+  }
+})
+`,
+  )
+  chmodSync(fakeJevPath, 0o755)
+  process.env.HARNESS_JEV_MCP = fakeJevPath
+  delete process.env.HARNESS_JUDGE
+
+  const setAnswer = (answers: Record<string, unknown>) => writeFileSync(answerFile, JSON.stringify(answers))
+
+  // 1) wait_own with a live worker still denies when goal_gap >= 0.8, and state carries objective + prompt + reply.
+  const now = Date.now()
+  const sWait = "s-goal-wait"
+  await decide(ev({ event: "prompt", session: sWait, prompt: "Ship feature A and fix bug B.", time: now }))
+  db.query("insert into workstreams(id, owner_session_id, title, state, updated_at, objective) values(?, ?, ?, ?, ?, ?)").run(
+    "ws-1",
+    sWait,
+    "Goal workstream",
+    "open",
+    now,
+    "Deliver both A and B to production",
+  )
+  upsertSession(db, { id: "w-goal-1", tool: "claude", parent_session_id: sWait })
+  db.query("insert into workers(id, parent_session_id, worker_session_id, last_active_at, last_active_event) values(?, ?, ?, ?, ?)").run(
+    ulid(now),
+    sWait,
+    "w-goal-1",
+    now,
+    "tool.before",
+  )
+  setAnswer({ cls: { choice: "wait_own", confidence: 0.95 }, self_do: { noul: 0 }, goal_gap: { noul: 0.9 } })
+  const dWait = await stop("Worker is running tests for A; I have not started B yet.", { session: sWait, time: now + 10 })
+  expect(dWait.outcome).toBe("deny")
+  expect(dWait.ruleId).toBe("stop-finish")
+  expect(dWait.message).toBe(`[stop-finish] ${GOAL_GAP_MSG}`)
+  const waitData = lastStopData(sWait)
+  expect(waitData.goal_gap).toBe(0.9)
+  expect(waitData.goal_gap_source).toBe("jev")
+  expect(waitData.goal_gap_hit).toBe(true)
+
+  const seenState = readFileSync(stateFile, "utf8")
+  expect(seenState).toContain("Workstream objective: Deliver both A and B to production")
+  expect(seenState).toContain("User request: Ship feature A and fix bug B.")
+  expect(seenState).toContain("Agent reply:\nWorker is running tests for A; I have not started B yet.")
+
+  // 2) needs_alex (self_do: 0) denies when goal_gap >= 0.8.
+  const sAlexDeny = "s-goal-alex-deny"
+  await decide(ev({ event: "prompt", session: sAlexDeny, prompt: "Sign in to X and update docs.", time: now }))
+  setAnswer({ cls: { choice: "needs_alex", confidence: 0.95 }, self_do: { noul: 0 }, goal_gap: { noul: 0.85 } })
+  const dAlexDeny = await stop("Please sign in to X. I will update docs after.", { session: sAlexDeny, time: now + 10 })
+  expect(dAlexDeny.outcome).toBe("deny")
+  expect(dAlexDeny.ruleId).toBe("stop-finish")
+  expect(dAlexDeny.message).toBe(`[stop-finish] ${GOAL_GAP_MSG}`)
+  expect(lastStopData(sAlexDeny).goal_gap_hit).toBe(true)
+
+  // 3) done denies with GOAL_GAP_MSG (no wrapup_nudge) when goal_gap >= 0.8.
+  const sDone = "s-goal-done"
+  await decide(ev({ event: "prompt", session: sDone, prompt: "Merge PR 1 and update the README.", time: now }))
+  await decide(
+    ev({
+      event: "tool.after",
+      session: sDone,
+      toolName: "mcp:harness:approve_command",
+      input: { command: "gh pr merge 1 -R o/r --squash" },
+      time: now + 5,
+    }),
+  )
+  setAnswer({ cls: { choice: "done", confidence: 0.95 }, self_do: { noul: 0 }, goal_gap: { noul: 0.92 } })
+  const dDone = await stop("Merged PR 1 at https://github.com/o/r/pull/1.", { session: sDone, time: now + 10 })
+  expect(dDone.outcome).toBe("deny")
+  expect(dDone.ruleId).toBe("stop-finish")
+  expect(dDone.message).toBe(`[stop-finish] ${GOAL_GAP_MSG}`)
+  const doneData = lastStopData(sDone)
+  expect(doneData.goal_gap_hit).toBe(true)
+  expect(doneData.wrapup_nudge).toBeUndefined()
+
+  // 4) needs_alex (self_do: 0) with goal_gap < 0.8 is allowed as before.
+  const sAlexAllow = "s-goal-alex-allow"
+  await decide(ev({ event: "prompt", session: sAlexAllow, prompt: "Sign in to X.", time: now }))
+  setAnswer({ cls: { choice: "needs_alex", confidence: 0.95 }, self_do: { noul: 0 }, goal_gap: { noul: 0.1 } })
+  const dAlexAllow = await stop("Sign in once at https://x.example and tell me.", { session: sAlexAllow, time: now + 10 })
+  expect(dAlexAllow.outcome).toBe("allow")
+  const allowData = lastStopData(sAlexAllow)
+  expect(allowData.goal_gap).toBe(0.1)
+  expect(allowData.goal_gap_source).toBe("jev")
+  expect(allowData.goal_gap_hit).toBeUndefined()
 })
