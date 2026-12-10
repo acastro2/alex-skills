@@ -1,12 +1,16 @@
 // OpenCode V2 plugin. Hooks: permission evaluate (tool.before), execute.after (tool.after),
 // session prompt, and the bus event session.execution.succeeded (stop).
-import { resolve } from "node:path"
-import { decide } from "../core.ts"
+import { realpathSync } from "node:fs"
+import { homedir } from "node:os"
+import { join, resolve, sep } from "node:path"
+import { closeCore, decide } from "../core.ts"
 import type { Decision, EventName, HarnessEvent } from "../types.ts"
 import { HOOK_BUSY_MS, setBusyTimeout } from "../ledger/db.ts"
 import { DECIDE_TIMEOUT_MS, failureCheck, withTimeout } from "./claude.ts"
 import { fromOpenCode, patchPaths } from "./normalize.ts"
 import { FORCE_WORKTREE_MSG, inspectExecute } from "../policies/guard.ts"
+
+const HOT_RELOAD_THROTTLE_MS = 1000
 
 const ASK_PREFIX = "Ask Alex with the question tool, then retry."
 
@@ -45,6 +49,95 @@ export default {
     // bun:sqlite blocks OpenCode's event loop while it waits for a lock. A short wait turns a locked ledger into a fast
     // core failure, and the catch below then applies the pure guard rules.
     setBusyTimeout(HOOK_BUSY_MS)
+
+    // Hot-reload active core/policy modules when ~/.local/state/harness/current flips on harness_apply.
+    // Enabled only when loaded from an applied tree or explicitly via HARNESS_PLUGIN_HOT_RELOAD=1, so unit tests
+    // running from a worktree do not redirect to the live applied state.
+    let activeDecide = decide
+    let activeCloseCore = closeCore
+    let activeFailureCheck = failureCheck
+    let activeInspectExecute = inspectExecute
+
+    const resolveAppliedShaDir = (appliedRoot: string): string => {
+      let selfPath = import.meta.path
+      try {
+        selfPath = realpathSync(selfPath)
+      } catch {}
+      let root = resolve(appliedRoot)
+      try {
+        root = realpathSync(root)
+      } catch {}
+      const prefix = root.endsWith(sep) ? root : `${root}${sep}`
+      if (!selfPath.startsWith(prefix)) return ""
+      const sha = selfPath.slice(prefix.length).split(sep)[0]
+      return sha ? join(root, sha) : ""
+    }
+
+    const initialStateDir = process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness")
+    const loadedFromApplied = resolveAppliedShaDir(join(initialStateDir, "applied"))
+    let loadedDir = loadedFromApplied
+    let lastCheck = 0
+    let syncing: Promise<void> | null = null
+
+    async function syncCurrent(): Promise<void> {
+      const envHotReload = process.env.HARNESS_PLUGIN_HOT_RELOAD === "1"
+      if (!envHotReload && !loadedFromApplied) return
+      const now = Date.now()
+      const throttle = envHotReload ? 0 : HOT_RELOAD_THROTTLE_MS
+      if (throttle > 0 && now - lastCheck < throttle) return
+      lastCheck = now
+      if (syncing) return syncing
+      syncing = (async () => {
+        try {
+          const stateDir = process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness")
+          const currentLink = join(stateDir, "current")
+          const target = realpathSync(currentLink)
+          if (target === loadedDir) return
+
+          const coreMod = await import(join(target, "harness", "src", "core.ts"))
+          if (typeof coreMod?.decide !== "function") return
+
+          try {
+            const dbMod = await import(join(target, "harness", "src", "ledger", "db.ts"))
+            if (typeof dbMod?.setBusyTimeout === "function") {
+              dbMod.setBusyTimeout(typeof dbMod.HOOK_BUSY_MS === "number" ? dbMod.HOOK_BUSY_MS : HOOK_BUSY_MS)
+            }
+          } catch {}
+
+          let nextFailureCheck = activeFailureCheck
+          try {
+            const claudeMod = await import(join(target, "harness", "src", "adapters", "claude.ts"))
+            if (typeof claudeMod?.failureCheck === "function") nextFailureCheck = claudeMod.failureCheck
+          } catch {}
+
+          let nextInspectExecute = activeInspectExecute
+          try {
+            const guardMod = await import(join(target, "harness", "src", "policies", "guard.ts"))
+            if (typeof guardMod?.inspectExecute === "function") nextInspectExecute = guardMod.inspectExecute
+          } catch {}
+
+          const prevClose = activeCloseCore
+          activeDecide = coreMod.decide
+          activeCloseCore = typeof coreMod.closeCore === "function" ? coreMod.closeCore : () => {}
+          activeFailureCheck = nextFailureCheck
+          activeInspectExecute = nextInspectExecute
+          loadedDir = target
+          // Defer closing the previous module's SQLite handle until any in-flight decide() finishes or times out.
+          const t = setTimeout(() => {
+            try {
+              prevClose()
+            } catch {}
+          }, DECIDE_TIMEOUT_MS + 1000)
+          t.unref?.()
+        } catch {}
+      })()
+      try {
+        await syncing
+      } finally {
+        syncing = null
+      }
+    }
+
     const controller = new AbortController()
     const cwd = ctx.location?.directory ?? process.cwd()
     const metas = new Map<string, { parent: string | null; agent: string | null }>()
@@ -82,13 +175,14 @@ export default {
     }
 
     async function ask(name: EventName, data: Record<string, unknown>, extra: Partial<HarnessEvent> = {}): Promise<Decision> {
+      await syncCurrent()
       const sessionID = String(data.sessionID ?? "")
       const meta = await sessionMeta(sessionID)
       const ev: HarnessEvent = {
         ...fromOpenCode(name, { cwd, ...data, parentSession: meta.parent, agentType: meta.agent ?? undefined }),
         ...extra,
       }
-      return withTimeout(decide(ev), DECIDE_TIMEOUT_MS)
+      return withTimeout(activeDecide(ev), DECIDE_TIMEOUT_MS)
     }
 
     // The permission event shows no arguments for subagent and MCP calls (seen live 2026-11-25), so their
@@ -186,8 +280,9 @@ export default {
       } catch {
         // The core cannot decide: the same pure rules as guard-lite.ts, plus a push to the default branch, on every piece.
         if (!["shell", "edit", "write", "patch"].includes(e.action)) return
+        await syncCurrent()
         for (const target of targets) {
-          const msg = await failureCheck(
+          const msg = await activeFailureCheck(
             shell ? { tool: "shell", command: target, cwd } : { tool: e.action === "write" ? "write" : "edit", path: target, cwd },
           )
           if (msg !== null) {
@@ -213,7 +308,8 @@ export default {
       try {
         d = await ask("tool.before", { sessionID: e.sessionID, tool: "shell", input: shellInput })
       } catch {
-        const msg = await failureCheck({ tool: "shell", command, cwd: dir, background: shellInput.background === true, run_in_background: shellInput.run_in_background === true })
+        await syncCurrent()
+        const msg = await activeFailureCheck({ tool: "shell", command, cwd: dir, background: shellInput.background === true, run_in_background: shellInput.run_in_background === true })
         if (msg !== null) throw new Error(msg)
         markRaw(String(e.sessionID), command)
         return
@@ -234,7 +330,8 @@ export default {
         try {
           d = await ask("tool.before", { sessionID: e.sessionID, tool: "edit", input: { filePath: path } })
         } catch {
-          const msg = await failureCheck({ tool: "edit", path, cwd })
+          await syncCurrent()
+          const msg = await activeFailureCheck({ tool: "edit", path, cwd })
           if (msg !== null) throw new Error(msg)
           continue
         }
@@ -260,9 +357,10 @@ export default {
         d = await ask("tool.before", { sessionID: e.sessionID, tool: e.tool, input })
       } catch {
         if (e.tool === "execute" && typeof input.code === "string" && input.code.trim()) {
-          const { commands, forceWorktree } = inspectExecute(input.code)
+          await syncCurrent()
+          const { commands, forceWorktree } = activeInspectExecute(input.code)
           for (const command of commands) {
-            const msg = await failureCheck({ tool: "shell", command, cwd })
+            const msg = await activeFailureCheck({ tool: "shell", command, cwd })
             if (msg !== null) throw new Error(msg)
           }
           if (forceWorktree) throw new Error(FORCE_WORKTREE_MSG)

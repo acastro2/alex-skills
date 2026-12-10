@@ -2,7 +2,7 @@
 // (live bypass 2026-11-29: `echo probe-first && rm -rf X` ran). Kept small: the shapes above, on the OpenCode path.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../src/adapters/opencode-plugin.ts"
@@ -25,6 +25,7 @@ afterEach(() => {
   closeCore()
   db.close()
   delete process.env.HARNESS_STATE_DIR
+  delete process.env.HARNESS_PLUGIN_HOT_RELOAD
   rmSync(dir, { recursive: true, force: true })
 })
 
@@ -97,5 +98,39 @@ describe("the OpenCode path denies the same shapes", () => {
     db.query("insert or replace into sessions(id, tool, parent_session_id, cwd, started_at) values(?, 'opencode', ?, '/tmp', ?)").run("oc-guard", "root-parent", now)
     expect(await raw("subtask", { task: "nested work", model: "cursor/gemini-4-neon#Medium" })).toContain("cheap lane")
     expect(await raw("subtask", { task: "nested work", model: "cursor/gemini-4-hydrogen#High" })).toBeNull()
+  })
+  test("hot-reloads active core when HARNESS_STATE_DIR/current flips without reloading the plugin", async () => {
+    const v1 = join(dir, "applied", "v1")
+    const v2 = join(dir, "applied", "v2")
+    mkdirSync(join(v1, "harness", "src"), { recursive: true })
+    mkdirSync(join(v2, "harness", "src"), { recursive: true })
+    writeFileSync(
+      join(v1, "harness", "src", "core.ts"),
+      `export function closeCore() {}\nexport async function decide() { return { outcome: "allow", context: "hot-v1" } }\n`,
+    )
+    writeFileSync(
+      join(v2, "harness", "src", "core.ts"),
+      `export function closeCore() {}\nexport async function decide() { return { outcome: "allow", context: "hot-v2" } }\n`,
+    )
+    const current = join(dir, "current")
+    symlinkSync(v1, current)
+    process.env.HARNESS_PLUGIN_HOT_RELOAD = "1"
+
+    const { hooks, dispose } = await load()
+    try {
+      const r1: any = { sessionID: "oc-hot", tool: "read", input: {}, result: { content: [] } }
+      await hooks["execute.after"](r1)
+      expect(r1.result.content.map((c: any) => c.text)).toContain("hot-v1")
+
+      const nextLink = join(dir, "current.next")
+      symlinkSync(v2, nextLink)
+      renameSync(nextLink, current)
+
+      const r2: any = { sessionID: "oc-hot", tool: "read", input: {}, result: { content: [] } }
+      await hooks["execute.after"](r2)
+      expect(r2.result.content.map((c: any) => c.text)).toContain("hot-v2")
+    } finally {
+      dispose()
+    }
   })
 })

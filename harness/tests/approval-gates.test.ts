@@ -6,6 +6,7 @@ import { join } from "node:path"
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import type { judge } from "../src/judgment.ts"
 import { openLedger } from "../src/ledger/db.ts"
+import { grant } from "../src/ledger/authority.ts"
 import { verifyChain } from "../src/ledger/journal.ts"
 import { approveCommand } from "../src/worktree/command.ts"
 import type { Gh } from "../src/worktree/merge.ts"
@@ -859,13 +860,24 @@ test("preflights refuse before asking: empty pending_deployments, --delete-branc
   expect(deployRows[0]!.outcome).toBe("deny")
   expect(deployRows[0]!.data).toMatchObject({ repo: "acme/infra", run_id: 9001, decision: "refuse", no_pending: true })
 
-  // (b) gh pr merge ... --delete-branch when GraphQL mergeQueue.id is non-null refuses before question/elicit
+  // (b) gh pr merge ... --delete-branch when GraphQL mergeQueue.id is non-null strips --delete-branch,
+  // offers the stripped command with a note, and executes without --delete-branch even if re-called with the original command
+  const mqCalls: string[][] = []
+  let graphqlCalls = 0
   const mqGh: Gh = (args) => {
-    if (args[0] === "pr" && args[1] === "view") {
+    mqCalls.push(args)
+    if (args[0] === "pr" && args[1] === "view" && args.includes("mergeable,baseRefName")) {
       return { code: 0, stdout: JSON.stringify({ mergeable: "MERGEABLE", baseRefName: "main" }), stderr: "" }
     }
     if (args[0] === "api" && args[1] === "graphql") {
+      graphqlCalls++
       return { code: 0, stdout: JSON.stringify({ data: { repository: { mergeQueue: { id: "MQ_123" } } } }), stderr: "" }
+    }
+    if (args[0] === "pr" && args[1] === "checks") {
+      return { code: 0, stdout: JSON.stringify([{ name: "test", state: "SUCCESS", bucket: "pass", workflow: "CI" }]), stderr: "" }
+    }
+    if (args[0] === "pr" && args[1] === "view" && args.includes("state,autoMergeRequest")) {
+      return { code: 0, stdout: JSON.stringify({ state: "OPEN", autoMergeRequest: { enabledAt: "2026-12-10T00:00:00Z" } }), stderr: "" }
     }
     return { code: 0, stdout: "", stderr: "" }
   }
@@ -877,12 +889,33 @@ test("preflights refuse before asking: empty pending_deployments, --delete-branc
     undefined,
     spyJudge,
   )
-  expect(mqOut.ok).toBe(false)
-  expect(mqOut.needs_question).toBeUndefined()
-  expect(mqOut.message).toBe(
-    "Refused: cannot use --delete-branch (-d) on acme/app because a merge queue is enabled on main. Re-run approve_command without -d/--delete-branch.",
-  )
+  expect(mqOut.needs_question).toBe(true)
+  expect(mqOut.questions![0]!.question).toContain("Note: stripped --delete-branch (merge queue enabled on main).")
+  expect(mqOut.questions![0]!.question).toContain("gh pr merge 412 -R acme/app --squash")
+  expect(mqOut.questions![0]!.question).not.toContain("--squash --delete-branch")
   expect(judgeCalls).toBe(0)
+  expect(graphqlCalls).toBe(1)
+
+  // Grant for the stripped command target and re-call with the original --delete-branch command
+  grant(
+    db,
+    { channel: "question", session: "s1", isRootSession: true, text: "Yes, run it" },
+    "Yes, run it",
+    Date.now(),
+    { kind: "merge", target: "cmd gh pr merge 412 -R acme/app --squash" },
+  )
+  const mqExec = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: "gh pr merge 412 -R acme/app --squash --delete-branch" },
+    mqGh,
+    undefined,
+    spyJudge,
+  )
+  expect(mqExec.ok).toBe(true)
+  expect(graphqlCalls).toBe(1)
+  const mergeCall = mqCalls.find((a) => a[0] === "pr" && a[1] === "merge")
+  expect(mergeCall).toEqual(["pr", "merge", "412", "-R", "acme/app", "--squash"])
 
   // (c) gh pr merge ... when mergeable is "CONFLICTING" refuses before question/elicit
   const conflictGh: Gh = (args) => {
@@ -907,10 +940,86 @@ test("preflights refuse before asking: empty pending_deployments, --delete-branc
   expect(elicited).toBe(0)
   expect(judgeCalls).toBe(0)
 
+  // (d) environment_ids[] mismatch refuses before asking Alex
+  const envMismatchGh: Gh = (args) => {
+    const endpoint = args[0] === "api" ? args.slice(1).find((a) => a.startsWith("repos/")) ?? "" : ""
+    if (args[0] === "api" && endpoint === "repos/acme/infra/actions/runs/9001/pending_deployments") {
+      return { code: 0, stdout: JSON.stringify([{ environment: { id: 12, name: "prod" } }]), stderr: "" }
+    }
+    return { code: 0, stdout: "{}", stderr: "" }
+  }
+  const envMismatchOut = await approveCommand(
+    makeElicitServer(() => {
+      elicited++
+    }),
+    db,
+    { session: "s1", command: "gh api repos/acme/infra/actions/runs/9001/pending_deployments -f state=approved -F 'environment_ids[]=99'" },
+    envMismatchGh,
+    undefined,
+    spyJudge,
+  )
+  expect(envMismatchOut.ok).toBe(false)
+  expect(envMismatchOut.needs_question).toBeUndefined()
+  expect(envMismatchOut.message).toBe("Refused: environment_id(s) 99 are not pending on run 9001. Pending: 12 (prod).")
+  expect(elicited).toBe(0)
+  expect(judgeCalls).toBe(0)
+
+  // (e) pending_deployments becoming empty between approval and execution skips POST cleanly
+  let pendingChecks = 0
+  let postCalls = 0
+  const raceGh: Gh = (args) => {
+    const endpoint = args[0] === "api" ? args.slice(1).find((a) => a.startsWith("repos/")) ?? "" : ""
+    if (args[0] === "api" && endpoint === "repos/acme/infra/actions/runs/9001/pending_deployments") {
+      if (args.includes("-f") || args.includes("-F")) {
+        postCalls++
+        return { code: 1, stdout: "", stderr: "HTTP 422: should not have fired POST" }
+      }
+      pendingChecks++
+      return {
+        code: 0,
+        stdout: pendingChecks === 1 ? JSON.stringify([{ environment: { id: 12, name: "prod" } }]) : "[]",
+        stderr: "",
+      }
+    }
+    if (args[0] === "api" && endpoint === "repos/acme/infra/actions/runs/9001") {
+      return { code: 0, stdout: JSON.stringify({ head_branch: "main", head_sha: "abc1234", pull_requests: [88] }), stderr: "" }
+    }
+    if (args[0] === "pr" && args[1] === "view") {
+      return { code: 0, stdout: JSON.stringify({ title: "Deploy prod", files: [{ path: "infra/s3.tf" }] }), stderr: "" }
+    }
+    if (args[0] === "api" && endpoint === "repos/acme/infra/actions/runs/9001/jobs") {
+      return { code: 0, stdout: JSON.stringify({ jobs: [{ id: 301, name: "deploy production", conclusion: "success" }] }), stderr: "" }
+    }
+    if (args[0] === "api" && endpoint === "repos/acme/infra/actions/jobs/301/logs") {
+      return { code: 0, stdout: "Rolling out...\n", stderr: "" }
+    }
+    return { code: 0, stdout: "{}", stderr: "" }
+  }
+  const raceOut = await approveCommand(
+    makeElicitServer(() => {
+      elicited++
+    }),
+    db,
+    { session: "s1", command: "gh api repos/acme/infra/actions/runs/9001/pending_deployments -f state=approved -F 'environment_ids[]=12'" },
+    raceGh,
+    undefined,
+    spyJudge,
+  )
+  expect(raceOut.ok).toBe(false)
+  expect(raceOut.message).toBe(
+    "No pending deployment requests remain on run 9001 (already approved, rejected, or cancelled while waiting for confirmation).",
+  )
+  expect(elicited).toBe(1)
+  expect(pendingChecks).toBe(2)
+  expect(postCalls).toBe(0)
+
+  const allDeployRows = gateRows("deploy.gate")
+  expect(allDeployRows.some((r) => r.outcome === "deny" && r.data.env_mismatch === true)).toBe(true)
+
   const ciRows = gateRows("ci.gate")
   expect(ciRows).toHaveLength(2)
-  expect(ciRows[0]!.outcome).toBe("deny")
-  expect(ciRows[0]!.data).toMatchObject({ pr: 412, repo: "acme/app", decision: "refuse", merge_queue_delete_branch: true })
+  expect(ciRows[0]!.outcome).toBe("allow")
+  expect(ciRows[0]!.data).toMatchObject({ pr: 412, repo: "acme/app", decision: "strip", merge_queue_delete_branch_stripped: true })
   expect(ciRows[1]!.outcome).toBe("deny")
   expect(ciRows[1]!.data).toMatchObject({ pr: 413, repo: "acme/app", decision: "refuse", conflicting: true })
   expect(verifyChain(db).ok).toBe(true)

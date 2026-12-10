@@ -512,6 +512,92 @@ function parseGhArgs(args: string[]): ParsedGhArgs {
   return { repo, prSubcmd, prTarget, flags }
 }
 
+function formatCommand(argv: string[]): string {
+  return argv
+    .map((tok) => {
+      if (tok === "" || /[\s'"]/.test(tok)) {
+        return tok.includes("'") ? `"${tok.replace(/"/g, '\\"')}"` : `'${tok}'`
+      }
+      return tok
+    })
+    .join(" ")
+}
+
+export function stripDeleteBranch(args: string[]): string[] {
+  if (args[0] !== "pr") return [...args]
+  const out: string[] = ["pr"]
+  let i = 1
+  for (; i < args.length; i++) {
+    const a = args[i]!
+    out.push(a)
+    if (a === "--") return [...out, ...args.slice(i + 1)]
+    const m = matchRepoArg(args, i)
+    if (m) {
+      if (m.nextIdx > i && args[i + 1] !== undefined) out.push(args[++i]!)
+      continue
+    }
+    if (a === "-h" || a === "--help" || a.startsWith("--help=") || a.startsWith("-h=")) continue
+    if (a.startsWith("-")) {
+      if (/^-h+R/.test(a)) {
+        const rest = a.slice(a.indexOf("R") + 1)
+        if (!rest && args[i + 1] !== undefined) out.push(args[++i]!)
+        continue
+      }
+      return [...out, ...args.slice(i + 1)]
+    }
+    if (a !== "merge") return [...out, ...args.slice(i + 1)]
+    i++
+    break
+  }
+
+  let afterDoubleDash = false
+  for (; i < args.length; i++) {
+    const a = args[i]!
+    if (!afterDoubleDash && a === "--") {
+      afterDoubleDash = true
+      out.push(a)
+      continue
+    }
+    if (afterDoubleDash || !a.startsWith("-") || a === "-") {
+      out.push(a)
+      continue
+    }
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=")
+      const name = eq === -1 ? a : a.slice(0, eq)
+      if (name === "--delete-branch") continue
+      out.push(a)
+      if (eq === -1 && PR_MERGE_SPEC.valueLong.has(name) && i + 1 < args.length) {
+        out.push(args[++i]!)
+      }
+      continue
+    }
+    const s = a.slice(1)
+    let kept = ""
+    let consumeNext = false
+    for (let j = 0; j < s.length; j++) {
+      const ch = s[j]!
+      if (PR_MERGE_SPEC.valueShort.has(ch)) {
+        kept += s.slice(j)
+        if (j === s.length - 1 && i + 1 < args.length) consumeNext = true
+        break
+      }
+      if (ch === "d") {
+        if (s[j + 1] === "=") break
+        continue
+      }
+      kept += ch
+      if (s[j + 1] === "=") {
+        kept += s.slice(j + 1)
+        break
+      }
+    }
+    if (kept.length > 0) out.push(`-${kept}`)
+    if (consumeNext) out.push(args[++i]!)
+  }
+  return out
+}
+
 function formatGhCommand(args: string[], parsed: ParsedGhArgs, repo: string | null): string {
   const effectiveRepo = repo ?? parsed.repo
   if (args[0] === "pr" && parsed.prSubcmd === "merge") {
@@ -650,10 +736,11 @@ const IAC_JOB_RE = /tofu|terraform|plan/i
 const LOG_EXPIRED_RE = /BlobNotFound|\b(?:404|410)\b/i
 
 type GateEvent = "ci.gate" | "deploy.gate" | "review.gate"
+type StripDeleteBranchInfo = { baseBranch: string; pr: number; repo: string }
 type CiGateResult =
-  | { kind: "green" }
+  | { kind: "green"; stripDeleteBranch?: StripDeleteBranchInfo }
   | { kind: "refuse"; message: string }
-  | { kind: "warn"; line: string }
+  | { kind: "warn"; line: string; stripDeleteBranch?: StripDeleteBranchInfo }
 
 function cleanLine(s: string): string {
   return s.replace(CTRL_OR_BIDI, " ").replace(/\s+/g, " ").trim()
@@ -836,6 +923,7 @@ async function checkMergeCi(
     recordGate(db, session, "ci.gate", "refuse", { pr, repo, failing: [], pending: [], none: false, p: null, conflicting: true }, msg)
     return { kind: "refuse", message: msg }
   }
+  let stripInfo: StripDeleteBranchInfo | undefined
   if (deleteBranch && repo) {
     const parts = repo.split("/")
     const owner = parts[0]
@@ -859,25 +947,18 @@ async function checkMergeCi(
         run,
       ) as { data?: { repository?: { mergeQueue?: { id?: unknown } | null } } } | null
       if (mq?.data?.repository?.mergeQueue?.id) {
-        const msg = `Refused: cannot use --delete-branch (-d) on ${repo} because a merge queue is enabled on ${baseBranch}. Re-run approve_command without -d/--delete-branch.`
-        recordGate(
-          db,
-          session,
-          "ci.gate",
-          "refuse",
-          { pr, repo, failing: [], pending: [], none: false, p: null, merge_queue_delete_branch: true },
-          msg,
-        )
-        return { kind: "refuse", message: msg }
+        stripInfo = { baseBranch, pr, repo }
       }
     }
   }
+  const withStrip = (res: CiGateResult): CiGateResult =>
+    stripInfo && res.kind !== "refuse" ? { ...res, stripDeleteBranch: stripInfo } : res
   const checks = parseChecks(safeRunGh(repo, ["pr", "checks", prTarget, ...repoFlags, "--json", "name,state,bucket,workflow"], run))
   if (checks === null) {
     recordGate(db, session, "ci.gate", "unsure", { pr, repo, failing: [], pending: [], none: false, p: null, unknown: true })
-    return { kind: "warn", line: "CI: state unknown, Jev unsure (n/a): check before you tap Yes" }
+    return withStrip({ kind: "warn", line: "CI: state unknown, Jev unsure (n/a): check before you tap Yes" })
   }
-  if (checks.length > 0 && checks.every((c) => c.bucket === "pass" || c.bucket === "skipping")) return { kind: "green" }
+  if (checks.length > 0 && checks.every((c) => c.bucket === "pass" || c.bucket === "skipping")) return withStrip({ kind: "green" })
 
   const { failing, pending, workflows, none } = summarizeChecks(checks)
   const allNames = [...failing, ...pending]
@@ -885,34 +966,45 @@ async function checkMergeCi(
   const meta = parsePrMeta(safeRunGh(repo, ["pr", "view", prTarget, ...repoFlags, "--json", "title,files"], run))
   if (!meta) {
     recordGate(db, session, "ci.gate", "unsure", { pr, repo, failing, pending, none, p: null, unknown: true })
-    return { kind: "warn", line: `CI: ${ciSummary}, Jev unsure (n/a): check before you tap Yes` }
+    return withStrip({ kind: "warn", line: `CI: ${ciSummary}, Jev unsure (n/a): check before you tap Yes` })
   }
 
   const state = JSON.stringify({ title: meta.title, failing, pending, ...(workflows.length ? { workflows } : {}), no_checks_ran: none, files: meta.files })
   const label = allNames.length > 0 ? formatCheckNames(allNames) : "no checks ran"
-  return evalGateBand(db, session, "ci.gate", CI_MATTERS_Q, CI_FACTORS, state, runJudge, { pr, repo, failing, pending, none }, "unrelated", {
-    refuse: (p) => `Refused: CI ${label} covers this change (Jev ${p.toFixed(2)}). Fix it or wait for green, then ask again.`,
-    pass: (p) => `CI: ${ciSummary}, Jev: unrelated to this change (${p.toFixed(2)})`,
-    unsure: (s) => `CI: ${ciSummary}, Jev unsure (${s}): check before you tap Yes`,
-  })
+  return withStrip(
+    await evalGateBand(db, session, "ci.gate", CI_MATTERS_Q, CI_FACTORS, state, runJudge, { pr, repo, failing, pending, none }, "unrelated", {
+      refuse: (p) => `Refused: CI ${label} covers this change (Jev ${p.toFixed(2)}). Fix it or wait for green, then ask again.`,
+      pass: (p) => `CI: ${ciSummary}, Jev: unrelated to this change (${p.toFixed(2)})`,
+      unsure: (s) => `CI: ${ciSummary}, Jev unsure (${s}): check before you tap Yes`,
+    }),
+  )
 }
 
-function parseDeployApproval(args: string[]): { repo: string; runId: string } | null {
+function parseDeployApproval(args: string[]): { repo: string; runId: string; environmentIds: string[] } | null {
   let method: string | null = null
   let state: string | null = null
+  const environmentIds: string[] = []
+  const parseField = (v: string | undefined) => {
+    if (!v) return
+    if (v.startsWith("state=")) state = v.slice(6)
+    else if (v.startsWith("environment_ids[]=")) {
+      const id = v.slice("environment_ids[]=".length).trim()
+      if (id) environmentIds.push(id)
+    }
+  }
   for (let i = 1; i < args.length; i++) {
     const a = args[i]!
     if (a === "--") break
     const mm = /^(?:-X=?|--method=)(.+)$/.exec(a)
     if (a === "-X" || a === "--method") { if (args[++i]) method = args[i]!.toUpperCase() }
     else if (mm) method = mm[1]!.toUpperCase()
-    else if (a === "-f" || a === "-F" || a === "--field" || a === "--raw-field") { const v = args[++i]; if (v?.startsWith("state=")) state = v.slice(6) }
-    else if (/^(?:-[fF]=?|--(?:raw-)?field=)/.test(a)) { const v = a.replace(/^(?:-[fF]=?|--(?:raw-)?field=)/, ""); if (v.startsWith("state=")) state = v.slice(6) }
+    else if (a === "-f" || a === "-F" || a === "--field" || a === "--raw-field") parseField(args[++i])
+    else if (/^(?:-[fF]=?|--(?:raw-)?field=)/.test(a)) parseField(a.replace(/^(?:-[fF]=?|--(?:raw-)?field=)/, ""))
     else if (a.startsWith("-") && !a.includes("=") && API_VALUE_FLAGS.has(a)) i++
   }
   if ((method ?? "POST") !== "POST" || state?.toLowerCase() !== "approved") return null
   const m = PENDING_DEPLOY_RE.exec(firstPositional(args, 1, API_VALUE_FLAGS) ?? "")
-  return m ? { repo: m[1]!, runId: m[2]! } : null
+  return m ? { repo: m[1]!, runId: m[2]!, environmentIds } : null
 }
 
 async function checkDeployApproval(
@@ -922,6 +1014,7 @@ async function checkDeployApproval(
   runId: string,
   run: Gh,
   runJudge: typeof judge,
+  requestedEnvIds: string[] = [],
 ): Promise<CiGateResult> {
   const runIdNum = Number.parseInt(runId, 10)
   const pending = ghJson(repo, ["api", `repos/${repo}/actions/runs/${runId}/pending_deployments`], run)
@@ -936,6 +1029,41 @@ async function checkDeployApproval(
       msg,
     )
     return { kind: "refuse", message: msg }
+  }
+  if (Array.isArray(pending) && pending.length > 0 && requestedEnvIds.length > 0) {
+    const pendingEnvs = pending
+      .map((p: any) => ({
+        id: p?.environment?.id != null ? String(p.environment.id) : null,
+        name: typeof p?.environment?.name === "string" && p.environment.name ? cleanLine(p.environment.name) : null,
+      }))
+      .filter((e): e is { id: string; name: string | null } => e.id !== null)
+    if (pendingEnvs.length > 0) {
+      const pendingIds = new Set(pendingEnvs.map((e) => e.id))
+      const missing = requestedEnvIds.filter((id) => !pendingIds.has(id))
+      if (missing.length > 0) {
+        const pendingList = pendingEnvs.map((e) => (e.name ? `${e.id} (${e.name})` : e.id)).join(", ")
+        const msg = `Refused: environment_id(s) ${missing.join(", ")} are not pending on run ${runId}. Pending: ${pendingList}.`
+        recordGate(
+          db,
+          session,
+          "deploy.gate",
+          "refuse",
+          {
+            repo,
+            run_id: runIdNum,
+            pr: null,
+            plan_summary: null,
+            plan_lines: 0,
+            p: null,
+            env_mismatch: true,
+            requested_env_ids: requestedEnvIds,
+            pending_env_ids: pendingEnvs.map((e) => e.id),
+          },
+          msg,
+        )
+        return { kind: "refuse", message: msg }
+      }
+    }
   }
   const info = ghJson(repo, ["api", `repos/${repo}/actions/runs/${runId}`, "--jq", "{head_branch,head_sha,pull_requests:[.pull_requests[].number]}"], run) as { head_branch?: unknown; head_sha?: unknown; pull_requests?: unknown[] } | null
   const headBranch = typeof info?.head_branch === "string" && info.head_branch ? cleanLine(info.head_branch) : null
@@ -1096,7 +1224,7 @@ async function runApprovalGate(
   }
   if (args[0] === "api") {
     const deploy = parseDeployApproval(args)
-    if (deploy) return checkDeployApproval(db, session, deploy.repo, deploy.runId, run, runJudge)
+    if (deploy) return checkDeployApproval(db, session, deploy.repo, deploy.runId, run, runJudge, deploy.environmentIds)
   }
   return { kind: "green" }
 }
@@ -1179,6 +1307,15 @@ export async function approveCommand(
   let gh: ParsedGhArgs | null = null
   let isGit = false
 
+  const buildGhMessage = (ghArgs: string[], parsedGh: ParsedGhArgs, effectiveRepo: string | null, cmdTrimmed: string): string => {
+    const reading = formatGhCommand(ghArgs, parsedGh, effectiveRepo)
+    // Hosts fold long messages (Claude Code shows the first lines, then "+N more"), so the short reading of what
+    // will happen comes first and the verbatim command right under it.
+    // A command with no special reading falls back to "gh <subcommand>", which only repeats the command line: skip it.
+    const head = reading.startsWith("gh ") ? "" : `${reading}\n\n`
+    return `${head}${cmdTrimmed}`
+  }
+
   if (tok.argv[0] === "gh") {
     const parsed = parseGhCommand(a.command)
     if (!parsed.ok) return { ok: false, message: `Refused: ${parsed.reason}.` }
@@ -1194,12 +1331,7 @@ export async function approveCommand(
     }
     gh = parseGhArgs(args)
     repo = gh.repo
-    const reading = formatGhCommand(args, gh, repo)
-    // Hosts fold long messages (Claude Code shows the first lines, then "+N more"), so the short reading of what
-    // will happen comes first and the verbatim command right under it.
-    // A command with no special reading falls back to "gh <subcommand>", which only repeats the command line: skip it.
-    const head = reading.startsWith("gh ") ? "" : `${reading}\n\n`
-    message = `${head}${trimmed}`
+    message = buildGhMessage(args, gh, repo, trimmed)
   } else if (tok.argv[0] === "git") {
     const parsed = parseGitCommand(a.command)
     if (!parsed.ok) return { ok: false, message: `Refused: ${parsed.reason}.` }
@@ -1223,16 +1355,57 @@ export async function approveCommand(
     const base = why ? `Why: ${why}\n\n${m}` : m // a blank line between blocks, so each reads apart
     return multiMergeLine ? `${multiMergeLine}\n\n${base}` : base
   }
+  const applyStrip = (info: StripDeleteBranchInfo): string => {
+    args = stripDeleteBranch(args)
+    argv = ["gh", ...args]
+    trimmed = formatCommand(argv)
+    gh = parseGhArgs(args)
+    repo = gh.repo
+    message = buildGhMessage(args, gh, repo, trimmed)
+    recordGate(db, a.session, "ci.gate", "strip", {
+      pr: info.pr,
+      repo: info.repo,
+      base_branch: info.baseBranch,
+      merge_queue_delete_branch_stripped: true,
+    })
+    return `Note: stripped --delete-branch (merge queue enabled on ${info.baseBranch}).`
+  }
+
   let approvedMessage = withWhy(message)
   let tokenId: string | undefined
   const clientName = server?.getClientVersion()?.name
   if (questionToolClient(clientName)) {
-    const target = `cmd ${trimmed}`
-    const token = holds(db, { kind: "merge", session: a.session, target })
-    if (!token || !consume(db, token)) {
+    let target = `cmd ${trimmed}`
+    let token = holds(db, { kind: "merge", session: a.session, target })
+    let consumed = token ? consume(db, token) : false
+    if (!consumed && isMerge && gh?.flags.has("--delete-branch")) {
+      const strippedArgs = stripDeleteBranch(args)
+      const strippedArgv = ["gh", ...strippedArgs]
+      const strippedTrimmed = formatCommand(strippedArgv)
+      const strippedTarget = `cmd ${strippedTrimmed}`
+      const strippedToken = holds(db, { kind: "merge", session: a.session, target: strippedTarget })
+      if (strippedToken && consume(db, strippedToken)) {
+        token = strippedToken
+        consumed = true
+        args = strippedArgs
+        argv = strippedArgv
+        trimmed = strippedTrimmed
+        gh = parseGhArgs(args)
+        repo = gh.repo
+        message = buildGhMessage(args, gh, repo, trimmed)
+        approvedMessage = withWhy(message)
+        target = strippedTarget
+      }
+    }
+    if (!consumed) {
       if (!isGit) {
         const gate = await runApprovalGate(db, a.session, args, gh, repo, run, runJudge)
         if (gate.kind === "refuse") return { ok: false, message: gate.message }
+        if (gate.stripDeleteBranch) {
+          const note = applyStrip(gate.stripDeleteBranch)
+          target = `cmd ${trimmed}`
+          message = `${note}\n\n${message}`
+        }
         if (gate.kind === "warn") message = `${gate.line}\n\n${message}`
       }
       const claude = /^claude/i.test(clientName ?? "")
@@ -1252,11 +1425,15 @@ export async function approveCommand(
           : "Pass `questions` verbatim to the question tool, then call approve_command again with the same command.",
       })
     }
-    tokenId = token
+    tokenId = token!
   } else {
     if (!isGit) {
       const gate = await runApprovalGate(db, a.session, args, gh, repo, run, runJudge)
       if (gate.kind === "refuse") return { ok: false, message: gate.message }
+      if (gate.stripDeleteBranch) {
+        const note = applyStrip(gate.stripDeleteBranch)
+        message = `${note}\n\n${message}`
+      }
       if (gate.kind === "warn") message = `${gate.line}\n\n${message}`
     }
     const res = await elicitConfirm(server, withWhy(message), "Yes, run it")
@@ -1304,6 +1481,30 @@ export async function approveCommand(
       ...(ws ? { workstream_id: ws.id } : {}),
     },
   })
+
+  if (!isGit && args[0] === "api") {
+    const deploy = parseDeployApproval(args)
+    if (deploy) {
+      const pendingNow = ghJson(deploy.repo, ["api", `repos/${deploy.repo}/actions/runs/${deploy.runId}/pending_deployments`], run)
+      if (Array.isArray(pendingNow) && pendingNow.length === 0) {
+        const msg = `No pending deployment requests remain on run ${deploy.runId} (already approved, rejected, or cancelled while waiting for confirmation).`
+        append(db, {
+          session_id: a.session,
+          event: "command.skipped",
+          outcome: "deny",
+          reason: msg,
+          data: {
+            command: trimmed,
+            argv,
+            repo: deploy.repo,
+            run_id: Number.parseInt(deploy.runId, 10),
+            no_pending: true,
+          },
+        })
+        return { ok: false, message: msg }
+      }
+    }
+  }
 
   const exec = isGit
     ? { user: null, r: runGit(args) }

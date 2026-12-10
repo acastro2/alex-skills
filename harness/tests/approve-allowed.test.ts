@@ -24,7 +24,12 @@ afterEach(() => {
 
 test("approve_command refuses gh commands the shell allows, and still gates a merge", async () => {
   const ran: string[][] = []
-  const run = (args: string[]) => (args[1] === "checks" ? { code: 0, stdout: JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass" }]), stderr: "" } : (ran.push(args), { code: 0, stdout: "", stderr: "" }))
+  const run = (args: string[]) =>
+    args[1] === "checks"
+      ? { code: 0, stdout: JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass" }]), stderr: "" }
+      : args[1] === "view"
+        ? { code: 0, stdout: JSON.stringify({ mergeable: "MERGEABLE", baseRefName: "main" }), stderr: "" }
+        : (ran.push(args), { code: 0, stdout: "", stderr: "" })
   const create = await approveCommand(undefined, db, { session: "s1", command: "gh pr create -R a/b --base main --head x --title t --body-file /tmp/f" }, run as never)
   expect(create.ok).toBe(false)
   expect(create.message).toStartWith("Not needed")
