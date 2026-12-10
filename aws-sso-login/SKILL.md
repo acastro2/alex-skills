@@ -44,3 +44,7 @@ When Entra ID already has an active session in Mac Edge, approval finishes with 
 - `browse status --json` must report `connected: true` and `extension.browserConnected: true`. If not, follow its `nextStep` before retrying.
 - Never print, log, or inspect cached SSO tokens or access keys.
 - Run one login at a time because `browse` drives one shared browser relay.
+
+## Linux callers and the relay PID check
+
+The browse relay runs on the Mac and stops any call whose caller PID it cannot find there ("The client that called this (process N) exited"). A Linux PID never exists on the Mac, so on Linux `scripts/login.ts` runs every `browse` call as `unshare -Urpf browse ...`: in a new PID namespace the caller is PID 1, which is launchd on the Mac. Added 2026-12-10 by Alex Castro after every agent login on the Linux host failed. Needs unprivileged user namespaces (`unshare -Ur true` must exit 0). For a one-off browse call from a Linux shell, use the same form: `unshare -Urpf ~/.local/bin/browse snapshot --tab <id>`.

@@ -190,11 +190,18 @@ function resolveTarget(opts: CliOptions, cfg: AwsConfig): {
   };
 }
 
+// The browse relay runs on the Mac and stops a call when it cannot find the caller's PID there.
+// A Linux PID never exists on the Mac, so run browse in a new PID namespace: its PID is 1,
+// which is launchd on the Mac and always alive. Needs unprivileged user namespaces (unshare -Ur).
+const BROWSE_PREFIX: string[] =
+  process.platform === "linux" && Bun.which("unshare") ? ["unshare", "-Urpf"] : [];
+
 async function runCapture(cmd: string[], stdinText?: string): Promise<{
   exitCode: number;
   stdout: string;
   stderr: string;
 }> {
+  if (cmd[0] === "browse") cmd = [...BROWSE_PREFIX, ...cmd];
   const proc = Bun.spawn(cmd, {
     stdin: stdinText !== undefined ? new Blob([stdinText]) : "ignore",
     stdout: "pipe",
