@@ -11,7 +11,23 @@ import { digestOf, type Bundle, type Rerun, type Verdict, type Verified } from "
 const TIMEOUT_MS = 10 * 60 * 1000
 const TAIL_LINES = 40
 
-export const TEST_GLOBS = ["tests/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*", "**/test_*.py", "**/*_test.*", "**/conftest.py"]
+// Keep in sync with the `general` deny list in ~/.config/opencode/opencode.jsonc.
+export const TEST_GLOBS = [
+  "tests/**",
+  "**/tests/**",
+  "test/**",
+  "**/test/**",
+  "**/__tests__/**",
+  "**/testdata/**",
+  "**/e2e/**",
+  "**/__snapshots__/**",
+  "**/*.test.*",
+  "**/*.spec.*",
+  "**/test_*.py",
+  "**/*_test.*",
+  "**/conftest.py",
+  "**/*.tftest.hcl",
+]
 
 export interface VerifyOpts {
   session: string
@@ -300,18 +316,24 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
     return store(db, o, head, "green", did, { clean, reruns: [], verdict: "green", reason: "docs only" })
 
   let restore: string[] = []
+  let drop: string[] = []
   if (base) {
     const globs = o.testGlobs?.length ? o.testGlobs : TEST_GLOBS
     const baseTests = filesAt(o.cwd, base, globs)
-    const all = new Set([...baseTests, ...filesAt(o.cwd, head, globs)])
+    const headTests = filesAt(o.cwd, head, globs)
+    const baseSet = new Set(baseTests)
+    const all = new Set([...baseTests, ...headTests])
     for (const f of [...all].sort()) {
       const h = { base: blob(o.cwd, base, f), head: blob(o.cwd, head, f) }
       did.test_hashes[f] = h
       if (h.base !== h.head) did.tests_changed.push(f)
     }
-    // Restore base tests only when the caller asks for anti-cheat restore (worker verify passes testGlobs);
-    // keep the worker's version of files explicitly declared under TESTS-CHANGED.
-    if (o.testGlobs?.length) restore = baseTests.filter((f) => !intended.has(f))
+    // Restore base tests and drop undeclared worker-added tests only when the caller asks for anti-cheat restore
+    // (worker verify passes testGlobs); keep the worker's version of files explicitly declared under TESTS-CHANGED.
+    if (o.testGlobs?.length) {
+      restore = baseTests.filter((f) => !intended.has(f))
+      drop = headTests.filter((f) => !baseSet.has(f) && !intended.has(f))
+    }
   }
 
   const tmp = mkdtempSync(join(tmpdir(), "harness-verify-"))
@@ -320,6 +342,7 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
   try {
     gitOk(o.cwd, "worktree", "add", "--detach", wt, head)
     if (base && restore.length) gitOk(wt, "checkout", base, "--", ...restore)
+    for (const f of drop) rmSync(join(wt, f), { force: true })
     linkDeps(o.cwd, wt)
     const commands = [...o.commands]
     const committed = repoVerify(wt)

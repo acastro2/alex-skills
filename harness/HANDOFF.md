@@ -2,6 +2,11 @@
 
 Updated: 2026-12-11, `main` `82df46a` (PRs #41, #44), applied live as `764db831` (apply `01M9JXMF1M4ZQAF33AGR74Z9QN`)
 
+## 2026-12-11: verify drops undeclared new test files (`verify-drops-new-tests`)
+
+- **What changed:** Unified `TEST_GLOBS` in `harness/src/proof/verify.ts` (re-exported by `harness/src/policies/worker.ts`) to match the `general` deny list in `~/.config/opencode/opencode.jsonc`. `verify()` now drops test files present at head but absent at base during worker re-runs unless declared in `testsIntended` (`TESTS-CHANGED:`). `summaryOf()` reports `Tests changed by worker:` (up to 5 paths) when non-empty and omits `VERIFIER_NEXT` for `docs only` bundles. `spawn.ts` contract text now states workers run tests freely and never write or edit test files.
+- **State:** Committed on branch `verify-drops-new-tests` (not pushed or applied live yet).
+
 ## 2026-12-11: security hardening is live
 
 - **State:** PR https://github.com/acastro2/alex-skills/pull/41 merged as `23d97a4`. Harness change `764db831` applied: `readlink -f ~/.local/state/harness/current` ends in `applied/764db831...`. The main checkout `~/.agents/skills` is at `23d97a4`, so the skill-script fixes are live too.

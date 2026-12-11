@@ -6,11 +6,11 @@ import { readWorkerSessionMetrics } from "../cost/usage.ts"
 import { openLedger } from "../ledger/db.ts"
 import { append } from "../ledger/journal.ts"
 import { seed } from "../ledger/registry.ts"
-import { parseWorkerAcceptance, TEST_GLOBS } from "../policies/worker.ts"
+import { parseWorkerAcceptance } from "../policies/worker.ts"
 import { deliver } from "../waker/deliver.ts"
 import type { HostTool } from "../types.ts"
 import { prBody, type Bundle } from "./bundle.ts"
-import { verify } from "./verify.ts"
+import { TEST_GLOBS, verify } from "./verify.ts"
 
 interface Worker {
   id: string
@@ -21,11 +21,17 @@ interface Worker {
   acceptance: string | null
 }
 
-// 6 lines for the parent: who, verdict, head, acceptance result, bundle, known gaps. All from prBody.
+// Short verdict summary for the parent: who, verdict, head, acceptance result, bundle, known gaps,
+// plus optional test-change and verifier-nudge lines.
 export function summaryOf(workerId: string, b: Bundle): string {
   const body = prBody(b).split("\n")
   const line = (p: string) => body.find((l) => l.startsWith(p)) ?? `${p} none`
   const failed = b.verified.reruns.filter((r) => r.exit !== 0)
+  const testsChanged: string[] = Array.isArray(b.did?.tests_changed) ? b.did.tests_changed : []
+  const testsLine =
+    testsChanged.length > 0
+      ? `Tests changed by worker: ${testsChanged.slice(0, 5).join(", ")}${testsChanged.length > 5 ? ` (+${testsChanged.length - 5} more)` : ""}`
+      : null
   return [
     `Harness verified worker ${workerId}.`,
     line("Verdict:"),
@@ -33,7 +39,8 @@ export function summaryOf(workerId: string, b: Bundle): string {
     `Acceptance: ${b.verified.reruns.length} command(s), ${failed.length} failed${failed.length ? ` (${failed.map((r) => r.command).join("; ").slice(0, 120)})` : ""}`,
     line("Bundle:"),
     line("Known gaps:"),
-    ...(b.verdict === "green" ? [VERIFIER_NEXT] : []),
+    ...(testsLine ? [testsLine] : []),
+    ...(b.verdict === "green" && b.verified.reason !== "docs only" ? [VERIFIER_NEXT] : []),
   ].join("\n")
 }
 
