@@ -96,6 +96,7 @@ Flags, defaults and return shapes are authoritative in
 
 `m365 request <path>` sends a Graph GET request for fields the named commands omit.
 The method is fixed; pass only the path, for example `m365 --json request /me`.
+Only relative paths (starting with a single `/`) and `https://graph.microsoft.com` URLs are allowed; other hosts, `http://`, userinfo URLs, and `//` paths fail with `invalid_url`.
 
 ## What not to do
 

@@ -96,3 +96,30 @@ def test_make_session_carries_the_cached_cookies() -> None:
     cookie_auth.save_cookies("sharepoint", SITE, COOKIES)
     session = cookie_auth.make_session("sharepoint", SITE)
     assert session.cookies.get("FedAuth") == "secret-a"
+
+
+@pytest.mark.parametrize(
+    "site,cookies,should_allow",
+    [
+        (SITE, {"FedAuth": {"value": "a", "domain": "example.internal", "path": "/", "secure": True},
+                "rtFa": {"value": "b", "domain": ".example.internal", "path": "/", "secure": True}}, True),
+        ("https://sub.example.internal/app",
+         {"FedAuth": {"value": "a", "domain": ".example.internal", "path": "/"},
+          "rtFa": {"value": "b", "domain": "sub.example.internal", "path": "/"}}, True),
+        (SITE, {"FedAuth": {"value": "a", "domain": "example.internal", "path": "/"},
+                "rtFa": {"value": "b", "domain": "", "path": "/"}}, False),
+        (SITE, {"FedAuth": {"value": "a", "domain": "other.internal", "path": "/"},
+                "rtFa": {"value": "b", "domain": "example.internal", "path": "/"}}, False),
+    ],
+)
+def test_make_session_enforces_secure_and_domain_scope(site, cookies, should_allow) -> None:
+    pytest.importorskip("requests")
+    cookie_auth.save_cookies("sharepoint", site, cookies)
+    if should_allow:
+        session = cookie_auth.make_session("sharepoint", site)
+        jar = list(session.cookies)
+        assert len(jar) == 2
+        assert all(c.secure for c in jar)
+    else:
+        with pytest.raises(ValueError):
+            cookie_auth.make_session("sharepoint", site)

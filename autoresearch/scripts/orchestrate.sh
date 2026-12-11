@@ -40,23 +40,26 @@ screen-cmd() {
   # can be checked on its own.
   local scan live unquoted parts
   scan=$(printf '%s' "$cmd" | awk -v sq="'" -v dq='"' -v bs='\\' 'BEGIN { RS = "\001" } {
-    q = ""; a = ""; b = ""; part = ""; parts = ""
+    q = ""; a = ""; b = ""; part = ""; parts = ""; had_q = 0
     for (i = 1; i <= length($0); i++) {
       c = substr($0, i, 1)
-      if (q == sq) { if (c == sq) { q = ""; a = a c; b = b c; parts = parts part "\002"; part = "" } else part = part c; continue }
-      if (c == bs) { i++; a = a "_"; if (q == "") b = b "_"; else part = part c substr($0, i, 1); continue }
-      if (q == dq) { a = a c; if (c == dq) { q = ""; b = b c; parts = parts part "\002"; part = "" } else part = part c; continue }
+      if (q == sq) { if (c == sq) { q = ""; a = a c; b = b c } else part = part c; continue }
+      if (c == bs) { i++; nc = substr($0, i, 1); a = a "_"; if (q == "") { b = b "_"; part = part nc } else part = part c nc; continue }
+      if (q == dq) { a = a c; if (c == dq) { q = ""; b = b c } else part = part c; continue }
       if (c == "$" && substr($0, i + 1, 1) == dq) a = a "`"
-      if (c == sq || c == dq) q = c
+      if (c == sq || c == dq) { q = c; had_q = 1; a = a c; b = b c; continue }
+      if (c ~ /[[:space:];&|()<>]/) { if (had_q) { parts = parts part "\002"; had_q = 0 }; part = "" }
+      else part = part c
       a = a c; b = b c
     }
-    printf "%s\001%s\001%s", a, b, parts part
+    if (had_q) parts = parts part "\002"
+    printf "%s\001%s\001%s", a, b, parts
   }')
   live=${scan%%$'\001'*}
   unquoted=${scan#*$'\001'}
   parts=${unquoted#*$'\001'}
   unquoted=${unquoted%%$'\001'*}
-  if printf '%s' "$live" | grep -qE '`|\$[^"[:space:]]' \
+  if printf '%s' "$live" | grep -qE '`|\$($|[^"[:space:]])' \
     || printf '%s' "$unquoted" | grep -qE '\{[^[:space:]{}]*(,|\.\.)[^[:space:]{}]*\}'; then
     echo "refuse"; return 1
   fi

@@ -162,16 +162,18 @@ export default {
       if (!sessionID) return { parent: null, agent: null }
       const hit = metas.get(sessionID)
       if (hit) return hit
-      let parent: string | null = null
-      let agent: string | null = null
       try {
         const info = await ctx.session.get({ sessionID })
-        parent = info?.parentID ?? info?.parentSessionID ?? info?.parent?.id ?? null
-        agent = typeof info?.agent === "string" && info.agent ? info.agent : null
-      } catch {}
-      const meta = { parent, agent }
-      metas.set(sessionID, meta)
-      return meta
+        if (!info) return { parent: null, agent: null }
+        const meta = {
+          parent: info.parentID ?? info.parentSessionID ?? info.parent?.id ?? null,
+          agent: typeof info.agent === "string" && info.agent ? info.agent : null,
+        }
+        metas.set(sessionID, meta)
+        return meta
+      } catch {
+        return { parent: null, agent: null }
+      }
     }
 
     async function ask(name: EventName, data: Record<string, unknown>, extra: Partial<HarnessEvent> = {}): Promise<Decision> {
@@ -348,24 +350,51 @@ export default {
       if (isPatchTool(e.tool)) return guardRawPatch(e)
       if (!argsHidden(e.tool)) return
       const input = e.input && typeof e.input === "object" ? e.input : {}
-      if (e.tool.startsWith("harness_")) {
-        input.session = e.sessionID // in place, in case the host keeps its own reference
+      if (e.tool.startsWith("harness_") && (input.session === undefined || input.session === null || input.session === "")) {
+        input.session = e.sessionID // fill when omitted; never overwrite a caller-supplied session so guardMcp denies mismatches
         e.input = input
       }
       let d: Decision
       try {
         d = await ask("tool.before", { sessionID: e.sessionID, tool: e.tool, input })
       } catch {
+        await syncCurrent()
         if (e.tool === "execute" && typeof input.code === "string" && input.code.trim()) {
-          await syncCurrent()
-          const { commands, forceWorktree } = activeInspectExecute(input.code)
+          const portMsg = await activeFailureCheck({ tool: "browse", toolName: "mcp:browse:eval", input: { code: input.code }, cwd })
+          if (portMsg !== null) throw new Error(portMsg)
+          const { commands, forceWorktree, pagePort, opaqueTools } = activeInspectExecute(input.code)
+          if (pagePort) throw new Error("The harness page is Alex's. Agents read state through the `harness_status` MCP tool.")
           for (const command of commands) {
             const msg = await activeFailureCheck({ tool: "shell", command, cwd })
             if (msg !== null) throw new Error(msg)
           }
           if (forceWorktree) throw new Error(FORCE_WORKTREE_MSG)
+          if (opaqueTools) throw new Error(opaqueTools)
+          return
         }
-        return // fail open: only the destructive shell rules fail closed, and they run in guardRawShell and evaluate
+        if (e.tool.startsWith("harness_")) {
+          const msg = await activeFailureCheck({ tool: "harness", toolName: `mcp:harness:${e.tool.slice("harness_".length)}`, input, cwd })
+          if (msg !== null) throw new Error(msg)
+          return
+        }
+        if (e.tool === "subagent" || e.tool === "subtask") {
+          const msg = await activeFailureCheck({ tool: "subagent", toolName: e.tool, input, cwd })
+          if (msg !== null) throw new Error(msg)
+          return
+        }
+        if (e.tool.startsWith("browse_")) {
+          const msg = await activeFailureCheck({ tool: "browse", toolName: `mcp:browse:${e.tool.slice("browse_".length)}`, input, cwd })
+          if (msg !== null) throw new Error(msg)
+          return
+        }
+        if (e.tool === "webfetch" || /fetch/i.test(e.tool)) {
+          const sep = e.tool.indexOf("_")
+          const toolName = e.tool === "webfetch" ? "webfetch" : sep > 0 ? `mcp:${e.tool.slice(0, sep)}:${e.tool.slice(sep + 1)}` : e.tool
+          const msg = await activeFailureCheck({ tool: "fetch", toolName, input, cwd })
+          if (msg !== null) throw new Error(msg)
+          return
+        }
+        return
       }
       // OpenCode cannot change the input here; a thrown error stops the call and the agent reads the message.
       if (d.outcome === "deny") throw new Error(d.message ?? "Blocked by the harness.")

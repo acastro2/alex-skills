@@ -153,6 +153,7 @@ test("(a) opencode client: approve_command #1 offers questions, question tool.af
   let elicitCalls = 0
   const fakeGh: Gh = (args) => {
     if (args[0] === "pr" && args[1] === "checks") return { code: 0, stdout: JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass", workflow: "CI" }]), stderr: "" } // the merge CI gate reads checks first; all green
+    if (args[0] === "pr" && args[1] === "view" && /mergeable|headRefOid/.test(args.join(" "))) return { code: 0, stdout: JSON.stringify({ mergeable: "MERGEABLE", baseRefName: "main", headRefOid: "0123456789abcdef0123456789abcdef01234567" }), stderr: "" } // approve_command preflight read (b0b0bb1): mergeable, no conflicts
     calls.push(args)
     if (args[0] === "pr" && args[1] === "view") {
       return { code: 0, stdout: JSON.stringify({ state: "MERGED", autoMergeRequest: null }), stderr: "" }
@@ -200,7 +201,7 @@ test("(a) opencode client: approve_command #1 offers questions, question tool.af
       used_at: number | null
     }[]
     expect(tokens).toHaveLength(1)
-    expect(tokens[0]).toMatchObject({ kind: "merge", target: `cmd ${cmd}`, used_at: null })
+    expect(tokens[0]).toMatchObject({ kind: "merge", target: `cmd ${cmd} [sha:0123456789abcdef0123456789abcdef01234567]`, used_at: null }) // grant bound to the PR head seen at review
     expect(tokens[0]!.expires_at - (t0 + 1)).toBe(ELICIT_GRANT_TTL_MS)
 
     // Replaying the same answer against the same offer_id grants nothing.
@@ -217,7 +218,7 @@ test("(a) opencode client: approve_command #1 offers questions, question tool.af
     expect(r2.ok).toBe(true)
     expect(r2.message).toContain("MERGED")
     expect(calls).toEqual([
-      ["pr", "merge", "5", "-R", "o/r", "--merge", "--admin"],
+      ["pr", "merge", "5", "-R", "o/r", "--merge", "--admin", "--match-head-commit", "0123456789abcdef0123456789abcdef01234567"], // merge only the reviewed head
       ["pr", "view", "5", "-R", "o/r", "--json", "state,autoMergeRequest"],
     ])
 
@@ -262,6 +263,7 @@ test("(a2) claude-code client: approve_command #1 offers AskUserQuestion questio
   let elicitCalls = 0
   const fakeGh: Gh = (args) => {
     if (args[0] === "pr" && args[1] === "checks") return { code: 0, stdout: JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass", workflow: "CI" }]), stderr: "" } // the merge CI gate reads checks first; all green
+    if (args[0] === "pr" && args[1] === "view" && /mergeable|headRefOid/.test(args.join(" "))) return { code: 0, stdout: JSON.stringify({ mergeable: "MERGEABLE", baseRefName: "main", headRefOid: "0123456789abcdef0123456789abcdef01234567" }), stderr: "" } // approve_command preflight read (b0b0bb1): mergeable, no conflicts
     calls.push(args)
     if (args[0] === "pr" && args[1] === "view") {
       return { code: 0, stdout: JSON.stringify({ state: "MERGED", autoMergeRequest: null }), stderr: "" }
@@ -313,7 +315,7 @@ test("(a2) claude-code client: approve_command #1 offers AskUserQuestion questio
       used_at: number | null
     }[]
     expect(tokens).toHaveLength(1)
-    expect(tokens[0]).toMatchObject({ kind: "merge", target: `cmd ${cmd}`, used_at: null })
+    expect(tokens[0]).toMatchObject({ kind: "merge", target: `cmd ${cmd} [sha:0123456789abcdef0123456789abcdef01234567]`, used_at: null }) // grant bound to the PR head seen at review
     expect(tokens[0]!.expires_at - (t0 + 1)).toBe(ELICIT_GRANT_TTL_MS)
 
     // Replaying the same answer against the same offer_id grants nothing.
@@ -330,7 +332,7 @@ test("(a2) claude-code client: approve_command #1 offers AskUserQuestion questio
     expect(r2.ok).toBe(true)
     expect(r2.message).toContain("MERGED")
     expect(calls).toEqual([
-      ["pr", "merge", "5", "-R", "o/r", "--merge", "--admin"],
+      ["pr", "merge", "5", "-R", "o/r", "--merge", "--admin", "--match-head-commit", "0123456789abcdef0123456789abcdef01234567"], // merge only the reviewed head
       ["pr", "view", "5", "-R", "o/r", "--json", "state,autoMergeRequest"],
     ])
 
@@ -375,6 +377,7 @@ test("(b) no grant on No, altered question, altered description, non-root sessio
   const calls: string[][] = []
   const fakeGh: Gh = (args) => {
     if (args[0] === "pr" && args[1] === "checks") return { code: 0, stdout: JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass", workflow: "CI" }]), stderr: "" } // the merge CI gate reads checks first; all green
+    if (args[0] === "pr" && args[1] === "view" && /mergeable|headRefOid/.test(args.join(" "))) return { code: 0, stdout: JSON.stringify({ mergeable: "MERGEABLE", baseRefName: "main", headRefOid: "0123456789abcdef0123456789abcdef01234567" }), stderr: "" } // approve_command preflight read (b0b0bb1): mergeable, no conflicts
     calls.push(args)
     return { code: 0, stdout: "", stderr: "" }
   }
@@ -559,6 +562,7 @@ test("(c) non-OpenCode/non-Claude client still gets elicitation with confirm fie
   const elicited: ElicitParams[] = []
   const fakeGh: Gh = (args) => {
     if (args[0] === "pr" && args[1] === "checks") return { code: 0, stdout: JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass", workflow: "CI" }]), stderr: "" } // the merge CI gate reads checks first; all green
+    if (args[0] === "pr" && args[1] === "view" && /mergeable|headRefOid/.test(args.join(" "))) return { code: 0, stdout: JSON.stringify({ mergeable: "MERGEABLE", baseRefName: "main", headRefOid: "0123456789abcdef0123456789abcdef01234567" }), stderr: "" } // approve_command preflight read (b0b0bb1): mergeable, no conflicts
     if (args[0] === "pr" && args[1] === "view" && args.includes("title,files")) return { code: 0, stdout: JSON.stringify({ title: "Fix", files: [{ path: "a.ts" }] }), stderr: "" } // the review gate reads PR meta
     calls.push(args)
     return { code: 0, stdout: "{}", stderr: "" }

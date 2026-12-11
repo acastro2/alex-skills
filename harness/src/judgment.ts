@@ -1,6 +1,6 @@
 // Judgment module (D52): one Jev call per decision point, a hard timeout, and a keyword fallback.
 // Callers keep the thresholds (0.80) and journal `jev-unavailable` when any answer has source "fallback".
-import { existsSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -29,6 +29,19 @@ function jevPath(): string {
   return process.env.HARNESS_JEV_MCP ?? join(process.env.HOME || homedir(), ".config", "opencode", "bin", "jev-mcp")
 }
 
+// Refuse to spawn jev-mcp unless lstat confirms a regular file (not a symlink) owned by the current user
+// and not writable by group or others.
+export function verifyJevBinary(p: string): void {
+  const st = lstatSync(p)
+  if (!st.isFile()) throw new Error(`jev-mcp is not a regular file: ${p}`)
+  if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+    throw new Error(`jev-mcp is not owned by current user: ${p}`)
+  }
+  if ((st.mode & 0o022) !== 0) {
+    throw new Error(`jev-mcp is group/other writable: ${p}`)
+  }
+}
+
 // Minimal stdio MCP client: newline-delimited JSON-RPC, matched by id.
 async function callJev(
   questions: Record<string, Question>,
@@ -36,7 +49,9 @@ async function callJev(
   deadline: number,
   maxState = STATE_MAX,
 ): Promise<Record<string, { value: number; choice?: string }>> {
-  const child = Bun.spawn([jevPath()], { stdin: "pipe", stdout: "pipe", stderr: "ignore" })
+  const bin = jevPath()
+  verifyJevBinary(bin)
+  const child = Bun.spawn([bin], { stdin: "pipe", stdout: "pipe", stderr: "ignore" })
   const left = () => Math.max(1, deadline - Date.now())
   const pending = new Map<number, (m: any) => void>()
   const failers = new Set<(e: Error) => void>()

@@ -140,7 +140,32 @@ function resolveTarget(opts: CliOptions, cfg: AwsConfig): {
   loginArgs: string[];
   ssoSession: string | null;
   verifyProfile: string;
+  ssoRegion: string | null;
+  portalHost: string | null;
+  allowedHosts: string[];
 } {
+  const buildHosts = (ssoSessionName: string | null, profileName: string) => {
+    const ssoSection = ssoSessionName ? cfg.ssoSessions.get(ssoSessionName) : undefined;
+    const profSection = cfg.profiles.get(profileName);
+    const rawRegion = (ssoSection?.sso_region || profSection?.sso_region || "").trim().toLowerCase();
+    const ssoRegion = /^[a-z0-9-]+$/.test(rawRegion) ? rawRegion : null;
+    const rawStartUrl = (ssoSection?.sso_start_url || profSection?.sso_start_url || "").trim();
+    let portalHost: string | null = null;
+    if (rawStartUrl) {
+      try {
+        const u = new URL(rawStartUrl);
+        const h = u.hostname.toLowerCase();
+        if (u.protocol === "https:" && (h.endsWith(".awsapps.com") || h.endsWith(".amazonaws.com"))) {
+          portalHost = h;
+        }
+      } catch {}
+    }
+    const allowedHosts: string[] = [];
+    if (ssoRegion) allowedHosts.push(`device.sso.${ssoRegion}.amazonaws.com`);
+    if (portalHost && !allowedHosts.includes(portalHost)) allowedHosts.push(portalHost);
+    return { ssoRegion, portalHost, allowedHosts };
+  };
+
   if (opts.profile) {
     const prof = cfg.profiles.get(opts.profile);
     const ssoSession = opts.ssoSession ?? prof?.sso_session ?? null;
@@ -151,6 +176,7 @@ function resolveTarget(opts: CliOptions, cfg: AwsConfig): {
       loginArgs,
       ssoSession,
       verifyProfile: opts.profile,
+      ...buildHosts(ssoSession, opts.profile),
     };
   }
 
@@ -187,6 +213,7 @@ function resolveTarget(opts: CliOptions, cfg: AwsConfig): {
     loginArgs: ["--sso-session", ssoSession],
     ssoSession,
     verifyProfile,
+    ...buildHosts(ssoSession, verifyProfile),
   };
 }
 
@@ -266,22 +293,45 @@ async function ensureBrowseConnected(): Promise<void> {
   }
 }
 
-function extractDeviceCode(text: string): { verificationUrl: string; userCode: string } | null {
+function extractDeviceCode(text: string, expectedRegion?: string | null, expectedPortalHost?: string | null): { verificationUrl: string; userCode: string } | null {
+  const isAllowedUrl = (raw: string): boolean => {
+    try {
+      const u = new URL(raw);
+      if (u.protocol !== "https:") return false;
+      const host = u.hostname.toLowerCase();
+      if (expectedRegion) {
+        if (host === `device.sso.${expectedRegion.toLowerCase()}.amazonaws.com`) return true;
+      } else if (/^device\.sso\.[a-z0-9-]+\.amazonaws\.com$/.test(host)) {
+        return true;
+      }
+      if (
+        expectedPortalHost &&
+        host === expectedPortalHost.toLowerCase() &&
+        (host.endsWith(".awsapps.com") || host.endsWith(".amazonaws.com"))
+      ) {
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
   const directMatch = text.match(
     /https:\/\/device\.sso\.[a-z0-9-]+\.amazonaws\.com\/\?user_code=([A-Z0-9-]+)/,
   );
-  if (directMatch) {
+  if (directMatch && isAllowedUrl(directMatch[0])) {
     return { verificationUrl: directMatch[0], userCode: directMatch[1] };
   }
 
   const fallbackUrlMatch = text.match(/https:\/\/[^\s]+user_code=([A-Z0-9-]+)/);
-  if (fallbackUrlMatch) {
+  if (fallbackUrlMatch && isAllowedUrl(fallbackUrlMatch[0])) {
     return { verificationUrl: fallbackUrlMatch[0], userCode: fallbackUrlMatch[1] };
   }
 
   const anyUrlMatch = text.match(/https:\/\/[^\s]+/);
   const codeMatch = text.match(/\b([A-Z]{4}-[A-Z]{4})\b/);
-  if (anyUrlMatch && codeMatch) {
+  if (anyUrlMatch && codeMatch && isAllowedUrl(anyUrlMatch[0])) {
     return { verificationUrl: anyUrlMatch[0], userCode: codeMatch[1] };
   }
 
@@ -299,13 +349,45 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function buildPollExpr(userCode: string, canConfirm: boolean, canAllow: boolean): string {
+function buildPollExpr(userCode: string, canConfirm: boolean, canAllow: boolean, allowedHosts: string[] = []): string {
   return `(() => {
   const userCode = ${JSON.stringify(userCode)};
   const canConfirm = ${JSON.stringify(canConfirm)};
   const canAllow = ${JSON.stringify(canAllow)};
+  const allowedHosts = ${JSON.stringify(allowedHosts.map((h) => h.toLowerCase()))};
   const url = location.href || "";
   const text = (document.body && document.body.innerText) ? document.body.innerText : "";
+
+  let host = "";
+  let protocol = "";
+  try {
+    const parsed = new URL(url);
+    host = parsed.hostname.toLowerCase();
+    protocol = parsed.protocol;
+  } catch {}
+
+  if (
+    host === "login.microsoftonline.com" ||
+    host.endsWith(".microsoftonline.com") ||
+    host === "login.live.com" ||
+    host.endsWith(".live.com")
+  ) {
+    return { state: "entra", url };
+  }
+
+  const isAwsOrigin =
+    protocol === "https:" &&
+    (host === "awsapps.com" || host.endsWith(".awsapps.com") || host.endsWith(".amazonaws.com")) &&
+    (allowedHosts.length === 0 ||
+      allowedHosts.includes(host) ||
+      /^d-[0-9a-f]+\\.awsapps\\.com$/.test(host));
+
+  if (!isAwsOrigin) {
+    if (/pick an account|sign in|approve sign in|verify your identity|enter password|security key|passkey/i.test(text)) {
+      return { state: "entra", url };
+    }
+    return { state: "waiting", url };
+  }
 
   if (/request approved|you can close this window|you have been logged in/i.test(text)) {
     return { state: "approved", url };
@@ -343,19 +425,33 @@ function buildPollExpr(userCode: string, canConfirm: boolean, canAllow: boolean)
     return null;
   };
 
+  const norm = (s) => String(s || "").trim().toUpperCase();
+  const expectedCode = norm(userCode);
+
   const confirmBtn = findButton(["#cli_verification_btn"], /confirm and continue/i);
   if (confirmBtn) {
     if (!canConfirm) return { state: "confirm", url, action: "throttled" };
     const codeInput = document.querySelector("#verification_code");
-    if (codeInput && isVisible(codeInput) && !String(codeInput.value || "").trim()) {
-      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
-      if (desc && typeof desc.set === "function") {
-        desc.set.call(codeInput, userCode);
-      } else {
-        codeInput.value = userCode;
+    if (codeInput && isVisible(codeInput)) {
+      const current = norm(codeInput.value);
+      if (current && current !== expectedCode) {
+        return { state: "error", url, reason: "verification code mismatch: expected " + expectedCode + ", found " + current };
       }
-      codeInput.dispatchEvent(new Event("input", { bubbles: true }));
-      codeInput.dispatchEvent(new Event("change", { bubbles: true }));
+      if (!current) {
+        const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+        if (desc && typeof desc.set === "function") {
+          desc.set.call(codeInput, userCode);
+        } else {
+          codeInput.value = userCode;
+        }
+        codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+        codeInput.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    } else if (
+      !text.toUpperCase().includes(expectedCode) &&
+      !url.toUpperCase().includes("USER_CODE=" + encodeURIComponent(expectedCode))
+    ) {
+      return { state: "error", url, reason: "user_code not present on confirmation page" };
     }
     confirmBtn.click();
     return { state: "confirm", url, action: "clicked" };
@@ -369,13 +465,6 @@ function buildPollExpr(userCode: string, canConfirm: boolean, canAllow: boolean)
     if (!canAllow) return { state: "allow", url, action: "throttled" };
     allowBtn.click();
     return { state: "allow", url, action: "clicked" };
-  }
-
-  if (
-    /login\\.microsoftonline\\.com|login\\.live\\.com/i.test(url) ||
-    /pick an account|sign in|approve sign in|verify your identity|enter password|security key|passkey/i.test(text)
-  ) {
-    return { state: "entra", url };
   }
 
   return { state: "waiting", url };
@@ -403,7 +492,23 @@ async function driveBrowserApproval(
   userCode: string,
   timeoutSec: number,
   isAwsApproved?: () => boolean,
+  allowedHosts: string[] = [],
 ): Promise<BrowseResult> {
+  let parsedVerification: URL;
+  try {
+    parsedVerification = new URL(verificationUrl);
+  } catch {
+    throw new Error(`Refusing invalid verification URL: ${verificationUrl}`);
+  }
+  const verifyHost = parsedVerification.hostname.toLowerCase();
+  const isAwsVerifyOrigin =
+    parsedVerification.protocol === "https:" &&
+    (verifyHost.endsWith(".awsapps.com") || verifyHost.endsWith(".amazonaws.com")) &&
+    (allowedHosts.length === 0 || allowedHosts.includes(verifyHost));
+  if (!isAwsVerifyOrigin) {
+    throw new Error(`Refusing to navigate to untrusted SSO verification URL: ${verificationUrl}`);
+  }
+
   // Open about:blank first (< 300ms) and trigger navigation via eval so no browse CLI call
   // waits > 1s on AWS redirects (the Mac relay kills Linux CLI calls whose PID check fires).
   // browse CLI 0.1.5 requires `--flag=value` syntax (space-separated option values are rejected).
@@ -465,7 +570,7 @@ async function driveBrowserApproval(
       const now = Date.now();
       const canConfirm = now - lastConfirmAt >= 3000;
       const canAllow = now - lastAllowAt >= 3000;
-      const expr = buildPollExpr(userCode, canConfirm, canAllow);
+      const expr = buildPollExpr(userCode, canConfirm, canAllow, allowedHosts);
 
       const evalRes = await runCapture([
         "browse",
@@ -563,7 +668,7 @@ async function main(): Promise<void> {
 
   const configPath = process.env.AWS_CONFIG_FILE || path.join(os.homedir(), ".aws", "config");
   const cfg = parseAwsConfig(configPath);
-  const { loginArgs, ssoSession, verifyProfile } = resolveTarget(opts, cfg);
+  const { loginArgs, ssoSession, verifyProfile, ssoRegion, portalHost, allowedHosts } = resolveTarget(opts, cfg);
 
   if (!opts.force) {
     const check = await checkCallerIdentity(verifyProfile);
@@ -639,7 +744,7 @@ async function main(): Promise<void> {
         combinedOutput += chunk;
         if (isErr) stderrOutput += chunk;
         if (!found) {
-          const match = extractDeviceCode(combinedOutput);
+          const match = extractDeviceCode(combinedOutput, ssoRegion, portalHost);
           if (match) {
             found = match;
             resolveDevice?.(match);
@@ -681,6 +786,7 @@ async function main(): Promise<void> {
       device.userCode,
       opts.timeoutSec,
       () => awsExitCode === 0,
+      allowedHosts,
     );
 
     if (parsed.status !== "approved") {

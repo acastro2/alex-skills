@@ -176,7 +176,8 @@ test("(a) branch -D: offer lists unmerged commit, grant deletes branch, second c
       used_at: number | null
     }[]
     expect(tokens).toHaveLength(1)
-    expect(tokens[0]).toMatchObject({ kind: "merge", target: `cmd ${cmd}`, used_at: null })
+    const tip = runGit(["rev-parse", "feat-unmerged"], repo) // grant bound to the branch tip seen at review
+    expect(tokens[0]).toMatchObject({ kind: "merge", target: `cmd ${cmd} [git:${tip}]`, used_at: null })
     expect(tokens[0]!.expires_at - (t0 + 1)).toBe(ELICIT_GRANT_TTL_MS)
 
     // #2: consumes the grant and deletes the branch.

@@ -58,6 +58,19 @@ def analyse(path):
     return skills, reads, other
 
 
+ENV_ALLOWLIST = (
+    "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR",
+    "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+    "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR",
+)
+
+
+def _child_env():
+    return {k: os.environ[k] for k in ENV_ALLOWLIST if k in os.environ}
+
+
 def run(i, k):
     q = Q[i]
     d = OUT / f"q{i:02d}" / f"run-{k}"
@@ -67,11 +80,12 @@ def run(i, k):
     d.mkdir(parents=True, exist_ok=True)
     cwd = OUT / "cwd" / uuid.uuid4().hex[:8]
     cwd.mkdir(parents=True, exist_ok=True)
-    cmd = ["claude", "-p", q["query"], "--model", MODEL, "--strict-mcp-config", "--tools", "Skill,Read",
-           "--output-format", "stream-json", "--verbose"]
+    cmd = ["claude", "-p", "--model", MODEL, "--strict-mcp-config", "--tools", "Skill,Read",
+           "--output-format", "stream-json", "--verbose", "--", q["query"]]
     t0 = time.time(); timed_out = False
     with open(d / "transcript.jsonl", "w") as out:
-        p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, cwd=cwd, start_new_session=True)
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                             cwd=cwd, env=_child_env(), start_new_session=True)
         try:
             p.wait(timeout=TIMEOUT)
         except subprocess.TimeoutExpired:

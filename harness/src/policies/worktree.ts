@@ -1,7 +1,7 @@
 // tool.before: lazy worktree registration (D37) and the main-checkout-write rule (Phase 5).
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve, sep } from "node:path"
+import { basename, dirname, join, resolve, sep } from "node:path"
 import { mode } from "../ledger/registry.ts"
 import { parse } from "../shell/parse.ts"
 import { cdDir } from "../proof/gate.ts"
@@ -10,10 +10,42 @@ import { allow, git, hit, q1, type Env, type Out } from "./util.ts"
 
 const MESSAGE = "Work in a worktree: call `worktree_new`. It records the pointer for other agents."
 const GIT_WRITES = new Set(["commit", "checkout", "merge", "rebase"])
-const GIT_OPT_WITH_ARG = new Set(["-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"])
+const GIT_OPT_WITH_ARG = new Set(["-c", "--namespace", "--exec-path", "--super-prefix", "--config-env"])
+const GIT_ENV_ASSIGN = /(?:^|[\s;&|(])(GIT_DIR|GIT_WORK_TREE)=(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))/g
 
-function existingDir(p: string): string | null {
-  let d = dirname(resolve(p))
+function resolveSymlinks(p: string): string {
+  const tail: string[] = []
+  let cur = p
+  let hops = 0
+  for (let i = 0; i < 64; i++) {
+    try {
+      return join(realpathSync(cur), ...tail.reverse())
+    } catch {
+      try {
+        if (lstatSync(cur).isSymbolicLink() && hops < 16) {
+          hops++
+          cur = resolve(dirname(cur), readlinkSync(cur))
+          continue
+        }
+      } catch {}
+      const up = dirname(cur)
+      if (up === cur) return p
+      tail.push(basename(cur))
+      cur = up
+    }
+  }
+  return p
+}
+
+function existingDir(p: string, cwd?: string): string | null {
+  const abs = cwd ? resolve(cwd, p) : resolve(p)
+  const resolved = resolveSymlinks(abs)
+  let d = resolved
+  try {
+    if (!statSync(d).isDirectory()) d = dirname(d)
+  } catch {
+    d = dirname(d)
+  }
   while (d !== dirname(d) && !existsSync(d)) d = dirname(d)
   return existsSync(d) ? d : null
 }
@@ -51,43 +83,57 @@ const mainCheckoutCache = new Map<string, { at: number; val: boolean }>()
 
 function inMainCheckout(dir: string): boolean {
   const abs = resolve(dir)
-  if (scratch(abs)) return false
-  if (process.env.GIT_DIR || process.env.GIT_WORK_TREE) {
-    const r = git(["rev-parse", "--path-format=absolute", "--is-inside-work-tree", "--git-dir", "--git-common-dir"], dir)
-    const [inside, gitDir, common] = r.out.split("\n")
-    return r.ok && inside === "true" && !!gitDir && gitDir === common
-  }
-  const now = Date.now()
-  const hitCache = mainCheckoutCache.get(abs)
-  if (hitCache && now - hitCache.at < MAIN_CACHE_TTL_MS) return hitCache.val
-  const save = (val: boolean) => {
-    if (mainCheckoutCache.size >= 128) mainCheckoutCache.clear()
-    mainCheckoutCache.set(abs, { at: now, val })
-    return val
-  }
   let cur: string
   try {
     cur = realpathSync(abs)
   } catch {
-    return save(false)
+    return false
   }
-  if (/(?:^|\/)\.git(?:\/|$)/.test(cur)) return save(false)
+  if (scratch(cur)) return false
+  if (process.env.GIT_DIR || process.env.GIT_WORK_TREE) {
+    const r = git(["rev-parse", "--path-format=absolute", "--is-inside-work-tree", "--git-dir", "--git-common-dir"], cur)
+    const [inside, gitDir, common] = r.out.split("\n")
+    return r.ok && inside === "true" && !!gitDir && gitDir === common
+  }
+  const now = Date.now()
+  const hitCache = mainCheckoutCache.get(cur)
+  if (hitCache && now - hitCache.at < MAIN_CACHE_TTL_MS) return hitCache.val
+  const save = (val: boolean) => {
+    if (mainCheckoutCache.size >= 128) mainCheckoutCache.clear()
+    mainCheckoutCache.set(cur, { at: now, val })
+    return val
+  }
+  // Inside a .git directory: linked worktree gitdirs have a commondir file; main repo .git does not.
+  if (/(?:^|\/)\.git(?:\/|$)/.test(cur)) {
+    let g = cur
+    for (;;) {
+      if (existsSync(join(g, "commondir"))) return save(false)
+      if (basename(g) === ".git") return save(true)
+      const parent = dirname(g)
+      if (parent === g) return save(false)
+      g = parent
+    }
+  }
+  if (existsSync(join(cur, "HEAD")) && existsSync(join(cur, "objects"))) {
+    return save(!existsSync(join(cur, "commondir")))
+  }
+  let walk = cur
   for (;;) {
-    const dotGit = join(cur, ".git")
+    const dotGit = join(walk, ".git")
     try {
       const st = statSync(dotGit)
       if (st.isDirectory()) return save(true)
       if (st.isFile()) {
         const line = readFileSync(dotGit, "utf8").trim()
         if (line.startsWith("gitdir:")) {
-          const gitDir = resolve(cur, line.slice(7).trim())
+          const gitDir = resolve(walk, line.slice(7).trim())
           return save(!existsSync(join(gitDir, "commondir")))
         }
       }
     } catch {}
-    const parent = dirname(cur)
-    if (parent === cur) return save(false)
-    cur = parent
+    const parent = dirname(walk)
+    if (parent === walk) return save(false)
+    walk = parent
   }
 }
 
@@ -98,17 +144,39 @@ function gitWriteDirs(command: string, cwd: string): string[] {
   if (!command.includes("git") || !GIT_WRITE_HINT.test(command)) return []
   const dirs: string[] = []
   const P = parse(command)
+  let envGitDir = P.vars.get("GIT_DIR")
+  let envWorkTree = P.vars.get("GIT_WORK_TREE")
+  for (const m of command.matchAll(GIT_ENV_ASSIGN)) {
+    const val = m[2] ?? m[3] ?? m[4]
+    if (m[1] === "GIT_DIR") envGitDir = val
+    else if (m[1] === "GIT_WORK_TREE") envWorkTree = val
+  }
   for (const [n, a] of P.commands.entries()) {
     if (a[0] !== "git") continue
     let dir = cdDir(P.dirs[n], cwd)
+    let gitDir: string | null = envGitDir ? resolve(dir, envGitDir) : null
+    let workTree: string | null = envWorkTree ? resolve(dir, envWorkTree) : null
     let i = 1
     for (; i < a.length; i++) {
-      if (a[i] === "-C" && a[i + 1] !== undefined) dir = resolve(dir, a[++i])
-      else if (GIT_OPT_WITH_ARG.has(a[i])) i++
-      else if (!a[i].startsWith("-")) break
+      const arg = a[i]
+      if (arg === "-C" && a[i + 1] !== undefined) dir = resolve(dir, a[++i])
+      else if (arg.startsWith("-C") && arg.length > 2) dir = resolve(dir, arg.slice(2))
+      else if (arg === "--git-dir" && a[i + 1] !== undefined) gitDir = resolve(dir, a[++i])
+      else if (arg.startsWith("--git-dir=")) gitDir = resolve(dir, arg.slice("--git-dir=".length))
+      else if (arg === "--work-tree" && a[i + 1] !== undefined) workTree = resolve(dir, a[++i])
+      else if (arg.startsWith("--work-tree=")) workTree = resolve(dir, arg.slice("--work-tree=".length))
+      else if (GIT_OPT_WITH_ARG.has(arg)) i++
+      else if (!arg.startsWith("-")) break
     }
     if (GIT_WRITES.has(a[i])) {
-      dirs.push(dir)
+      if (gitDir) {
+        dirs.push(gitDir)
+        if (workTree) dirs.push(workTree)
+      } else if (workTree) {
+        dirs.push(dir, workTree)
+      } else {
+        dirs.push(dir)
+      }
     }
   }
   return dirs
@@ -135,10 +203,10 @@ export function guardWorktree(env: Env): Out | null {
   const { ev, db } = env
   const i = ev.input ?? {}
   const isShell = ev.toolName === "shell"
-  const target = isShell ? String(i.cwd ?? ev.cwd) : String(i.path ?? "")
+  const target = isShell ? (i.cwd ? resolve(ev.cwd, String(i.cwd)) : resolve(ev.cwd)) : String(i.path ?? "")
   if (!isShell && !target) return null
 
-  const dir = isShell ? target : existingDir(target)
+  const dir = isShell ? target : existingDir(target, ev.cwd)
   const registered = lazyRegister(env, dir)
   const extra = registered ? { data: { worktreeRegistered: registered } } : {}
 

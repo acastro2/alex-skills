@@ -22,6 +22,7 @@ import os
 import re
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 DEFAULT_COOKIE_NAMES = ("FedAuth", "rtFa")
@@ -87,6 +88,14 @@ def save_cookies(service: str, url: str, cookies: dict) -> Path:
     return path
 
 
+def _domain_matches(cookie_domain: str, target_host: str) -> bool:
+    domain = cookie_domain.strip().lstrip(".").lower()
+    host = target_host.strip().lower()
+    if not domain or not host:
+        return False
+    return host == domain or host.endswith("." + domain)
+
+
 def extract_cookies_from_browser(
     service: str,
     url: str,
@@ -116,6 +125,8 @@ def extract_cookies_from_browser(
     print(f"Opening {browser_channel} for {service}: {url}", file=sys.stderr)
     print("Log in if asked. The cookies are captured as soon as they appear.", file=sys.stderr)
 
+    target_host = (urllib.parse.urlparse(url).hostname or "").lower()
+
     with sync_playwright() as playwright:
         context = playwright.chromium.launch_persistent_context(
             user_data_dir=str(profile),
@@ -127,15 +138,25 @@ def extract_cookies_from_browser(
 
         deadline = time.time() + timeout
         while time.time() < deadline:
-            found = {
-                cookie["name"]: {
+            found = {}
+            for cookie in context.cookies(urls=[url]):
+                if cookie["name"] not in cookie_names:
+                    continue
+                raw_domain = (cookie.get("domain") or "").strip()
+                if raw_domain:
+                    if target_host and not _domain_matches(raw_domain, target_host):
+                        continue
+                    domain = raw_domain
+                else:
+                    if not target_host:
+                        continue
+                    domain = target_host
+                found[cookie["name"]] = {
                     "value": cookie["value"],
-                    "domain": cookie.get("domain", ""),
+                    "domain": domain,
                     "path": cookie.get("path", "/"),
+                    "secure": bool(cookie.get("secure", True)),
                 }
-                for cookie in context.cookies()
-                if cookie["name"] in cookie_names
-            }
             if len(found) == len(cookie_names):
                 context.close()
                 return found
@@ -177,9 +198,19 @@ def make_session(
     import requests
 
     cookies = get_cookies(service, url, cookie_names, ttl_hours, force_refresh, browser_channel)
+    target_host = (urllib.parse.urlparse(url).hostname or "").lower()
     session = requests.Session()
     for name, cookie in cookies.items():
-        session.cookies.set(name, cookie["value"], domain=cookie.get("domain") or None, path=cookie.get("path", "/"))
+        domain = (cookie.get("domain") or "").strip()
+        if not domain or (target_host and not _domain_matches(domain, target_host)):
+            raise ValueError(f"cookie {name!r} has invalid domain {domain!r} for {url}")
+        session.cookies.set(
+            name,
+            cookie["value"],
+            domain=domain,
+            path=cookie.get("path", "/"),
+            secure=bool(cookie.get("secure", True)),
+        )
     return session
 
 

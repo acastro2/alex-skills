@@ -61,6 +61,9 @@ specific service named and confirmed first.
   consent step, not friction. This script deliberately does not read another browser's
   cookie store and does not attach to a running browser over CDP; adding either is a
   separate, higher-sensitivity decision for one named, already-approved service.
+- **Scope cookies to the target host and keep `Secure`.** `scripts/cookie_auth.py` calls
+  `context.cookies(urls=[url])`, rejects empty or mismatched cookie domains with
+  `ValueError`, and preserves the `Secure` flag (default `True`) in `make_session`.
 
 ## Usage
 

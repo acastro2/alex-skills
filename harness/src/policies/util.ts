@@ -80,6 +80,7 @@ function tasksAfter(db: Database, session: string, afterSeq: number): { seq: num
     .query(
       `select seq, data_json from journal
        where session_id = ? and seq > ? and event = 'tool.after'
+         and json_extract(data_json, '$.agent_id') is null
          and (data_json like '%"taskcreate"%' or data_json like '%"taskupdate"%') order by seq`,
     )
     .all(session, afterSeq) as { seq: number; data_json: string }[]
@@ -114,7 +115,10 @@ function tasksAfter(db: Database, session: string, afterSeq: number): { seq: num
 export function latestTodos(db: Database, session: string): Todo[] {
   const r = q1<{ seq: number; data_json: string }>(
     db,
-    `select seq, data_json from journal where session_id = ? and data_json like '%"todos"%' order by seq desc limit 1`,
+    `select seq, data_json from journal
+     where session_id = ? and data_json like '%"todos"%'
+       and json_extract(data_json, '$.agent_id') is null
+     order by seq desc limit 1`,
     session,
   )
   const written = r ? JSON.parse(r.data_json).todos : null

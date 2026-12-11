@@ -13,10 +13,12 @@ export interface KillViolation {
 
 // Never an agent. Incident 2026-11-28: the sweep took systemd --user for the agent and killed the user session.
 const NOT_AGENT = /^(systemd|init|launchd)$/
+const AGENT = /^(claude|opencode)$/
 
 interface Row {
   seq: number
   session_id: string | null
+  event: string
   data_json: string | null
 }
 
@@ -42,6 +44,16 @@ function check(db: Database, r: Row, d: Record<string, unknown>): string | null 
   if (!Array.isArray(d.ancestry)) return "row has no ancestry"
   const ancestry = d.ancestry as Pair[]
 
+  if (r.event === "heavy.killed" || r.event === "heavy.escalated") {
+    if (d.reason === "orphan") return null
+    const agent = num(d.agent)
+    if (agent === null || agent <= 1) return "janitor session kill with no agent recorded"
+    const hit = ancestry.find(([p]) => p === agent)
+    if (!hit) return `ancestry does not hold the agent pid ${agent}`
+    if (!AGENT.test(String(hit[1]))) return `agent pid ${agent} is ${hit[1]}, not an agent`
+    return null
+  }
+
   if (d.via !== "sweep") {
     // A registered process may have left the agent tree (setsid, a daemon): what proves it is the right one is its start time.
     const reg = registeredStart(db, r.session_id, pid)
@@ -59,7 +71,9 @@ function check(db: Database, r: Row, d: Record<string, unknown>): string | null 
 
 export function auditKills(db: Database): { ok: boolean; violations: KillViolation[] } {
   const violations: KillViolation[] = []
-  for (const r of db.query("select seq, session_id, data_json from journal where event = 'process.killed' order by seq").all() as Row[]) {
+  for (const r of db
+    .query("select seq, session_id, event, data_json from journal where event in ('process.killed', 'heavy.killed', 'heavy.escalated') order by seq")
+    .all() as Row[]) {
     const d = parse(r.data_json)
     const reason = check(db, r, d)
     if (reason) violations.push({ seq: r.seq, session: r.session_id, pid: num(d.pid), reason })

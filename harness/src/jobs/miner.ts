@@ -1,7 +1,7 @@
 // Correction miner (D57), weekly job (D69). Reads the last 7 days of the journal, finds the moments Alex
 // pushed back on a rule, and opens ONE draft PR with a proposed change and one eval per rule. It never merges.
 import type { Database } from "bun:sqlite"
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { judge as realJudge, type Answer, type Question } from "../judgment.ts"
@@ -27,15 +27,21 @@ export type ModelRunner = (call: ModelCall) => Promise<ModelResult>
 const home = () => process.env.HOME || homedir()
 
 export function bwrapArgv(): string[] {
-  // Read-only root, no state dir (so no ledger), but opencode's own state read-only and its data dir writable: without them
-  // the Cursor provider fails ("Run setup failed") and opencode cannot open its log. The network stays ON: the model API is remote,
-  // so `--unshare-net` makes every model call fail. The prompt forbids tools and the disk is read-only.
-  const state = `${home()}/.local/state`
-  const data = `${home()}/.local/share/opencode`
-  return [
+  // Read-only root, no state dir (so no ledger), and sensitive credential dirs masked with empty tmpfs.
+  // opencode's own state stays read-only and its data dir writable: without them the Cursor provider fails
+  // ("Run setup failed") and opencode cannot open its log. The network stays ON: the model API is remote,
+  // so `--unshare-net` makes every model call fail.
+  const h = home()
+  const state = `${h}/.local/state`
+  const data = `${h}/.local/share/opencode`
+  const argv = [
     "bwrap", "--chdir", "/tmp", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
     "--tmpfs", state, "--ro-bind-try", `${state}/opencode`, `${state}/opencode`, "--bind-try", data, data,
   ]
+  for (const dir of [`${h}/.ssh`, `${h}/.config/gh`, `${h}/.aws`, `${h}/.gnupg`]) {
+    if (existsSync(dir)) argv.push("--tmpfs", dir)
+  }
+  return argv
 }
 
 function opencodeBin(): string {
@@ -149,10 +155,16 @@ export type Judge = (qs: Record<string, Question>, summary: string) => Promise<R
 
 export async function collect(db: Database, now: number, judge: Judge): Promise<{ corrections: Correction[]; jevDown: boolean }> {
   const since = now - WEEK
+  // Only root sessions (Alex's own corrections), never worker/subagent sessions.
   const rows = db
     .query(
-      `select seq, session_id, time, event, rule_id, outcome, reason, prompt_text, data_json from journal
-       where time >= ? and (event in ('harness.wrong', 'stop.sendback', 'prompt') or (outcome = 'deny' and rule_id is not null)) order by seq`,
+      `select j.seq, j.session_id, j.time, j.event, j.rule_id, j.outcome, j.reason, j.prompt_text, j.data_json
+       from journal j
+       left join sessions s on s.id = j.session_id
+       where j.time >= ?
+         and (j.event in ('harness.wrong', 'stop.sendback', 'prompt') or (j.outcome = 'deny' and j.rule_id is not null))
+         and (j.session_id is null or (s.parent_session_id is null and not exists (select 1 from workers w where w.worker_session_id = j.session_id)))
+       order by j.seq`,
     )
     .all(since) as Row[]
   const bySeq = new Map(rows.map((r) => [r.seq, r]))
@@ -273,12 +285,15 @@ export function parseProposal(rule: string, text: string): Proposal | null {
 }
 
 const safeName = (s: string) => s.replace(/[^A-Za-z0-9_-]/g, "-")
+const cleanCommentLine = (s: string) => s.replace(/[\r\n\u2028\u2029\x00-\x1f\x7f]+/g, " ")
 
 export function evalTestSource(p: Proposal, date: string): string {
   const event = JSON.stringify({ v: 1, tool: "claude", session: "miner-eval", cwd: "/tmp", ...p.eval.event }, null, 2)
   const expect = JSON.stringify(p.eval.expect)
-  return `// Eval case from the correction miner (D57), ${date}, rule ${p.rule_id}.
-// Proposal: ${p.summary.replace(/\n/g, " ")}
+  const cleanDate = cleanCommentLine(date)
+  const cleanRule = cleanCommentLine(p.rule_id)
+  return `// Eval case from the correction miner (D57), ${cleanDate}, rule ${cleanRule}.
+// Proposal: ${cleanCommentLine(p.summary)}
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -300,7 +315,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-test("miner eval ${p.rule_id} ${date}", async () => {
+test(${JSON.stringify(`miner eval ${cleanRule} ${cleanDate}`)}, async () => {
   const d = await decide({ ...event, time: Date.now() } as any)
   expect(d.outcome).toBe(expected.outcome)
   if (expected.ruleId) expect(d.ruleId).toBe(expected.ruleId)

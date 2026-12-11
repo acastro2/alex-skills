@@ -8,6 +8,7 @@ import { ulid } from "../ledger/ulid.ts"
 import { lookupAgent } from "../mcp/roster.ts"
 import { deliver as realDeliver, type Deliver } from "../waker/deliver.ts"
 import type { Injection } from "./inject.ts"
+import { nonRoot } from "./root.ts"
 import { agentOf } from "./staleworker.ts"
 import { q1, type Env } from "./util.ts"
 
@@ -75,10 +76,7 @@ export async function sendAgentMessage(
   if (target.status === "off") return refuse("Refused: target session is off.")
 
   const senderInfo = lookupAgent(db, sender, now)
-  if (
-    senderInfo?.parent != null ||
-    q1(db, "select 1 as x from workers where worker_session_id = ? and parent_session_id != worker_session_id limit 1", sender)
-  ) {
+  if (senderInfo?.parent != null || nonRoot(db, { session: sender, toolName: "mcp:harness:agent_message" })) {
     return refuse("Refused: only root sessions can send agent messages.")
   }
 

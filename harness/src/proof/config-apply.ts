@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import { existsSync, lstatSync, realpathSync, rmSync, statSync } from "node:fs"
-import { homedir } from "node:os"
+import { copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
 import { basename, delimiter, dirname, join, resolve } from "node:path"
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { consume, grant, holds } from "../ledger/authority.ts"
@@ -243,7 +243,11 @@ function validatePatch(patch: string, kind: RepoKind): { ok: true; files: string
       return { ok: false, reason: "binary patches are refused" }
     }
 
-    const modeMatch = /^(?:new file mode|deleted file mode|old mode|new mode)\s+(\S+)$/.exec(line)
+    if (/^deleted file mode\s+/.test(line)) {
+      return { ok: false, reason: "deleting config files is refused" }
+    }
+
+    const modeMatch = /^(?:new file mode|old mode|new mode)\s+(\S+)$/.exec(line)
     if (modeMatch) {
       if (!REGULAR_MODE_RE.test(modeMatch[1]!)) {
         return { ok: false, reason: `disallowed file mode ${modeMatch[1]} (only regular files allowed)` }
@@ -264,22 +268,19 @@ function validatePatch(patch: string, kind: RepoKind): { ok: true; files: string
       if (!m || m[1]!.includes('"') || m[2]!.includes('"')) {
         return { ok: false, reason: `unsupported diff header: ${line}` }
       }
-      const errA = addTarget(stripDiffPrefix(m[1]!, "a/"))
+      const fileA = stripDiffPrefix(m[1]!, "a/")
+      const fileB = stripDiffPrefix(m[2]!, "b/")
+      if (fileA !== fileB) {
+        return { ok: false, reason: `renaming config files is refused (${fileA} -> ${fileB})` }
+      }
+      const errA = addTarget(fileA)
       if (errA) return { ok: false, reason: errA }
-      const errB = addTarget(stripDiffPrefix(m[2]!, "b/"))
-      if (errB) return { ok: false, reason: errB }
       sawFileHeader = true
       continue
     }
 
-    const renameCopy = /^(?:rename|copy) (?:from|to) (.+)$/.exec(line)
-    if (renameCopy) {
-      const target = renameCopy[1]!
-      if (target.includes('"')) return { ok: false, reason: `quoted path refused: ${target}` }
-      const err = addTarget(target)
-      if (err) return { ok: false, reason: err }
-      sawFileHeader = true
-      continue
+    if (/^(?:rename|copy) (?:from|to) /.test(line)) {
+      return { ok: false, reason: "renaming or copying config files is refused" }
     }
 
     if (line.startsWith("--- ")) {
@@ -295,11 +296,12 @@ function validatePatch(patch: string, kind: RepoKind): { ok: true; files: string
 
     if (line.startsWith("+++ ")) {
       const raw = line.slice(4).split("\t", 1)[0]!
-      if (raw !== "/dev/null") {
-        if (raw.includes('"')) return { ok: false, reason: `quoted path refused: ${raw}` }
-        const err = addTarget(stripDiffPrefix(raw, "b/"))
-        if (err) return { ok: false, reason: err }
+      if (raw === "/dev/null") {
+        return { ok: false, reason: "deleting config files is refused" }
       }
+      if (raw.includes('"')) return { ok: false, reason: `quoted path refused: ${raw}` }
+      const err = addTarget(stripDiffPrefix(raw, "b/"))
+      if (err) return { ok: false, reason: err }
       sawFileHeader = true
       continue
     }
@@ -342,14 +344,9 @@ function checkNumstatAndSymlinks(
     if (add === "-" || del === "-") return { ok: false, reason: "binary patches are refused" }
     const file = entry.slice(tab2 + 1)
     if (file === "") {
-      const oldPath = parts[++i]
-      const newPath = parts[++i]
-      if (!oldPath || !newPath) return { ok: false, reason: "malformed rename in git apply --numstat" }
-      gitFiles.add(oldPath)
-      gitFiles.add(newPath)
-    } else {
-      gitFiles.add(file)
+      return { ok: false, reason: "renaming or copying config files is refused" }
     }
+    gitFiles.add(file)
   }
   if (gitFiles.size === 0) return { ok: false, reason: "patch touches no files" }
   const parsedSet = new Set(parsedFiles)
@@ -368,6 +365,218 @@ function checkNumstatAndSymlinks(
   return { ok: true }
 }
 
+function parseJsonc(raw: string): unknown {
+  const text = raw.startsWith("\uFEFF") ? raw.slice(1) : raw
+  let stripped = ""
+  let inStr = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!
+    if (inStr) {
+      stripped += ch
+      if (ch === "\\" && i + 1 < text.length) {
+        stripped += text[++i]!
+      } else if (ch === '"') {
+        inStr = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inStr = true
+      stripped += ch
+    } else if (ch === "/" && text[i + 1] === "/") {
+      const nl = text.indexOf("\n", i + 2)
+      if (nl === -1) break
+      stripped += "\n"
+      i = nl
+    } else if (ch === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2)
+      if (end === -1) throw new SyntaxError("unterminated block comment")
+      i = end + 1
+    } else {
+      stripped += ch
+    }
+  }
+  let cleaned = ""
+  inStr = false
+  for (let i = 0; i < stripped.length; i++) {
+    const ch = stripped[i]!
+    if (inStr) {
+      cleaned += ch
+      if (ch === "\\" && i + 1 < stripped.length) {
+        cleaned += stripped[++i]!
+      } else if (ch === '"') {
+        inStr = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inStr = true
+      cleaned += ch
+    } else if (ch === ",") {
+      let j = i + 1
+      while (j < stripped.length && /\s/.test(stripped[j]!)) j++
+      if (stripped[j] === "}" || stripped[j] === "]") continue
+      cleaned += ch
+    } else {
+      cleaned += ch
+    }
+  }
+  return JSON.parse(cleaned)
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v)
+}
+
+function canonicalJson(v: unknown): string {
+  if (v === null || typeof v !== "object") return JSON.stringify(v)
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`
+  const obj = v as Record<string, unknown>
+  const keys = Object.keys(obj).sort()
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(",")}}`
+}
+
+function mentionsHarness(v: unknown): boolean {
+  if (typeof v === "string") return HARNESS_RE.test(v)
+  if (Array.isArray(v)) return v.some(mentionsHarness)
+  if (isPlainObject(v)) return Object.entries(v).some(([k, val]) => HARNESS_RE.test(k) || mentionsHarness(val))
+  return false
+}
+
+function harnessEntriesOf(obj: unknown, excludeKeys?: Set<string>): string {
+  if (!isPlainObject(obj)) return "[]"
+  const items: [string, string][] = []
+  for (const [k, v] of Object.entries(obj)) {
+    if (excludeKeys?.has(k)) continue
+    if (HARNESS_RE.test(k) || mentionsHarness(v)) items.push([k, canonicalJson(v)])
+  }
+  items.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+  return JSON.stringify(items)
+}
+
+function harnessListSignature(v: unknown): string {
+  if (Array.isArray(v)) {
+    return JSON.stringify(v.filter(mentionsHarness).map(canonicalJson).sort())
+  }
+  if (isPlainObject(v)) return harnessEntriesOf(v)
+  return mentionsHarness(v) ? canonicalJson(v) : "null"
+}
+
+function verifyFileStructure(
+  file: string,
+  beforeText: string | null,
+  afterText: string,
+): { ok: true } | { ok: false; reason: string } {
+  let afterParsed: unknown
+  try {
+    afterParsed = parseJsonc(afterText)
+  } catch (e) {
+    return { ok: false, reason: `post-patch '${file}' is not valid JSON/JSONC: ${(e as Error).message}` }
+  }
+  if (!isPlainObject(afterParsed)) {
+    return { ok: false, reason: `post-patch '${file}' must be a JSON object` }
+  }
+
+  let beforeObj: Record<string, unknown> = {}
+  if (beforeText !== null && beforeText.trim()) {
+    try {
+      const parsed = parseJsonc(beforeText)
+      if (!isPlainObject(parsed)) return { ok: false, reason: `existing '${file}' is not a JSON object` }
+      beforeObj = parsed
+    } catch (e) {
+      return { ok: false, reason: `existing '${file}' is not valid JSON/JSONC: ${(e as Error).message}` }
+    }
+  }
+
+  if (afterParsed.disableAllHooks === true && beforeObj.disableAllHooks !== true) {
+    return { ok: false, reason: `patch sets disableAllHooks: true in '${file}', which disables harness hooks` }
+  }
+  if (afterParsed.allowManagedHooksOnly === true && beforeObj.allowManagedHooksOnly !== true) {
+    return { ok: false, reason: `patch sets allowManagedHooksOnly: true in '${file}', which disables harness hooks` }
+  }
+  for (const key of ["disabledMcpjsonServers", "disabledMcpServers"] as const) {
+    if (harnessListSignature(beforeObj[key]) !== harnessListSignature(afterParsed[key])) {
+      return { ok: false, reason: `patch alters harness entry in '${key}' of '${file}'` }
+    }
+  }
+
+  // Claude hooks: every harness hook group before must remain identically configured under the same event, and none added.
+  const beforeHooks = beforeObj.hooks
+  const afterHooks = afterParsed.hooks
+  if (mentionsHarness(beforeHooks) || mentionsHarness(afterHooks)) {
+    if (!isPlainObject(beforeHooks) || !isPlainObject(afterHooks)) {
+      if (canonicalJson(beforeHooks) !== canonicalJson(afterHooks)) {
+        return { ok: false, reason: `patch alters harness hooks in '${file}'` }
+      }
+    } else {
+      const events = new Set([...Object.keys(beforeHooks), ...Object.keys(afterHooks)])
+      for (const ev of events) {
+        if (harnessListSignature(beforeHooks[ev]) !== harnessListSignature(afterHooks[ev])) {
+          return { ok: false, reason: `patch alters harness hook entry under hooks.${ev} in '${file}'` }
+        }
+      }
+    }
+  }
+
+  // Plugin and MCP entries (OpenCode plugin/plugins, mcp.harness, mcp.servers.harness; Claude mcpServers.harness).
+  for (const pk of ["plugin", "plugins"] as const) {
+    if (harnessListSignature(beforeObj[pk]) !== harnessListSignature(afterParsed[pk])) {
+      return { ok: false, reason: `patch alters harness entry in '${pk}' of '${file}'` }
+    }
+  }
+  const mcpExclude = new Set(["servers"])
+  if (harnessEntriesOf(beforeObj.mcp, mcpExclude) !== harnessEntriesOf(afterParsed.mcp, mcpExclude)) {
+    return { ok: false, reason: `patch alters harness MCP entry in '${file}'` }
+  }
+  const beforeMcpServers = isPlainObject(beforeObj.mcp) ? beforeObj.mcp.servers : undefined
+  const afterMcpServers = isPlainObject(afterParsed.mcp) ? afterParsed.mcp.servers : undefined
+  if (harnessEntriesOf(beforeMcpServers) !== harnessEntriesOf(afterMcpServers)) {
+    return { ok: false, reason: `patch alters harness entry in mcp.servers of '${file}'` }
+  }
+  if (harnessEntriesOf(beforeObj.mcpServers) !== harnessEntriesOf(afterParsed.mcpServers)) {
+    return { ok: false, reason: `patch alters harness entry in mcpServers of '${file}'` }
+  }
+
+  // Catch-all for any other top-level keys (catches JSON Unicode escapes like \u0068arness).
+  const checkedKeys = new Set(["hooks", "plugin", "plugins", "mcp", "mcpServers", "disabledMcpjsonServers", "disabledMcpServers"])
+  if (harnessEntriesOf(beforeObj, checkedKeys) !== harnessEntriesOf(afterParsed, checkedKeys)) {
+    return { ok: false, reason: `patch alters harness configuration in '${file}'` }
+  }
+
+  return { ok: true }
+}
+
+function verifyPostPatchStructure(realRepo: string, patch: string, files: string[]): { ok: true } | { ok: false; reason: string } {
+  const tmp = mkdtempSync(join(tmpdir(), "config-apply-check-"))
+  try {
+    const beforeTexts = new Map<string, string | null>()
+    for (const f of files) {
+      const src = join(realRepo, f)
+      if (existsSync(src)) {
+        beforeTexts.set(f, readFileSync(src, "utf8"))
+        copyFileSync(src, join(tmp, f))
+      } else {
+        beforeTexts.set(f, null)
+      }
+    }
+    const applied = runGit(tmp, ["apply"], { input: patch })
+    if (applied.code !== 0) {
+      return { ok: false, reason: `patch dry-run apply failed: ${applied.err.trim() || `exit ${applied.code}`}` }
+    }
+    for (const f of files) {
+      const dst = join(tmp, f)
+      if (!existsSync(dst)) {
+        return { ok: false, reason: `deleting config file '${f}' is refused` }
+      }
+      const res = verifyFileStructure(f, beforeTexts.get(f) ?? null, readFileSync(dst, "utf8"))
+      if (!res.ok) return res
+    }
+    return { ok: true }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
 function checkRepoAndPatch(realRepo: string, patch: string, files: string[]): { ok: true } | { ok: false; reason: string } {
   const fetched = runGit(realRepo, ["fetch", "-q"], { timeout: FETCH_TIMEOUT_MS })
   if (fetched.code !== 0) {
@@ -384,6 +593,17 @@ function checkRepoAndPatch(realRepo: string, patch: string, files: string[]): { 
     return { ok: false, reason: "HEAD is behind origin/main; pull or rebase before proposing a config change" }
   }
 
+  const head = runGit(realRepo, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+  if (head.code !== 0 || !head.out.trim()) {
+    return { ok: false, reason: "HEAD commit not found; cannot verify repo state" }
+  }
+  if (head.out.trim() !== originMain.out.trim()) {
+    return {
+      ok: false,
+      reason: "HEAD has unpushed local commits ahead of origin/main; push or reset so HEAD matches origin/main before proposing a config change",
+    }
+  }
+
   const dirty = runGit(realRepo, ["status", "--porcelain", "--", ...files])
   if (dirty.code !== 0) return { ok: false, reason: `git status failed: ${dirty.err.trim()}` }
   if (dirty.out.trim()) {
@@ -395,7 +615,7 @@ function checkRepoAndPatch(realRepo: string, patch: string, files: string[]): { 
     return { ok: false, reason: `patch does not apply cleanly: ${check.err.trim() || `exit ${check.code}`}` }
   }
 
-  return { ok: true }
+  return verifyPostPatchStructure(realRepo, patch, files)
 }
 
 function journalRefused(db: Database, session: string, reason: string, data: Record<string, unknown>, now = Date.now()): void {

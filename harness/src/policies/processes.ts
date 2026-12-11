@@ -6,6 +6,7 @@ import { readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs
 import { homedir, tmpdir } from "node:os"
 import { basename, join, sep } from "node:path"
 import { append, scrub } from "../ledger/journal.ts"
+import { getAgentPid } from "./cgroup.ts"
 import { agentPid, descendants, keptPids, sampleProcesses, selfAndAncestors, type Sample } from "./resources.ts"
 import { git, q1, shortArg, type Env } from "./util.ts"
 
@@ -162,17 +163,96 @@ const real = (p: string): string | null => {
   }
 }
 
+const AGENT = /^(claude|opencode)$/
+
+function sessionFolderRoots(callCwd: string, repo?: string | null): string[] {
+  const top = callCwd ? git(["rev-parse", "--show-toplevel"], callCwd) : { ok: false, out: "" }
+  // A shared folder (/, a temp root, $HOME) is no session's folder: under it, one session would claim another's
+  // processes (seen in the combined test run: a /tmp call claimed leftovers of other tests).
+  const shared = new Set(
+    [sep, "/tmp", "/private/tmp", tmpdir(), process.env.TMPDIR ?? "", homedir()].map((p) =>
+      p ? (real(p.replace(/\/+$/, "") || sep) ?? p) : "",
+    ),
+  )
+  return [callCwd, top.ok ? top.out : "", repo ?? ""]
+    .map((p) => (p ? real(p) : null))
+    .filter((p): p is string => !!p && !shared.has(p))
+}
+
+function verifiedSessionAgentRoot(db: Database, session: string, all: Sample[]): number {
+  const me = typeof process.getuid === "function" ? process.getuid() : -1
+  const candidates = [getAgentPid(db, session), agentPid(all)].filter((p) => p > 1)
+  for (const root of candidates) {
+    const s = all.find((x) => x.pid === root)
+    if (!s) continue
+    if (me >= 0 && s.uid !== undefined && s.uid !== me) continue
+    if (AGENT.test(commName(s.comm))) return root
+  }
+  return 0
+}
+
+function belongsToSession(db: Database, session: string, pid: number, all: Sample[], callCwd = ""): boolean {
+  const me = typeof process.getuid === "function" ? process.getuid() : -1
+  const s = all.find((x) => x.pid === pid)
+  if (s && me >= 0 && s.uid !== undefined && s.uid !== me) return false
+  const root = verifiedSessionAgentRoot(db, session, all)
+  if (root > 1 && descendants(all, root).has(pid)) return true
+  const sess = q1<{ cwd: string | null; repo: string | null }>(db, "select cwd, repo from sessions where id = ?", session)
+  const roots = sessionFolderRoots(callCwd || sess?.cwd || "", sess?.repo)
+  if (!roots.length) return false
+  const cwd = cwdOf(pid)
+  const realCwd = cwd ? (real(cwd) ?? cwd) : null
+  return !!realCwd && roots.some((r) => realCwd === r || realCwd.startsWith(r + sep))
+}
+
+// Ownership gate for the keep_process MCP tool (called before lifecycle.keepProcess).
+export function assertCanManageProcess(db: Database, session: string, pid: number, _keep: boolean): void {
+  if (!Number.isInteger(pid) || pid <= 1) throw new Error(`bad pid: ${pid}`)
+  const all = sampleProcesses()
+  if (selfAndAncestors(all).has(pid)) throw new Error(`cannot manage harness or ancestor pid ${pid}`)
+  // Already owned by this session: toggling keep is always allowed.
+  if (q1(db, "select 1 as x from processes where session_id = ? and pid = ? and ended_at is null", session, pid)) return
+
+  const cur = procInfo(pid)
+  if (!cur) throw new Error(`pid ${pid} is not a live process`)
+
+  // Never let another session touch a process kept by any session (even an ended one).
+  const keptByOther = db
+    .query(
+      `select session_id, started_at from processes
+       where pid = ? and keep = 1 and ended_at is null and (session_id is null or session_id != ?)`,
+    )
+    .all(pid, session) as { session_id: string | null; started_at: number | null }[]
+  if (keptByOther.some((o) => !o.session_id || sameStart(db, o.session_id, pid, o.started_at, cur.startMs))) {
+    throw new Error(`pid ${pid} is kept by another session`)
+  }
+  if (keptPids(db, all).has(pid)) {
+    throw new Error(`pid ${pid} is inside a kept process tree`)
+  }
+
+  // Never let another session claim a process owned by another live session.
+  const ownedByOther = db
+    .query(
+      `select p.session_id, p.started_at from processes p join sessions s on s.id = p.session_id
+       where p.pid = ? and p.ended_at is null and p.session_id != ? and s.ended_at is null`,
+    )
+    .all(pid, session) as { session_id: string; started_at: number | null }[]
+  if (ownedByOther.some((o) => sameStart(db, o.session_id, pid, o.started_at, cur.startMs))) {
+    throw new Error(`pid ${pid} is owned by another live session`)
+  }
+
+  if (!belongsToSession(db, session, pid, all)) {
+    throw new Error(`pid ${pid} does not belong to session ${session} (not in its agent tree or session folder)`)
+  }
+}
+
 // A background shell call prints no PID. Find what it left behind: processes that started in the call's window,
 // listen on a TCP port or descend from this agent, and run inside the session's folder (the call's cwd or its git toplevel).
 function silentBackground(ev: Env["ev"], input: Record<string, unknown>): Map<number, number | null> {
   const found = new Map<number, number | null>()
   const callCwd = String(input.cwd ?? ev.cwd ?? "")
   if (!callCwd) return found
-  const top = git(["rev-parse", "--show-toplevel"], callCwd)
-  // A shared folder (/, a temp root, $HOME) is no session's folder: under it, one session would claim another's
-  // processes (seen in the combined test run: a /tmp call claimed leftovers of other tests).
-  const shared = new Set([sep, "/tmp", "/private/tmp", tmpdir(), process.env.TMPDIR ?? "", homedir()].map((p) => (p ? (real(p.replace(/\/+$/, "") || sep) ?? p) : "")))
-  const roots = [callCwd, top.ok ? top.out : ""].map((p) => (p ? real(p) : null)).filter((p): p is string => !!p && !shared.has(p))
+  const roots = sessionFolderRoots(callCwd)
   if (!roots.length) return found
   const inside = (cwd: string) => roots.some((r) => cwd === r || cwd.startsWith(r + sep))
   const since = ev.time - WINDOW_MARGIN_MS
@@ -220,8 +300,14 @@ export function registerShellProcesses(env: Env): void {
     } catch {} // never fail the hook
   }
 
+  if (!pids.size) return
+  const procs = sampleProcesses()
+  const protectedPids = new Set([...selfAndAncestors(procs), ...keptPids(db, procs)])
+  const callCwd = String(input.cwd ?? ev.cwd ?? "")
+
   for (const [pid, port] of pids) {
-    if (pid === process.pid || pid === process.ppid) continue
+    if (pid <= 1 || protectedPids.has(pid)) continue
+    if (!belongsToSession(db, ev.session, pid, procs, callCwd)) continue
     const info = procInfo(pid)
     if (!info || info.startMs < ev.time - RECENT_MS) continue
     if (q1(db, "select 1 as x from processes where session_id = ? and pid = ? and ended_at is null", ev.session, pid)) continue
@@ -256,6 +342,7 @@ export interface ProcRow {
   command: string | null
   port: number | null
   keep: number | null
+  started_at?: number | null
 }
 
 // Is the live process still the one we registered? A reused pid has another command line and another start time.
@@ -266,16 +353,14 @@ function same(db: Database, session: string, row: ProcRow, cur: Proc): boolean {
     session,
     row.pid,
   )
-  if (rec?.h) return rec.h === hash(cur.cmd) && (rec.s == null || Math.abs(cur.startMs - rec.s) <= START_TOL_MS)
-  // keep_process made the row, so there is no record: accept when the stored command and the live one overlap.
-  const stored = row.command ?? ""
-  return !!stored && (cur.cmd.includes(stored) || stored.includes(cur.cmd) || stored.includes(basename(cur.cmd.split(/\s+/)[0])))
+  if (rec?.h) return rec.h === hash(cur.cmd) && rec.s != null && Math.abs(cur.startMs - rec.s) <= START_TOL_MS
+  return row.started_at != null && Math.abs(cur.startMs - row.started_at) <= START_TOL_MS
 }
 
 // This session's unended processes. A dead one gets its ended_at here; a pid with another command is left alone.
 function liveRows(db: Database, session: string, now: number): { row: ProcRow; mine: boolean; cur: Proc }[] {
   const rows = db
-    .query("select id, pid, command, port, keep from processes where session_id = ? and ended_at is null order by id")
+    .query("select id, pid, command, port, keep, started_at from processes where session_id = ? and ended_at is null order by id")
     .all(session) as ProcRow[]
   const out: { row: ProcRow; mine: boolean; cur: Proc }[] = []
   for (const row of rows) {
@@ -405,19 +490,27 @@ export async function endSessionProcesses(
   opts: EndSessionOpts = {},
 ): Promise<number[]> {
   const todo = liveRows(db, session, time)
+  const all = todo.length ? sampleProcesses() : []
+  const protectedPids = new Set([...selfAndAncestors(all), ...keptPids(db, all)])
   const kill: Victim[] = []
   for (const { row, mine, cur } of todo) {
     if (row.keep) continue
+    if (protectedPids.has(row.pid)) {
+      append(db, { session_id: session, time, event: "process.skipped", data: { pid: row.pid, reason: "protected ancestor or kept process" } })
+      continue
+    }
     if (!mine) {
       append(db, { session_id: session, time, event: "process.skipped", data: { pid: row.pid, reason: "pid now runs another command" } })
       continue
     }
     const earlier = db
       .query(
-        `select p.session_id, p.started_at from processes p join sessions s on s.id = p.session_id
-         where p.pid = ? and p.id < ? and p.ended_at is null and p.session_id != ? and s.ended_at is null order by p.id`,
+        `select p.session_id, p.started_at from processes p left join sessions s on s.id = p.session_id
+         where p.pid = ? and p.ended_at is null and p.session_id != ?
+           and (p.keep = 1 or (p.id < ? and s.ended_at is null))
+         order by p.id`,
       )
-      .all(row.pid, row.id, session) as { session_id: string; started_at: number | null }[]
+      .all(row.pid, session, row.id) as { session_id: string; started_at: number | null }[]
     const owner = earlier.find((o) => sameStart(db, o.session_id, row.pid, o.started_at, cur.startMs))?.session_id
     if (owner) {
       append(db, { session_id: session, time, event: "process.skipped", data: { pid: row.pid, reason: "registered by another session", owner } })
@@ -425,7 +518,6 @@ export async function endSessionProcesses(
     }
     kill.push({ pid: row.pid, cur, id: row.id, extra: { port: row.port } })
   }
-  const all = kill.length ? sampleProcesses() : []
   const sent = await terminate(db, session, time, all, kill.length ? agentPid(all) : 0, via, opts.graceMs ?? KILL_GRACE_MS, kill, opts.probe)
   for (const v of sent) db.query("update processes set ended_at = ? where id = ?").run(time, v.id)
   const killed = sent.map((v) => v.pid)

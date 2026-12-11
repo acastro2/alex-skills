@@ -13,6 +13,7 @@ interface Push {
   cwd: string
   refspecs: string[]
   everything: boolean
+  isDelete: boolean
 }
 
 const GIT_OPT_WITH_ARG = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"])
@@ -44,10 +45,15 @@ function gitSubcmd(a: string[], baseDir: string): { dir: string; sub: string; id
 
 const isDocPath = (p: string) => p.endsWith(".md") || p === ".canon" || p.startsWith(".canon/")
 
-function chainedCommitKind(P: ReturnType<typeof parse>, commitIdx: number, dir: string, cwd: string): "doc" | "non-doc" | "unknown" {
+function chainedCommitInfo(
+  P: ReturnType<typeof parse>,
+  commitIdx: number,
+  dir: string,
+  cwd: string,
+): { kind: "doc" | "non-doc" | "unknown"; explicitPaths: boolean } {
   const c = P.commands[commitIdx]
   const g = c ? gitSubcmd(c, cdDir(P.dirs[commitIdx], cwd)) : null
-  if (!g || g.sub !== "commit" || g.dir !== dir) return "unknown"
+  if (!g || g.sub !== "commit" || g.dir !== dir) return { kind: "unknown", explicitPaths: false }
 
   // Extract explicit commit pathspecs and check for -a/--all.
   let allFlag = false
@@ -66,8 +72,8 @@ function chainedCommitKind(P: ReturnType<typeof parse>, commitIdx: number, dir: 
     }
     commitPaths.push(w)
   }
-  if (commitPaths.length) return commitPaths.every(isDocPath) ? "doc" : "non-doc"
-  if (allFlag) return "unknown"
+  if (commitPaths.length) return { kind: commitPaths.every(isDocPath) ? "doc" : "non-doc", explicitPaths: true }
+  if (allFlag) return { kind: "unknown", explicitPaths: false }
 
   // Otherwise inspect every `git add` in the same dir before this commit.
   const added: string[] = []
@@ -90,13 +96,13 @@ function chainedCommitKind(P: ReturnType<typeof parse>, commitIdx: number, dir: 
       added.push(w)
     }
   }
-  if (added.some((p) => !isDocPath(p))) return "non-doc"
-  return !addAll && added.length > 0 ? "doc" : "unknown"
+  if (added.some((p) => !isDocPath(p))) return { kind: "non-doc", explicitPaths: false }
+  return { kind: !addAll && added.length > 0 ? "doc" : "unknown", explicitPaths: false }
 }
 
 // True when a `git commit` command in `dir` only commits doc/spec files (`.md` or `.canon`) staged earlier in the same command line.
 export function isChainedDocCommit(P: ReturnType<typeof parse>, commitIdx: number, dir: string, cwd: string): boolean {
-  return chainedCommitKind(P, commitIdx, dir, cwd) === "doc"
+  return chainedCommitInfo(P, commitIdx, dir, cwd).kind === "doc"
 }
 
 function hasDraftPrCreate(P: ReturnType<typeof parse>): boolean {
@@ -107,21 +113,24 @@ function hasDraftPrCreate(P: ReturnType<typeof parse>): boolean {
   })
 }
 
-function findPush(P: ReturnType<typeof parse>, cwd: string): Push | null {
+function findPushes(P: ReturnType<typeof parse>, cwd: string): Push[] {
+  const out: Push[] = []
   for (const [n, a] of P.commands.entries()) {
     const g = gitSubcmd(a, cdDir(P.dirs[n], cwd))
     if (!g || g.sub !== "push") continue
     const pos: string[] = []
     let everything = false
+    let isDelete = false
     for (let i = g.idx + 1; i < a.length; i++) {
       const w = a[i]
       if (w === "--all" || w === "--mirror") everything = true
+      if (w === "--delete" || w === "-d" || (/^-[a-zA-Z]+$/.test(w) && w.includes("d"))) isDelete = true
       if (PUSH_OPT_WITH_ARG.has(w)) i++
       else if (!w.startsWith("-")) pos.push(w)
     }
-    return { index: n, cwd: g.dir, refspecs: pos.slice(1), everything } // pos[0] is the remote
+    out.push({ index: n, cwd: g.dir, refspecs: pos.slice(1), everything, isDelete }) // pos[0] is the remote
   }
-  return null
+  return out
 }
 
 const lines = (s: string) => s.split("\n").filter(Boolean)
@@ -239,59 +248,139 @@ function pushedFiles(cwd: string, head: string, targets: string[], dirs: GitDirs
       }
     }
   }
-  const range = base ? `${base}..${head}` : "HEAD^..HEAD"
+  const range = base ? `${base}..${head}` : `${head}^..${head}`
   const diff = git(cwd, "diff", "--no-renames", "--name-only", range)
   if (diff.code !== 0) return null
   return lines(diff.out)
 }
 
-// Spec D44. The core decides the mode (registry push-gate, default advise); this only says what it would deny.
-export function pushGate(db: Database, o: { cwd: string; command: string }): { ruleId: "push-gate"; message: string } | null {
-  if (!o.command.includes("push")) return null
-  const P = parse(o.command)
-  const push = findPush(P, o.cwd)
-  if (!push) return null
+function resolveCommit(cwd: string, ref: string, headSha: string): string | null {
+  if (ref === "HEAD") return headSha
+  const r = git(cwd, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`)
+  return r.code === 0 && r.out.trim() ? r.out.trim() : null
+}
 
-  let chainedNonDoc = false
-  if (!push.everything) {
-    for (let n = push.index - 1; n >= 0; n--) {
-      const g = gitSubcmd(P.commands[n], cdDir(P.dirs[n], o.cwd))
-      if (g && g.dir === push.cwd && g.sub === "commit") {
-        const kind = chainedCommitKind(P, n, push.cwd, o.cwd)
-        if (kind === "doc") return null
-        if (kind === "non-doc") chainedNonDoc = true
+function stagedAreOnlyDocs(cwd: string): boolean {
+  const r = git(cwd, "diff", "--cached", "--name-only")
+  return r.code === 0 && lines(r.out).every(isDocPath)
+}
+
+function unpushedAreDocOrVerified(db: Database, cwd: string, sha: string, target: string, dirs: GitDirs | null): boolean {
+  if (bundleFor(db, sha, { preferGreen: true })?.verdict === "green") return true
+  const ok = (rev: string) => git(cwd, "rev-parse", "--verify", "--quiet", `${rev}^{commit}`).out.trim()
+  const refSha = (ref: string, rev: string) => (dirs ? resolveRef(dirs, ref) ?? "" : ok(rev))
+
+  let base = ""
+  if (target) {
+    const remoteSha = refSha(`refs/remotes/origin/${target}`, `origin/${target}`)
+    if (remoteSha === sha) return true
+    if (remoteSha) base = remoteSha
+  }
+  if (!base && !dirs) {
+    const up = ok("@{upstream}")
+    if (up === sha) return true
+    if (up) base = up
+  }
+  if (!base) {
+    for (const [ref, rev] of [
+      ["refs/remotes/origin/main", "origin/main"],
+      ["refs/remotes/origin/master", "origin/master"],
+      ["refs/heads/main", "main"],
+      ["refs/heads/master", "master"],
+    ] as const) {
+      const rSha = refSha(ref, rev)
+      if (!rSha) continue
+      if (rSha === sha) return true
+      const mb = git(cwd, "merge-base", sha, rSha).out.trim()
+      if (mb && mb !== sha) {
+        base = mb
         break
       }
     }
-    if (push.refspecs.length) {
-      const explicit = push.refspecs.map((r) => r.replace(/^\+/, "").split(":").pop()!.replace(/^refs\/heads\//, ""))
-      if (explicit.every((t) => t && t !== "HEAD" && !MAIN.has(t)) && hasDraftPrCreate(P)) return null
+  }
+  const range = base ? `${base}..${sha}` : `${sha}^..${sha}`
+  const diff = git(cwd, "diff", "--no-renames", "--name-only", range)
+  return diff.code === 0 && lines(diff.out).every(isDocPath)
+}
+
+// Spec D44. The core decides the mode (registry push-gate, default advise); this only says what it would deny.
+export function pushGate(db: Database, o: { cwd: string; command: string }): { ruleId: "push-gate"; message: string } | null {
+  if (!o.command) return null
+  const P = parse(o.command)
+  const pushes = findPushes(P, o.cwd)
+  if (!pushes.length) return null
+
+  for (const push of pushes) {
+    if (push.isDelete) continue
+    if (push.everything) return { ruleId: "push-gate" as const, message: MESSAGE }
+
+    const dirs = findGitDirs(push.cwd)
+    const hb = readHeadAndBranch(push.cwd, dirs)
+    if (!hb) continue // no commit, nothing to prove for this push; keep checking remaining pushes
+    const { sha: headSha, branch: current } = hb
+
+    let hasChainedCommit = false
+    let chainedNonDoc = false
+    let chainedAllDoc = true
+    let chainedAllExplicitPaths = true
+    for (let n = 0; n < push.index; n++) {
+      const g = gitSubcmd(P.commands[n], cdDir(P.dirs[n], o.cwd))
+      if (g && g.dir === push.cwd && g.sub === "commit") {
+        hasChainedCommit = true
+        const info = chainedCommitInfo(P, n, push.cwd, o.cwd)
+        if (info.kind === "non-doc") chainedNonDoc = true
+        if (info.kind !== "doc") chainedAllDoc = false
+        if (!info.explicitPaths) chainedAllExplicitPaths = false
+      }
+    }
+
+    const entries: Array<{ src: string; dst: string }> = []
+    if (!push.refspecs.length) {
+      entries.push({ src: "HEAD", dst: current })
+    } else {
+      for (const r of push.refspecs) {
+        const clean = r.replace(/^\+/, "")
+        if (clean.includes(":")) {
+          const colon = clean.indexOf(":")
+          const src = clean.slice(0, colon)
+          const dst = clean.slice(colon + 1)
+          if (src === "") continue // remote branch delete (:branch), guarded by destructive-git
+          if (dst === "") return { ruleId: "push-gate" as const, message: MESSAGE }
+          entries.push({ src, dst })
+        } else {
+          entries.push({ src: clean, dst: clean })
+        }
+      }
+    }
+
+    for (const { src, dst } of entries) {
+      const sha = resolveCommit(push.cwd, src, headSha)
+      if (!sha) return { ruleId: "push-gate" as const, message: MESSAGE }
+      const target = (dst === "HEAD" ? current : dst).replace(/^refs\/heads\//, "")
+
+      if (target && !MAIN.has(target) && hasDraftPrCreate(P)) continue
+
+      const isHeadPush = src === "HEAD" || (current !== "" && src.replace(/^refs\/heads\//, "") === current)
+      if (isHeadPush && hasChainedCommit) {
+        if (chainedNonDoc) return { ruleId: "push-gate" as const, message: MESSAGE }
+        if (chainedAllDoc) {
+          if ((chainedAllExplicitPaths || stagedAreOnlyDocs(push.cwd)) && unpushedAreDocOrVerified(db, push.cwd, sha, target, dirs)) continue
+          return { ruleId: "push-gate" as const, message: MESSAGE }
+        }
+      }
+
+      const b = bundleFor(db, sha, { preferGreen: true })
+      if (b) {
+        if (b.verdict === "green") continue
+        if (!MAIN.has(target)) continue
+      }
+
+      const files = pushedFiles(push.cwd, sha, [target], dirs)
+      if (files && files.length && files.every(isDocPath)) continue
+
+      return { ruleId: "push-gate" as const, message: MESSAGE }
     }
   }
 
-  const dirs = findGitDirs(push.cwd)
-  const hb = readHeadAndBranch(push.cwd, dirs)
-  if (!hb) return null // no commit, nothing to prove
-  const { sha, branch: current } = hb
-  const targets = push.refspecs.length
-    ? push.refspecs.map((r) => {
-        const dst = r.replace(/^\+/, "").split(":").pop() as string
-        return (dst === "HEAD" ? current : dst).replace(/^refs\/heads\//, "")
-      })
-    : [current]
-
-  if (!push.everything && targets.length > 0 && targets.every((t) => t && !MAIN.has(t)) && hasDraftPrCreate(P)) return null
-
-  const b = bundleFor(db, sha, { preferGreen: true })
-  if (b) {
-    if (b.verdict === "green") return null
-    if (!push.everything && !targets.some((t) => MAIN.has(t))) return null
-  }
-
-  if (chainedNonDoc) return { ruleId: "push-gate" as const, message: MESSAGE }
-
-  const files = pushedFiles(push.cwd, sha, targets, dirs)
-  if (files && files.length && files.every(isDocPath)) return null
-
-  return { ruleId: "push-gate" as const, message: MESSAGE }
+  return null
 }

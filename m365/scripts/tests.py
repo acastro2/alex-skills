@@ -119,6 +119,44 @@ class TestGraphSeam(unittest.TestCase):
         g = m365.Graph(lambda: "tok", lambda *a, **k: (200, {"value": []}))
         self.assertEqual(g.search("chatMessage", "x", 5), [])
 
+    def test_graph_url_allowlist_denies_non_graph_and_allows_graph_nextlink(self):
+        bad_urls = [
+            "http://127.0.0.1:8080/probe",
+            "http://graph.microsoft.com/v1.0/me",
+            "https://evil.example/v1.0/me",
+            "https://graph.microsoft.com.evil.example/v1.0/me",
+            "https://graph.microsoft.com@evil.example/v1.0/me",
+            "//evil.example/v1.0/me",
+        ]
+
+        def explode(*a, **k):
+            raise AssertionError("must not call transport or token for disallowed URL")
+
+        g = m365.Graph(explode, explode)
+        for bad in bad_urls:
+            with self.subTest(bad=bad):
+                with self.assertRaises(m365.CliError) as ctx:
+                    g.get(bad)
+                self.assertEqual(ctx.exception.code, "invalid_url")
+                with self.assertRaises(m365.CliError) as ctx:
+                    g.post(bad, {})
+                self.assertEqual(ctx.exception.code, "invalid_url")
+                with self.assertRaises(m365.CliError) as ctx:
+                    m365.http_json("GET", bad, "tok")
+                self.assertEqual(ctx.exception.code, "invalid_url")
+
+        seen = []
+
+        def transport(method, url, token, body=None):
+            seen.append(url)
+            return 200, {"value": []}
+
+        g_ok = m365.Graph(lambda: "tok", transport)
+        next_link = "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=abc"
+        g_ok.get("/me/messages")
+        g_ok.get(next_link)
+        self.assertEqual(seen, [f"{m365.GRAPH}/me/messages", next_link])
+
 
 class TestOutputContract(unittest.TestCase):
     def test_error_envelope_is_machine_readable_and_carries_no_token(self):

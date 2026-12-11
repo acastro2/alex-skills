@@ -17,6 +17,7 @@ export interface Code {
 
 export interface Parsed {
   commands: string[][] // simple commands, wrappers unwrapped, program basenamed
+  inlineCmds: boolean[] // true when the parallel command came from inline interpreter code (out.nest > 0)
   programs: string[] // every program seen, wrappers included (sudo, env, bash...)
   redirects: string[] // targets of >, >>, >|, &>, N>
   dirs: Dirs[] // the cd chain in force for each command, parallel to commands
@@ -29,7 +30,9 @@ export interface Parsed {
   opaque: string[] // reasons the line runs something the parser cannot see (a variable command word, a pipe into a shell ...)
   vars: Map<string, string> // parser state: same-line assignments whose value is literal
   loops: Map<string, string[]> // parser state: `for x in a b c` with literal words: the values x takes
-  tame: Set<string> // parser state: variables that hold a path or a lookup result (`B=$(mise which bun)`): safe as a command word
+  tame: Set<string> // parser state: variables that hold a path or a lookup result to a non-guarded binary
+  resolved: Map<string, string> // parser state: variables statically resolved to a guarded binary basename
+  arrays: Map<string, string[]> // parser state: literal array assignments `R=(a b c)`
 }
 
 const MAX_DEPTH = 16
@@ -40,6 +43,8 @@ export const INLINE_FLAG = /^(?:-[A-Za-z]*[ce]|-p|-E|--eval|--print|eval)$/
 const AWK = /^(?:awk|gawk|mawk|nawk)$/
 const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/
 const ASSIGN_SIMPLE = /^([A-Za-z_][A-Za-z0-9_]*)(\+?)=([\s\S]*)$/
+// Assistant CLIs. Any call that carries a grant phrase is a self-approval, with or without -p.
+export const AGENT_CLIS = new Set(["claude", "cursor-agent", "opencode", "codex", "gemini", "aider", "amp", "copilot", "crush", "qwen"])
 // Commands that answer "where is X": their output is a path.
 const LOOKUP = new Set(["which", "mise", "uv", "command", "type", "readlink", "realpath", "dirname", "basename", "pwd", "ls", "find", "fnm", "pyenv", "asdf", "rtx", "whereis"])
 const DECLARE = new Set(["export", "declare", "typeset", "local", "readonly"])
@@ -181,6 +186,102 @@ const DATA_ARGS = new Set([
   "for", "select", "case", "function", "kubectl", "helm", "podman", "terraform", "tofu", "aws", "gcloud", "az", "make", "just", "notify-send", "say", "true", "false", "pkill", "pgrep",
 ])
 const isKnown = (p: string) => KNOWN_CMD.has(p) || SHELLS.has(p) || INTERP_CODE.test(p)
+// Guarded security binaries that must be statically resolved (never silently exempted via out.tame).
+const EXTRA_GUARDED = new Set(["podman", "nerdctl", "harness-service"])
+const isGuardedBin = (p: string) => isKnown(p) || EXTRA_GUARDED.has(p)
+
+// Resolve one branch of a lookup command substitution (`which foo`, `mise which bun`, `command -v git`, `ls -d .../bin`, `echo /p/bin`).
+function lookupBranch(branch: string): { bin: string; viaMiseWhich: boolean } | null {
+  const cleaned = branch.replace(/\d*>&?\d*|\d*>\s*\S+/g, " ").trim()
+  const parts = cleaned.split(/\s+/).filter(Boolean)
+  if (parts.length < 2) return null
+  const cmd = baseName(parts[0])
+  if (!LOOKUP.has(cmd) && cmd !== "echo") return null
+  const tail = parts.slice(1).filter((w) => !w.startsWith("-"))
+  const target = tail[tail.length - 1]
+  if (!target) return null
+  const b = baseName(target)
+  if (!b || /[$`*?[]/.test(b)) return null
+  return { bin: b, viaMiseWhich: cmd === "mise" && parts[1] === "which" }
+}
+
+// Static target basename of a path-like or lookup word (`$HOME/.../python`, `$(which rm)`, `$(mise which bun)`, `$(mise where X)/tofu`).
+function staticBin(val: string): { bin: string; viaMiseWhich: boolean } | null {
+  const trimmed = val.trim()
+  const tail = trimmed.replace(/\$\([^)]*\)|`[^`]*`/g, "")
+  if (tail.includes("/")) {
+    const b = baseName(tail)
+    if (b && !/[$`*?[]/.test(b)) return { bin: b, viaMiseWhich: false }
+  }
+  const m = /^(?:\$\(([\s\S]+)\)|`([\s\S]+)`)$/.exec(trimmed)
+  if (!m) return null
+  const inner = (m[1] ?? m[2]).trim()
+  if (/[;&\n`]|\$\(/.test(inner)) return null
+  const branches = inner.split("||")
+  const resolved: Array<{ bin: string; viaMiseWhich: boolean }> = []
+  for (const br of branches) {
+    const r = lookupBranch(br)
+    if (!r) return null
+    resolved.push(r)
+  }
+  if (!resolved.length) return null
+  const guarded = resolved.find((r) => isGuardedBin(r.bin))
+  return guarded ?? resolved[0]
+}
+
+const GUARDED_GIT_SUBS = new Set([
+  "reset", "clean", "push", "checkout", "switch", "stash", "restore", "branch", "worktree",
+  "filter-branch", "filter-repo", "update-ref", "reflog", "merge",
+])
+const GUARDED_SELF_VERBS = new Set(["approve", "off", "on", "wrong", "rollback", "uninstall"])
+const GUARDED_PATH_RE = /\.local\/state\/harness|ledger\.db|\.claude(?:\/settings|$)|\.config\/harness|\.config\/opencode|opencode\.jsonc?|docker\.sock|podman\.sock|install\.ts\b|harness-service|harness-rollback/
+const POSITIONAL_FORWARD = /^\$(?:\{@\}|\{\*\}|@|\*)$/
+
+// True when an unresolvable dynamic command word (`${u:-rm}`, `env $c`, `/bin/$c`) either names a guarded
+// binary in a parameter-expansion operand or carries arguments that look like a guarded operation.
+function dynamicLooksGuarded(cmdWord: string, args: string[]): boolean {
+  // Parameter expansion with default/alternate naming a guarded binary: `${u:-rm}`, `${u:=git}`, `${u:+gh}`.
+  for (const m of cmdWord.matchAll(/\$\{[^}:?+=-]+[:?+=-]+([^}]+)\}/g)) {
+    const op = baseName(m[1].trim().split(/\s+/)[0] ?? "")
+    if (op && isGuardedBin(op)) return true
+  }
+  if (!args.length) return false
+  const joined = args.join(" ")
+  if (GUARDED_PATH_RE.test(joined) || /HARNESS-OK/.test(joined)) return true
+  if (GUARDED_SELF_VERBS.has(args[0])) return true
+  // Skip leading git-style global flags (`-C dir`, `-c k=v`) to inspect the effective subcommand.
+  let subIdx = 0
+  while (subIdx < args.length && args[subIdx].startsWith("-")) {
+    const w = args[subIdx]
+    subIdx += w === "-C" || w === "-c" || w === "--git-dir" || w === "--work-tree" ? 2 : 1
+  }
+  const sub = args[subIdx]
+  if (sub && GUARDED_GIT_SUBS.has(sub)) return true
+  if (sub === "pr" && (args[subIdx + 1] === "merge" || args[subIdx + 1] === "review")) return true
+  if (sub === "api" && (/\/(?:merge|merges|reviews|pending_deployments)\b|graphql|--input/.test(joined))) return true
+  for (const a of args) {
+    if (a === "--") break
+    if (
+      a === "--recursive" ||
+      a === "--delete" ||
+      a === "--del" ||
+      a === "-delete" ||
+      a === "-exec" ||
+      a === "-execdir" ||
+      a === "-ok" ||
+      a === "-okdir" ||
+      a === "--privileged" ||
+      a.startsWith("--privileged=") ||
+      /^-[A-Za-z]*[rR][A-Za-z]*$/.test(a) ||
+      a === "-c" ||
+      a === "-e" ||
+      a === "--eval"
+    ) {
+      return true
+    }
+  }
+  return false
+}
 
 // Words a prefix program puts before the command it runs: options, their values, numbers, paths, NAME=value.
 function prefixWord(rest: string[], k: number): boolean {
@@ -609,7 +710,7 @@ function scanInline(code: string, interp: string, out: Parsed, depth: number): v
   }
 }
 
-function scan(line: string, out: Parsed, depth: number): void {
+function scan(line: string, out: Parsed, depth: number, inScript = false): void {
   if (depth > MAX_DEPTH) return
   const savedDirs = out.cwd
   const n = line.length
@@ -698,19 +799,31 @@ function scan(line: string, out: Parsed, depth: number): void {
     let k = 0
     while (k < words.length && RESERVED.has(words[k])) k++
     if (k >= words.length) return
-    // `for x in a b c`: x holds one of the words. Fine as a command word when none of them is a program the rules watch.
+    // `for x in a b c`: x holds one of the words. Resolve static path/lookup items too so normal rules run on each value.
     if (words[k] === "for" && words[k + 2] === "in") {
       const vals = words.slice(k + 3)
       const vname = words[k + 1]
-      if (vals.length && vals.every((v) => !/[$`]/.test(v))) out.loops.set(vname, vals)
-      else out.loops.delete(vname)
-      // Values that are paths, or the answer of a lookup (`for p in $(ls -d venv/*/bin/python)`): files to run, not names like `rm`.
-      const pathLike = (v: string) => {
-        const lead = /^(?:\$\(|`)\s*([\w./-]+)/.exec(v)?.[1]
-        return v.replace(/\$\([^)]*\)/g, "").includes("/") || (lead !== undefined && LOOKUP.has(baseName(lead)))
+      out.resolved.delete(vname)
+      const resolvedLoop: string[] = []
+      let allResolved = vals.length > 0
+      for (const v of vals) {
+        if (!/[$`]/.test(v)) resolvedLoop.push(v)
+        else {
+          const sb = staticBin(v)
+          if (sb) resolvedLoop.push(sb.bin)
+          else {
+            allResolved = false
+            break
+          }
+        }
       }
-      if (vals.length && !out.loops.has(vname) && vals.every(pathLike)) out.tame.add(vname)
-      else out.tame.delete(vname)
+      if (allResolved) {
+        out.loops.set(vname, resolvedLoop)
+        out.tame.delete(vname)
+      } else {
+        out.loops.delete(vname)
+        out.tame.delete(vname)
+      }
       return
     }
     if (DECLARE.has(words[k])) while (++k < words.length && words[k].startsWith("-"));
@@ -722,6 +835,7 @@ function scan(line: string, out: Parsed, depth: number): void {
       const tm = !plus ? PARAM_TRIM_WHOLE.exec(val) : null
       if (tm && out.loops.has(tm[1])) {
         out.vars.delete(name)
+        out.resolved.delete(name)
         out.loops.set(name, out.loops.get(tm[1])!.map((v) => trimParam(v, tm[2], tm[3])))
         out.tame.delete(name)
         continue
@@ -730,31 +844,64 @@ function scan(line: string, out: Parsed, depth: number): void {
       if (tm && out.vars.has(tm[1])) {
         const resolved = trimParam(out.vars.get(tm[1])!, tm[2], tm[3])
         out.vars.set(name, resolved)
-        if (resolved.includes("/")) out.tame.add(name)
-        else out.tame.delete(name)
+        const sb = staticBin(resolved)
+        if (sb && !isGuardedBin(sb.bin)) {
+          out.tame.add(name)
+          out.resolved.delete(name)
+        } else if (sb) {
+          out.resolved.set(name, sb.bin)
+          out.tame.delete(name)
+        } else {
+          out.tame.delete(name)
+          out.resolved.delete(name)
+        }
         continue
       }
       if (/[$`]/.test(val)) out.vars.delete(name)
       else out.vars.set(name, (plus ? (out.vars.get(name) ?? "") : "") + val)
-      // A path (`$PWD/venv/bin/python`) or the answer of a lookup (`$(mise which bun)`) is a file to run, not a name like `rm`.
-      const lead = /^(?:\$\(|`)\s*([\w./-]+)/.exec(val)?.[1]
-      if (val.replace(/\$\([^)]*\)/g, "").includes("/") || (lead !== undefined && LOOKUP.has(baseName(lead)))) out.tame.add(name)
-      else out.tame.delete(name)
+      const sb = staticBin(val)
+      if (sb) {
+        if (isGuardedBin(sb.bin) && !(sb.viaMiseWhich && INTERP_CODE.test(sb.bin))) {
+          out.resolved.set(name, sb.bin)
+          out.tame.delete(name)
+        } else {
+          out.tame.add(name)
+          out.resolved.delete(name)
+        }
+      } else {
+        out.tame.delete(name)
+        out.resolved.delete(name)
+      }
     }
   }
   const opaque = (why: string) => out.opaque.push(why)
   // Text fed to a shell or interpreter runs as code. Scan it the way a heredoc body is scanned.
   const feed = (text: string, interp: string | null) => {
-    if (interp === null) scan(text, out, depth + 1)
+    if (interp === null) scan(text, out, depth + 1, true)
     else {
       out.inline.push({ code: text, dirs: out.cwd, interp })
       out.codes.push({ interp, code: text, dirs: out.cwd, oneLiner: false })
       scanInline(text, interp, out, depth)
     }
   }
-  // A shell or interpreter whose program comes from a pipe, a `<` file or a <(...): scan it when the producer is literal, else opaque.
+  // A shell, interpreter, or assistant CLI whose program/prompt comes from a pipe, a `<` file or a <(...): scan it when literal, else opaque.
   const stdinCheck = (c: string[], src: Src | null) => {
     const prog = c[0]
+    if (AGENT_CLIS.has(prog)) {
+      if (segIn !== null && segIn !== "/dev/null") {
+        if (STDIN_FILE.test(segIn)) {
+          if (!segProcs.length || segProcs.some((t) => t === null)) opaque(`${prog} reads its prompt from a stream the parser cannot see`)
+        } else {
+          opaque(`${prog} reads its prompt from ${segIn}, which the guard cannot read`)
+        }
+        return
+      }
+      if (src && !src.doc) {
+        const t = src.cmd ? producerText(src.cmd) : null
+        if (t === null) opaque(`${prog} reads its prompt from ${src.cmd?.[0] ?? "a pipe"}, which the guard cannot read`)
+      }
+      return
+    }
     const shellLike = SHELLS.has(prog) || prog === "source" || prog === "."
     if (!shellLike && !INTERP_CODE.test(prog)) return
     const interp = shellLike ? null : prog
@@ -785,7 +932,7 @@ function scan(line: string, out: Parsed, depth: number): void {
     let last: string[] | null = null
     if (seg.length) {
       recordAssigns(seg)
-      const c = emit(seg, out, depth)
+      const c = emit(seg, out, depth, inScript)
       last = c
       if (c) {
         if ((decoded || procDecoded) && (SHELLS.has(c[0]) || c[0] === "source" || c[0] === ".")) out.decodedShell = true
@@ -812,7 +959,7 @@ function scan(line: string, out: Parsed, depth: number): void {
     if (docs.length) {
       const interp = out.commands.slice(lineCmd).find((c) => INTERP_CODE.test(c[0]) && interpReadsStdin(c))
       // A body read by an interpreter is its code (below), not shell text, even when a shell runs later on the same line.
-      if (!interp && out.programs.slice(lineProg).some((p) => SHELLS.has(p))) for (const d of docs) scan(d, out, depth + 1)
+      if (!interp && out.programs.slice(lineProg).some((p) => SHELLS.has(p))) for (const d of docs) scan(d, out, depth + 1, true)
       if (interp)
         for (const d of docs) {
           out.inline.push({ code: d, dirs: out.cwd, interp: interp[0] })
@@ -894,9 +1041,22 @@ function scan(line: string, out: Parsed, depth: number): void {
         i = end
       }
     } else if (c === "(" && inWord && /^[A-Za-z_]\w*\+?=$/.test(cur)) {
-      // Array assignment `name=(a b $(c))`: words, not a subshell.
+      // Array assignment `name=(a b $(c))`: words, not a subshell. Record literal arrays so `"${name[@]}"` expands.
       const end = balanced(line, i)
+      const isPlus = cur.endsWith("+=")
+      const arrName = cur.slice(0, isPlus ? -2 : -1)
+      const before = out.commands.length
       scan("echo " + line.slice(i + 1, end), out, depth + 1)
+      if (out.commands.length === before + 1 && out.commands[before][0] === "echo") {
+        const elems = out.commands[before].slice(1)
+        if (elems.length && elems.every((w) => !/[$`]/.test(w))) {
+          out.arrays.set(arrName, isPlus ? [...(out.arrays.get(arrName) ?? []), ...elems] : elems)
+        } else {
+          out.arrays.delete(arrName)
+        }
+      } else {
+        out.arrays.delete(arrName)
+      }
       cur += "()"
       i = Math.min(end + 1, n)
     } else if (c === "`" || (c === "$" && line[i + 1] === "(")) {
@@ -1084,7 +1244,7 @@ function unwrap(a: string[], out: Parsed, depth: number): string[] | null | type
         if (rest[k + 1] === undefined) return null
         if (hasSubst(rest[k + 1]) && DECODE_RE.test(rest[k + 1])) out.decodedShell = true
         runsText(rest[k + 1])
-        scan(rest[k + 1], out, depth + 1)
+        scan(rest[k + 1], out, depth + 1, true)
         return DONE
       }
       if (w === "-o" || w === "+o") k++
@@ -1097,7 +1257,7 @@ function unwrap(a: string[], out: Parsed, depth: number): string[] | null | type
       if (!rest.length) return null
       if (hasSubst(rest.join(" ")) && DECODE_RE.test(rest.join(" "))) out.decodedShell = true
       runsText(rest.join(" "))
-      scan(rest.join(" "), out, depth + 1)
+      scan(rest.join(" "), out, depth + 1, true)
       return DONE
     case "git": {
       // `git -c alias.x='!cmd' x` runs cmd as a shell line.
@@ -1109,10 +1269,10 @@ function unwrap(a: string[], out: Parsed, depth: number): string[] | null | type
       for (; k < rest.length && rest[k].startsWith("-"); k++) {
         if (rest[k] === "-c" && rest[k + 1] !== undefined) {
           const v = rest[k + 1]
-          const al = /^alias\.([^=]+)=([\s\S]*)$/.exec(v)
-          if (al && !al[2].startsWith("!")) aliases.set(al[1], al[2])
+          const al = /^alias\.([^=]+)=([\s\S]*)$/i.exec(v)
+          if (al && !al[2].startsWith("!")) aliases.set(al[1].toLowerCase(), al[2])
           else {
-            const m = /^alias\.[^=]+=!([\s\S]*)$/.exec(v) ?? GIT_CMD_KEY.exec(v)
+            const m = /^alias\.[^=]+=!([\s\S]*)$/i.exec(v) ?? GIT_CMD_KEY.exec(v)
             if (m) scan(m[1], out, depth + 1)
             kept.push("-c", v)
           }
@@ -1122,8 +1282,30 @@ function unwrap(a: string[], out: Parsed, depth: number): string[] | null | type
           if (GIT_VALUE_OPTS.has(rest[k]) && rest[k + 1] !== undefined) kept.push(rest[++k])
         }
       }
-      const al = rest[k] === undefined ? undefined : aliases.get(rest[k])
+      const al = rest[k] === undefined ? undefined : aliases.get(rest[k].toLowerCase())
       return al === undefined ? null : ["git", ...kept, ...splitWords(al), ...rest.slice(k + 1)]
+    }
+    case "find": {
+      // Unwrap every -exec / -execdir / -ok / -okdir template so all shell rules evaluate the inner command.
+      let si = 0
+      while (si < rest.length && (["-H", "-L", "-P"].includes(rest[si]) || rest[si].startsWith("-O"))) si++
+      const starts: string[] = []
+      for (; si < rest.length && !rest[si].startsWith("-") && !["(", ")", "!"].includes(rest[si]); si++) starts.push(rest[si])
+      const roots = starts.length ? starts : ["."]
+      for (let k = 0; k < rest.length; k++) {
+        if (!["-exec", "-execdir", "-ok", "-okdir"].includes(rest[k])) continue
+        const innerWords: string[] = []
+        let j = k + 1
+        for (; j < rest.length && rest[j] !== ";" && rest[j] !== "+"; j++) {
+          const w = rest[j]
+          if (w === "{}") innerWords.push(...roots)
+          else if (w.includes("{}")) innerWords.push(w.replace(/\{\}/g, roots[0]))
+          else innerWords.push(w)
+        }
+        if (innerWords.length) emit(innerWords, out, depth + 1)
+        k = j
+      }
+      return null
     }
     case "busybox":
     case "builtin":
@@ -1187,29 +1369,77 @@ function applyCd(a: string[], out: Parsed): void {
 }
 
 // Returns the final command it recorded itself, or null when wrappers handed the work to a nested scan.
-function emit(raw: string[], out: Parsed, depth: number): string[] | null {
+function emit(raw: string[], out: Parsed, depth: number, inScript = false): string[] | null {
+  if (depth > MAX_DEPTH) return null
   let a = raw.slice()
   for (;;) {
     while (a.length && (RESERVED.has(a[0]) || ASSIGN.test(a[0]))) a.shift()
     if (!a.length) return null
+    // `R=(uv run ...); "${R[@]}" ...`: expand literal array assignments so normal rules inspect the real command.
+    const av = /^\$\{([A-Za-z_]\w*)\[[@*]\]\}$/.exec(a[0])?.[1]
+    const arr = av === undefined ? undefined : out.arrays.get(av)
+    if (arr) {
+      a = [...arr, ...a.slice(1)]
+      continue
+    }
     // `for c in claude git; do $c --version; done`: run the rules on each value the loop gives the variable.
     const lv = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(a[0])?.[1]
     const vals = lv === undefined ? undefined : out.loops.get(lv)
     if (vals) {
       let last: string[] | null = null
-      for (const v of vals) last = emit([...v.split(/\s+/).filter(Boolean), ...a.slice(1)], out, depth)
+      for (const v of vals) last = emit([...v.split(/\s+/).filter(Boolean), ...a.slice(1)], out, depth, inScript)
       return last
     }
-    // The program is a variable we cannot resolve (`$cmd -rf x`, `r$m`), not a path under one (`$HOME/bin/x`).
+    // Variable statically resolved to a guarded binary (`c=$(which rm)`, `PY=$HOME/.../python`): run normal rules on it.
+    if (lv !== undefined && out.resolved.has(lv)) {
+      a[0] = out.resolved.get(lv)!
+      continue
+    }
+    // Direct lookup/path command word (`$(which rm)`, `$(mise which bun)`, `$(mise where X)/tofu`): resolve statically when possible.
+    let staticTame = false
+    if (/[$`]/.test(baseName(a[0]))) {
+      const sb = staticBin(a[0])
+      if (sb) {
+        if (isGuardedBin(sb.bin) && !(sb.viaMiseWhich && INTERP_CODE.test(sb.bin))) {
+          a[0] = sb.bin
+          continue
+        }
+        // `$(mise which bun)` stays tame unless it invokes a protected harness target directly.
+        if (!sb.viaMiseWhich || !GUARDED_PATH_RE.test(a.slice(1).join(" "))) {
+          staticTame = true
+        } else {
+          a[0] = sb.bin
+          continue
+        }
+      }
+    }
+    // Inside shell script text (`bash -c`, `eval`, shell stdin/heredoc), every unresolvable dynamic command word
+    // is opaque except positional forwarding (`"$@"` / `"$*"`) and safe shell-setup substitutions (`eval "$(ssh-agent -s)"`).
+    // Outside script text, unresolvable dynamic command words (`${u:-rm}`, `env $c`, `/bin/$c`) are opaque only when
+    // they name a guarded binary or carry arguments that look like a guarded operation.
     // Inside interpreter code the scanner writes an unknown value as $X: unresolvedExec reads that code, not this check.
-    if (out.nest === 0 && out.programs[out.programs.length - 1] !== "env" && VAR_REF.test(a[0]) && !a[0].includes("/") && !out.tame.has(/^\$\{?([A-Za-z_]\w*)\}?$/.exec(a[0])?.[1] ?? ""))
+    const base = baseName(a[0])
+    const trimmedCmd = a[0].trim()
+    const safeSubstWord =
+      (trimmedCmd.startsWith("$(") && trimmedCmd[2] !== "(" && balanced(trimmedCmd, 1) === trimmedCmd.length - 1 && SAFE_SUBST.test(trimmedCmd.slice(2, -1))) ||
+      (trimmedCmd.startsWith("`") && closeTick(trimmedCmd, 1) === trimmedCmd.length - 1 && SAFE_SUBST.test(trimmedCmd.slice(1, -1)))
+    if (
+      out.nest === 0 &&
+      /[$`]/.test(base) &&
+      !staticTame &&
+      !safeSubstWord &&
+      !(lv !== undefined && out.tame.has(lv)) &&
+      (inScript ? !POSITIONAL_FORWARD.test(a[0]) : dynamicLooksGuarded(a[0], a.slice(1)))
+    ) {
       out.opaque.push(`the command word ${a[0]} comes from a variable`)
-    a[0] = baseName(a[0])
+    }
+    a[0] = base
     out.programs.push(a[0])
     const next = unwrap(a, out, depth)
     if (next === DONE) return null
     if (next === null) {
       out.commands.push(a)
+      out.inlineCmds.push(out.nest > 0)
       out.dirs.push(out.cwd)
       if (a[0] === "cd" || a[0] === "pushd" || a[0] === "popd") applyCd(a, out)
       return a
@@ -1225,7 +1455,25 @@ export function parse(line: string): Parsed {
   const key = String(line ?? "")
   const cached = parseCache.get(key)
   if (cached) return cached
-  const out: Parsed = { commands: [], programs: [], redirects: [], dirs: [], redirectDirs: [], decodedShell: false, cwd: [], inline: [], nest: 0, codes: [], opaque: [], vars: new Map(), tame: new Set(), loops: new Map() }
+  const out: Parsed = {
+    commands: [],
+    inlineCmds: [],
+    programs: [],
+    redirects: [],
+    dirs: [],
+    redirectDirs: [],
+    decodedShell: false,
+    cwd: [],
+    inline: [],
+    nest: 0,
+    codes: [],
+    opaque: [],
+    vars: new Map(),
+    tame: new Set(),
+    resolved: new Map(),
+    arrays: new Map(),
+    loops: new Map(),
+  }
   try {
     // ${IFS} and $IFS are whitespace in practice: `rm${IFS}-rf${IFS}/x` is `rm -rf /x`.
     scan(key.replace(/\$\{IFS\}|\$IFS(?![A-Za-z0-9_])/g, " "), out, 0)

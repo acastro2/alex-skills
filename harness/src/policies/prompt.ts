@@ -1,6 +1,7 @@
 // prompt event: Alex's control commands (D35, D28).
 import { command } from "../ledger/authority.ts"
 import { markWrong, mode, setMode, type Mode } from "../ledger/registry.ts"
+import { nonRoot } from "./root.ts"
 import { q1, type Env, type Out } from "./util.ts"
 
 export interface PromptResult {
@@ -11,7 +12,7 @@ export interface PromptResult {
 export function handlePrompt(env: Env): PromptResult {
   const { db, ev } = env
   const text = ev.prompt ?? ""
-  const isRoot = !ev.parentSession
+  const isRoot = !nonRoot(db, ev)
   const cmd = command(db, { channel: "prompt", session: ev.session, isRootSession: isRoot, text })
   const context: string[] = []
   const out: PromptResult["out"] = {}

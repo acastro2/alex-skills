@@ -26,6 +26,7 @@ import { takeInbox } from "./waker/deliver.ts"
 import { existsSync } from "node:fs"
 import { resolve } from "node:path"
 import { parse } from "./shell/parse.ts"
+import { cdDir } from "./proof/gate.ts"
 import { writeLive } from "./worktree/handoff.ts"
 import { land, spawnGit } from "./worktree/lifecycle.ts"
 import { ALLOW, type Decision, type HarnessEvent } from "./types.ts"
@@ -53,12 +54,13 @@ export function closeCore(): void {
 }
 
 // D7, D22, D40: a successful push to the default branch from inside an active worktree lands it.
-// Returns the git push's target dir when the command pushes to main, else null.
-function pushToMain(command: string, cwd: string): string | null {
+// Returns the git push's target dir and branch when the command is a real push to origin's default branch, else null.
+function pushToMain(command: string, cwd: string): { dir: string; target: string } | null {
   let defaultBranch: string | null = null
-  for (const a of parse(command).commands) {
+  const P = parse(command)
+  for (const [n, a] of P.commands.entries()) {
     if (a[0] !== "git") continue
-    let dir = cwd
+    let dir = cdDir(P.dirs[n], cwd)
     let i = 1
     for (; i < a.length; i++) {
       if (a[i] === "-C" && a[i + 1] !== undefined) dir = resolve(dir, a[++i]!)
@@ -67,15 +69,35 @@ function pushToMain(command: string, cwd: string): string | null {
     }
     if (a[i] !== "push") continue
     const pos: string[] = []
+    let dryOrDelete = false
+    let repoOpt: string | null = null
     for (i++; i < a.length; i++) {
       const w = a[i]!
-      if (w === "--repo" || w === "-o" || w === "--push-option" || w === "--receive-pack" || w === "--exec") i++
+      if (
+        w === "--dry-run" ||
+        w === "-n" ||
+        w === "--delete" ||
+        w === "-d" ||
+        (/^-[a-zA-Z]+$/.test(w) && (w.includes("n") || w.includes("d")))
+      ) {
+        dryOrDelete = true
+        break
+      }
+      if (w === "--repo") repoOpt = a[++i] ?? ""
+      else if (w.startsWith("--repo=")) repoOpt = w.slice(7)
+      else if (w === "-o" || w === "--push-option" || w === "--receive-pack" || w === "--exec") i++
       else if (!w.startsWith("-")) pos.push(w)
     }
+    if (dryOrDelete) continue
+    const remote = pos[0] ?? repoOpt
+    if (remote !== "origin") continue
     defaultBranch ??= gitOut(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], dir)?.replace(/^origin\//, "") ?? null
     const mains = new Set(["main", "master", ...(defaultBranch ? [defaultBranch] : [])])
-    const hit = pos.slice(1).some((r) => mains.has(r.replace(/^\+/, "").split(":").pop()!.replace(/^refs\/heads\//, "")))
-    if (hit) return dir
+    const target = pos
+      .slice(1)
+      .map((r) => r.replace(/^\+/, "").split(":").pop()!.replace(/^refs\/heads\//, ""))
+      .find((t) => mains.has(t))
+    if (target) return { dir, target }
   }
   return null
 }
@@ -91,13 +113,14 @@ function landOnPush(env: Env): void {
   const command = String((ev.input as any)?.command ?? "")
   if (!/\bpush\b/.test(command)) return
   try {
-    const dir = pushToMain(command, ev.cwd)
-    if (!dir) return
+    const hit = pushToMain(command, ev.cwd)
+    if (!hit) return
     const w = q1<{ id: string; path: string }>(
       db,
-      "select id, path from worktrees where state = 'active' and (path = ? or substr(?, 1, length(path) + 1) = path || '/') order by length(path) desc limit 1",
-      dir,
-      dir,
+      "select id, path from worktrees where state = 'active' and session_id = ? and (path = ? or substr(?, 1, length(path) + 1) = path || '/') order by length(path) desc limit 1",
+      ev.session,
+      hit.dir,
+      hit.dir,
     )
     if (!w) return
     // A row can outlive its folder (the tree was removed while the session lived on). Judging the push against a
@@ -116,6 +139,8 @@ function landOnPush(env: Env): void {
     }
     const head = spawnGit(["rev-parse", "HEAD"], w.path)
     if (!head.ok || !head.out) throw new Error(`no HEAD in ${w.path}: ${head.err || "empty rev-parse output"}`)
+    const remoteRef = spawnGit(["rev-parse", "--verify", "-q", `refs/remotes/origin/${hit.target}^{commit}`], w.path)
+    if (!remoteRef.ok || remoteRef.out !== head.out) return
     land(db, { worktreeId: w.id, pushedSha: head.out })
   } catch (e: any) {
     try {

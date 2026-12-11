@@ -17,7 +17,16 @@ export function inside(p: string, root: string): boolean {
 }
 
 export function isLedgerPath(abs: string, home: string): boolean {
-  return inside(abs, path.join(home, ".local/state/harness"))
+  const normHome = path.resolve("/", home)
+  const realHome = resolveSymlinks(normHome)
+  const rawRoots =
+    realHome === normHome
+      ? [path.join(normHome, ".local/state/harness")]
+      : [path.join(normHome, ".local/state/harness"), path.join(realHome, ".local/state/harness")]
+  const roots = [...new Set([...rawRoots, ...rawRoots.map(resolveSymlinks)])]
+  const normAbs = path.resolve("/", abs)
+  const realAbs = resolveSymlinks(normAbs)
+  return roots.some((r) => inside(realAbs, r) || (realAbs !== normAbs && inside(normAbs, r)))
 }
 
 // Resolve symlinks on existing paths, dangling symlinks, and missing children under symlinked dirs.
@@ -76,6 +85,7 @@ function matchesLiveConfig(
       p === path.join(h, ".config/opencode/opencode.json") ||
       p === path.join(h, ".config/opencode/opencode.jsonc") ||
       inside(p, path.join(h, ".config/opencode/plugins")) ||
+      inside(p, path.join(h, ".config/opencode/bin")) ||
       inside(p, path.join(h, ".config/harness")) ||
       (dir === path.join(h, ".claude") && /^settings[^/]*\.json$/.test(base))
     ) {

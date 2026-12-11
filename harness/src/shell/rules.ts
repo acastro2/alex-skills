@@ -2,7 +2,7 @@
 // The guard stops agent mistakes, not a hostile agent (D72).
 import { realpathSync } from "node:fs"
 import { posix as path } from "node:path"
-import { INLINE_FLAG, INTERP_CODE, parse, unresolvedExec, type Dirs, type Parsed } from "./parse"
+import { AGENT_CLIS, INLINE_FLAG, INTERP_CODE, parse, unresolvedExec, type Dirs, type Parsed } from "./parse"
 import { CONFIG_MSG, LEDGER_MSG, inside, isHarnessConfigPath, isLedgerPath } from "./paths"
 
 export interface ShellCtx {
@@ -624,23 +624,99 @@ const isHttpWrite = (prog: string, args: string[]) => {
   const m = httpMethod(prog, args)
   return (
     (m !== null && WRITE_METHODS.has(m)) ||
-    args.some((a) => a === "-d" || a === "--data" || a === "--data-raw" || a === "--data-binary" || a === "--json" || a.startsWith("--data="))
+    args.some(
+      (a) =>
+        a === "-d" ||
+        a === "-T" ||
+        a === "--upload-file" ||
+        a.startsWith("--upload-file=") ||
+        a === "--data" ||
+        a === "--data-raw" ||
+        a === "--data-binary" ||
+        a === "--data-urlencode" ||
+        a === "--data-ascii" ||
+        a === "--json" ||
+        /^--data(?:-(?:raw|binary|urlencode|ascii))?=/.test(a) ||
+        /^-d./.test(a) ||
+        /^-T./.test(a),
+    )
   )
 }
 
+const GH_PR_MERGE_VAL_FLAGS = set("-b", "--body", "-F", "--body-file", "-t", "--subject", "-R", "--repo", "--match-head-commit", "--author-email")
+
+function hasHelpFlag(args: string[], valFlags: ReadonlySet<string>): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a === "--") break
+    if (valFlags.has(a)) {
+      i++
+      continue
+    }
+    if (a === "--help" || a === "-h") return true
+  }
+  return false
+}
+
+// Values supplied to `gh api --input <val>` or `--input=<val>`.
+function ghApiInputValues(args: string[]): string[] {
+  const vals: string[] = []
+  const b = beforeDD(args)
+  for (let i = 0; i < b.length; i++) {
+    const a = b[i]
+    if (a === "--input") vals.push(b[++i] ?? "")
+    else if (a.startsWith("--input=")) vals.push(a.slice("--input=".length))
+  }
+  return vals
+}
+
+function ghApiOpaqueInput(args: string[], fromInline: boolean, P: Parsed, inlinePattern: RegExp): boolean {
+  const vals = ghApiInputValues(args)
+  if (!vals.length) return false
+  // Inside a visible heredoc/inline script (`python3 - <<'EOF'`), `--input -` receives the script's own payload, not an external file.
+  if (fromInline && vals.every((v) => v === "-")) {
+    return P.inline.some((b) => inlinePattern.test(b.code)) || P.codes.some((k) => inlinePattern.test(k.code))
+  }
+  return true
+}
+
+function hasHttpFileBody(args: string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a === "--") break
+    if (
+      a === "-d" ||
+      a === "--data" ||
+      a === "--data-raw" ||
+      a === "--data-binary" ||
+      a === "--data-urlencode" ||
+      a === "--data-ascii" ||
+      a === "--json"
+    ) {
+      if (args[i + 1]?.startsWith("@")) return true
+      i++
+      continue
+    }
+    if (/^(?:-d|--(?:data(?:-(?:raw|binary|urlencode|ascii))?|json)=)@/.test(a)) return true
+    if (a === "-T" || a === "--upload-file" || a.startsWith("--upload-file=") || /^-T./.test(a)) return true
+  }
+  return false
+}
+
 function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
-  for (const c of P.commands) {
+  for (const [n, c] of P.commands.entries()) {
     const args = c.slice(1)
+    const fromInline = !!P.inlineCmds[n]
     if (HTTP_CLIENTS.has(c[0])) {
       const joined = args.join(" ")
       if (MERGE_GRAPHQL.test(joined) || REVIEW_APPROVE_GRAPHQL.test(joined)) return true
-      if (httpMethod(c[0], args) === "PUT" && args.some((a) => MERGE_URL.test(a))) return true
+      if (isHttpWrite(c[0], args) && args.some((a) => MERGE_URL.test(a))) return true
       if (isHttpWrite(c[0], args) && args.some((a) => PENDING_DEPLOY_URL.test(a))) return true
-      if (isHttpWrite(c[0], args) && args.some((a) => REVIEW_URL.test(a)) && /\bAPPROVE\b/.test(joined)) return true
+      if (isHttpWrite(c[0], args) && args.some((a) => REVIEW_URL.test(a)) && (/\bAPPROVE\b/.test(joined) || hasHttpFileBody(args))) return true
+      if (isHttpWrite(c[0], args) && args.some((a) => /\/graphql(?![\w-])/.test(a)) && hasHttpFileBody(args)) return true
     } else if (c[0] === "gh") {
       const pos = positionals(args, set("-R", "--repo"))
-      const beforeDash = args.includes("--") ? args.slice(0, args.indexOf("--")) : args
-      const isHelp = beforeDash.some((a) => a === "--help" || a === "-h")
+      const isHelp = hasHelpFlag(args, GH_PR_MERGE_VAL_FLAGS)
       if (pos[0] === "pr" && pos[1] === "merge" && !isHelp) return true
       if (pos[0] === "pr" && pos[1] === "review" && prReviewApproves(args)) return true
       if (pos[0] === "api") {
@@ -648,13 +724,17 @@ function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
         const apiPath = positionals(args, GH_API_VAL_FLAGS)[1] ?? ""
         if (args.some((a) => MERGE_URL.test(a)) || MERGE_GRAPHQL.test(joined) || REVIEW_APPROVE_GRAPHQL.test(joined)) return true
         if (PENDING_DEPLOY_URL.test(apiPath) && ghApiWrites(args) && !ghApiPendingDeployRejected(args, apiPath)) return true
-        if (REVIEW_URL.test(apiPath) && ghApiWrites(args) && /\bAPPROVE\b/.test(joined)) return true
+        if (apiPath === "graphql" && ghApiWrites(args) && ghApiOpaqueInput(args, fromInline, P, new RegExp(`${MERGE_GRAPHQL.source}|${REVIEW_APPROVE_GRAPHQL.source}`)))
+          return true
+        if (REVIEW_URL.test(apiPath) && ghApiWrites(args) && (/\bAPPROVE\b/.test(joined) || ghApiOpaqueInput(args, fromInline, P, /\bAPPROVE\b/))) return true
       }
     } else if (c[0] === "git") {
       const { sub, dirChanged } = gitCmd(c)
       if (sub !== "merge") continue
-      // The target is the current branch. It is unknown after -C, so deny.
-      if (dirChanged || !ctx.branch || isMainName(ctx.branch)) return true
+      const eff = effectiveCwd(P.dirs[n], ctx)
+      const moved = dirChanged || eff === null || path.resolve(eff) !== path.resolve(ctx.cwd)
+      // The target is the current branch. It is unknown after -C or cd, so deny.
+      if (moved || !ctx.branch || isMainName(ctx.branch)) return true
     }
   }
   return false
@@ -672,26 +752,38 @@ const SELF_CODE_TARGET = /\b(?:cli\.ts\b|harness\/src\/)/
 const SELF_CODE_VERB = /\b(?:approve|grant)\b/i
 const isSelfCode = (s: string) => SELF_CODE_ALWAYS.test(s) || (SELF_CODE_TARGET.test(s) && SELF_CODE_VERB.test(s))
 
+const CONTAINER_CLIS = set("docker", "podman", "nerdctl")
+const HARNESS_INSTALL_RE = /(^|\/)harness\/(?:src\/)?install\.ts$/
+
+function isHarnessInstallArg(a: string, cwd: string | null, ctx: ShellCtx): boolean {
+  if (HARNESS_INSTALL_RE.test(a)) return true
+  if (/(^|\/)(?:harness-rollback|harness-service)$/.test(a)) return true
+  if (a.startsWith("-") || !/(^|\/)install\.ts$/.test(a)) return false
+  if (cwd === null) return true
+  const abs = resolveTarget(a, ctx, cwd)
+  return abs !== null && spellings(abs).some((s) => HARNESS_INSTALL_RE.test(s))
+}
+
 function harnessSelf(P: Parsed, line: string, ctx: ShellCtx): boolean {
   if (P.programs.some((p) => ESCALATE.has(p))) return true
   let agentCli = false
-  for (const c of P.commands) {
+  for (const [n, c] of P.commands.entries()) {
     if (!c.length) continue
     const [prog, ...args] = c
     if (/(^|\/)harness$/.test(prog) && SELF_VERBS.has(args[0])) return true // also the bin path
-    if (prog === "harness-rollback" || prog === "install.ts") return true
+    if (prog === "harness-rollback" || prog === "harness-service" || prog === "install.ts") return true
     if (INTERPRETERS.test(prog)) {
+      const cwd = effectiveCwd(P.dirs[n], ctx)
       const cli = args.findIndex((a) => /(^|\/)cli\.ts$/.test(a))
       if (cli >= 0 && SELF_VERBS.has(args[cli + 1])) return true
       const inline = args.findIndex((a) => INLINE_FLAG.test(a) || /^-(?:-(?:eval|print)|[ecp])=/.test(a))
       if (inline >= 0 && isSelfCode((args[inline].includes("=") ? args.slice(inline) : args.slice(inline + 1)).join("\n"))) return true
       if (P.inline.some((b) => isSelfCode(b.code)) || (line.includes("<<<") && isSelfCode(line.slice(line.indexOf("<<<") + 3)))) return true
-      if (args.some((a) => /(^|\/)harness-rollback$/.test(a) || /(^|\/)harness\/install\.ts$/.test(a))) return true
-      if (args.some((a) => a === "install.ts") && path.basename(ctx.cwd) === "harness") return true
+      if (args.some((a) => isHarnessInstallArg(a, cwd, ctx))) return true
     }
-    if (prog === "docker" && (args.includes("run") || args.includes("exec") || args.includes("create"))) {
+    if (CONTAINER_CLIS.has(prog) && (args.includes("run") || args.includes("exec") || args.includes("create"))) {
       if (args.some((a) => /^--privileged(=|$)/.test(a))) return true
-      if (mountSources(args).some((s) => dangerousMount(s, ctx))) return true
+      if (mountSources(args).some((s) => dangerousMount(s, ctx, P.dirs[n]))) return true
     }
     if (AGENT_CLIS.has(prog)) agentCli = true
   }
@@ -717,18 +809,26 @@ function mountSources(args: string[]): string[] {
 }
 
 const MOUNT_PROTECTED = [".local/state/harness", ".config/harness", ".config/opencode", ".claude", ".agents/skills"]
+const CONTAINER_SOCKETS = ["/var/run/docker.sock", "/run/docker.sock", "/var/run/podman/podman.sock", "/run/podman/podman.sock"]
 
-function dangerousMount(src: string, ctx: ShellCtx): boolean {
+function dangerousMount(src: string, ctx: ShellCtx, dirs?: Dirs): boolean {
   if (!/^[/~$.]/.test(src)) return false // a named volume
-  const abs = path.resolve(ctx.cwd, expand(src.replace(/^\$\{?PWD\}?/, ctx.cwd), ctx))
-  if (/^\/(var\/)?run\/docker\.sock$/.test(abs)) return true // the socket is root on the host
-  // Inside a protected tree, or a parent of one (mounting $HOME or / exposes it all).
-  return MOUNT_PROTECTED.map((r) => path.join(ctx.home, r)).some((p) => inside(abs, p) || inside(p, abs))
+  const cwd = effectiveCwd(dirs, ctx)
+  const replaced = src.replace(/^\$\{?PWD\}?(?=\/|$)/, cwd ?? ctx.cwd)
+  const expanded = expand(replaced, ctx)
+  if (cwd === null && !expanded.startsWith("/")) return true
+  const abs = path.resolve(cwd ?? "/", expanded)
+  const hs = homes(ctx)
+  for (const s of spellings(abs)) {
+    // Mounting a container socket or any parent directory of it (/var/run, /run, /) exposes root on the host.
+    if (CONTAINER_SOCKETS.some((sock) => inside(sock, s))) return true
+    // Inside a protected tree, or a parent of one (mounting $HOME or / exposes it all).
+    if (hs.some((h) => MOUNT_PROTECTED.map((r) => path.join(h, r)).some((p) => inside(s, p) || inside(p, s)))) return true
+  }
+  return false
 }
 
 const AUTHORITY_PHRASE = /HARNESS-OK|\bharness (?:off|on|wrong|rollback)\b/
-// Assistant CLIs. Any call that carries a grant phrase is a self-approval, with or without -p.
-const AGENT_CLIS = set("claude", "cursor-agent", "opencode", "codex", "gemini", "aider", "amp", "copilot", "crush", "qwen")
 
 // ---- ledger-write and harness-config-write ----
 
@@ -740,12 +840,50 @@ interface Target {
   path: string
   dirs: Dirs
   db?: boolean // the database argument of a sqlite3 CLI
+  dirTarget?: boolean // directory target of -t / --target-directory
+}
+
+interface CodeEntry {
+  text: string
+  dirs: Dirs
 }
 
 interface Writes {
   targets: Target[]
-  code: string[] // argv of interpreters run with inline code
+  code: CodeEntry[] // inline code with the cd chain in force where it runs
 }
+
+// Strip `file:` URI syntax (`file:/path?mode=rw`) so sqlite3 URI targets resolve as filesystem paths.
+function stripSqliteUri(raw: string): string {
+  if (!raw.startsWith("file:")) return raw
+  let p = raw.slice(5).replace(/[?#].*$/, "")
+  if (p.startsWith("//localhost/")) p = p.slice("//localhost".length)
+  else if (p.startsWith("///")) p = p.slice(2)
+  try {
+    return decodeURIComponent(p)
+  } catch {
+    return p
+  }
+}
+
+// Extract database/file paths referenced by sqlite3 SQL (`ATTACH '...'`) or dot-commands (`.open`, `.restore`, `.clone`, `.backup`, `.save`, `.output`, `.once`).
+function sqliteExtraTargets(sql: string): string[] {
+  const found: string[] = []
+  for (const m of sql.matchAll(/\bATTACH\s+(?:DATABASE\s+)?(?:'([^']+)'|"([^"]+)")/gi)) {
+    found.push(stripSqliteUri(m[1] ?? m[2]))
+  }
+  for (const m of sql.matchAll(/(?:^|[\n;])\s*\.(?:open|restore|clone|backup|save|output|once)\b([^\n;]*)/gi)) {
+    const rest = m[1].trim()
+    const tokens = rest.match(/'[^']*'|"[^"]*"|\S+/g) ?? []
+    for (const tok of tokens) {
+      if (tok.startsWith("-")) continue
+      found.push(stripSqliteUri(tok.replace(/^['"]|['"]$/g, "")))
+    }
+  }
+  return found
+}
+
+const INSTALL_VAL_FLAGS = set("-S", "--suffix", "-m", "--mode", "-o", "--owner", "-g", "--group", "-Z", "--context")
 
 // sqlite3 -readonly -safe blocks writes and dangerous dot-commands; only -init runs before safe mode.
 function sqliteReadSafe(args: string[]): boolean {
@@ -759,49 +897,84 @@ function sqliteReadSafe(args: string[]): boolean {
 
 function writes(P: Parsed): Writes {
   const all: Target[] = P.redirects.map((path, n) => ({ path, dirs: P.redirectDirs[n] }))
-  const code: string[] = [...P.inline.map((b) => b.code), ...P.codes.map((k) => k.code)]
+  const code: CodeEntry[] = [
+    ...P.inline.map((b) => ({ text: b.code, dirs: b.dirs })),
+    ...P.codes.map((k) => ({ text: k.code, dirs: k.dirs })),
+  ]
   for (const [n, c] of P.commands.entries()) {
     const targets: string[] = []
     const prog = c[0]
     const args = c.slice(1)
+    let isDirTarget = false
     if (DEST_LAST.has(prog)) {
-      const t = args.findIndex((a) => a === "-t" || a === "--target-directory")
-      const long = args.find((a) => a.startsWith("--target-directory="))
-      if (t >= 0 && args[t + 1] !== undefined) targets.push(args[t + 1])
-      else if (long) targets.push(long.slice("--target-directory=".length))
-      else {
-        const pos = positionals(args, set("-S", "--suffix"))
-        if (pos.length) targets.push(pos[pos.length - 1])
+      const before = beforeDD(args)
+      const t = before.findIndex((a) => a === "-t" || a === "--target-directory")
+      const long = before.find((a) => a.startsWith("--target-directory="))
+      const attachedT = before.find((a) => a.length > 2 && a.startsWith("-t"))
+      const valFlags = prog === "install" ? INSTALL_VAL_FLAGS : prog === "rsync" ? RSYNC_ARGS : set("-S", "--suffix")
+      if (t >= 0 && before[t + 1] !== undefined) {
+        targets.push(before[t + 1])
+        isDirTarget = true
+      } else if (long) {
+        targets.push(long.slice("--target-directory=".length))
+        isDirTarget = true
+      } else if (attachedT) {
+        targets.push(attachedT.slice(2))
+        isDirTarget = true
+      } else {
+        const pos = positionals(args, valFlags)
+        if (pos.length) {
+          const dest = pos[pos.length - 1]
+          targets.push(dest)
+          for (const src of pos.slice(0, -1)) {
+            const b = path.basename(src)
+            if (b && b !== "." && b !== "..") targets.push(path.join(dest, b))
+          }
+        }
       }
     } else if (prog === "sqlite3" || prog === "sqlite") {
       if (sqliteReadSafe(args)) continue
-      // Only the database argument (first positional) is a target; SQL arguments never are.
+      // First positional is the database (stripping `file:` URIs); also inspect -cmd and SQL args for ATTACH / .open / .restore / .clone.
       let dd = false
+      let gotDb = false
       for (let i = 0; i < args.length; i++) {
         const a = args[i]
         if (dd) {
-          targets.push(a)
-          break
+          if (!gotDb) {
+            targets.push(stripSqliteUri(a))
+            gotDb = true
+          } else {
+            targets.push(...sqliteExtraTargets(a))
+          }
+          continue
         }
         if (a === "--") {
           dd = true
           continue
         }
         if (a === "-A") {
-          targets.push(...positionals(args.slice(i + 1)))
+          targets.push(...positionals(args.slice(i + 1)).map(stripSqliteUri))
           break
         }
         if (/^--?(?:lookaside|pagecache)$/.test(a)) {
           i += 2
           continue
         }
-        if (/^--?(?:cmd|cmdline-edit|escape|init|maxsize|mmap|newline|nonce|nullvalue|screenwidth|separator|vfs)$/.test(a)) {
+        if (/^--?cmd$/.test(a)) {
+          if (args[i + 1] !== undefined) targets.push(...sqliteExtraTargets(args[++i]))
+          continue
+        }
+        if (/^--?(?:cmdline-edit|escape|init|maxsize|mmap|newline|nonce|nullvalue|screenwidth|separator|vfs)$/.test(a)) {
           i++
           continue
         }
         if (a.startsWith("-") && a.length > 1) continue
-        targets.push(a)
-        break
+        if (!gotDb) {
+          targets.push(stripSqliteUri(a))
+          gotDb = true
+        } else {
+          targets.push(...sqliteExtraTargets(a))
+        }
       }
     } else if (ALL_ARGS.has(prog)) {
       targets.push(...positionals(args, prog === "truncate" ? set("-s", "-r", "--size", "--reference") : set()))
@@ -820,9 +993,9 @@ function writes(P: Parsed): Writes {
       (prog === "perl" && args.some((a) => /^-[A-Za-z]*i/.test(a)))) {
       targets.push(...positionals(args, set("-e", "-f", "--expression", "--file")))
     } else if (INTERP_CODE.test(prog) && args.some((a) => CODE_FLAGS.has(a))) {
-      code.push(...args)
+      code.push({ text: args.join("\n"), dirs: P.dirs[n] })
     }
-    targets.forEach((t, k) => all.push({ path: t, dirs: P.dirs[n], db: (prog === "sqlite3" || prog === "sqlite") && k === 0 }))
+    targets.forEach((t) => all.push({ path: t, dirs: P.dirs[n], db: prog === "sqlite3" || prog === "sqlite", dirTarget: isDirTarget }))
   }
   return { targets: all, code }
 }
@@ -833,19 +1006,40 @@ const resolveWrite = (t: Target, ctx: ShellCtx) => resolveTarget(t.path, ctx, ef
 // writes something. A read-only script that loads settings.json is not a write (seen live 2026-11-25).
 // python open(..., 'w'), perl open F,">>",..., awk print > "file", node fs writes, ruby File.write.
 const WRITE_CODE = /open\((?:[^()]|\([^()]*\))*,\s*['"][^'"]*[wax+]|\bopen\s*\(?\s*[A-Za-z_]\w*\s*,\s*['"]\s*\+?[<>]|\bprint(?:f)?\b[^;}\n]*>>?\s*["']|\.write(?:_text|_bytes|File|FileSync)?\(|Bun\.write|json\.dump\(|appendFile|createWriteStream|copyFile|symlink|unlink|rmSync|\brename|shutil\.|os\.(?:remove|replace)|truncate|writelines|File\.open\((?:[^()]|\([^()]*\))*['"][wa]/
-const writesCode = (code: string[]) => WRITE_CODE.test(code.join("\n"))
 
 // Names of the places only the harness may write. Inline code that names one and writes is a write.
-const CONFIG_NAME = /\.claude\/settings|opencode\.jsonc?|\.config\/opencode\/plugins|\.config\/harness/
+const CONFIG_NAME = /\.claude\/settings|opencode\.jsonc?|\.config\/opencode\/(?:plugins|bin)|\.config\/harness/
 
 // Any sqlite library call on the ledger is a write route, even a read-looking one: the same call runs `delete`.
 const SQLITE_API = /\bDatabase\(|sqlite3\.connect|\.exec\(|\.execute\(|\.run\(/
 const NAMES_LEDGER = /\.local\/state\/harness|ledger\.db/
 
+function isProtectedConfigTarget(abs: string, ctx: ShellCtx): boolean {
+  return spellings(abs).some((s) =>
+    homes(ctx).some((h) => isHarnessConfigPath(s, h, ctx.repoRoot) || inside(s, path.join(h, ".config/opencode/bin"))),
+  )
+}
+
+function isProtectedConfigDir(abs: string, ctx: ShellCtx): boolean {
+  return spellings(abs).some((s) =>
+    homes(ctx).some(
+      (h) =>
+        isHarnessConfigPath(s, h, ctx.repoRoot) ||
+        s === path.join(h, ".claude") ||
+        s === path.join(h, ".config/opencode") ||
+        inside(s, path.join(h, ".config/opencode/bin")),
+    ),
+  )
+}
+
 function ledgerWrite(W: Writes, ctx: ShellCtx): boolean {
-  if (W.code.some((s) => s.includes(".local/state/harness")) && writesCode(W.code)) return true
-  const code = W.code.join("\n")
-  if (NAMES_LEDGER.test(code) && SQLITE_API.test(code)) return true
+  for (const entry of W.code) {
+    if (entry.text.includes(".local/state/harness") && WRITE_CODE.test(entry.text)) return true
+    if (NAMES_LEDGER.test(entry.text) && SQLITE_API.test(entry.text)) return true
+    const cwd = effectiveCwd(entry.dirs, ctx)
+    if (cwd !== null && (WRITE_CODE.test(entry.text) || SQLITE_API.test(entry.text)) && spellings(cwd).some((s) => homes(ctx).some((h) => isLedgerPath(s, h))))
+      return true
+  }
   return W.targets.some((t) => {
     const p = resolveWrite(t, ctx)
     // An unresolved sqlite3 path ($VAR, $(...)) that names harness or ledger.db is denied.
@@ -855,10 +1049,15 @@ function ledgerWrite(W: Writes, ctx: ShellCtx): boolean {
 }
 
 function harnessConfigWrite(W: Writes, ctx: ShellCtx): boolean {
-  if (W.code.some((s) => CONFIG_NAME.test(s)) && writesCode(W.code)) return true
+  for (const entry of W.code) {
+    if (!WRITE_CODE.test(entry.text)) continue
+    if (CONFIG_NAME.test(entry.text)) return true
+    const cwd = effectiveCwd(entry.dirs, ctx)
+    if (cwd !== null && isProtectedConfigDir(cwd, ctx)) return true
+  }
   return W.targets.some((t) => {
     const p = resolveWrite(t, ctx)
-    return p !== null && spellings(p).some((s) => homes(ctx).some((h) => isHarnessConfigPath(s, h, ctx.repoRoot)))
+    return p !== null && (isProtectedConfigTarget(p, ctx) || (!!t.dirTarget && isProtectedConfigDir(p, ctx)))
   })
 }
 
@@ -930,7 +1129,7 @@ function opaqueExec(P: Parsed): string | null {
       if (positionals(args, set("-R", "--repo", "-X", "--method", "-f", "-F", "-H", "--field", "--raw-field", "--header"))[1]?.startsWith("$")) return "gh api sends a PUT to a path held in a variable"
     } else if (
       AGENT_CLIS.has(prog) &&
-      (prog !== "opencode" || args[0] === "run") &&
+      (prog !== "opencode" || args.includes("run")) &&
       (prog !== "codex" || args.includes("exec")) &&
       args.some((a, k) => (a.includes("$(") || a.includes("`")) && !/^--(?:append-)?system-prompt(?:-file)?$/.test(args[k - 1] ?? ""))
     ) {

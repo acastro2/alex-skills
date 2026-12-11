@@ -75,7 +75,7 @@ afterEach(() => {
 
 test("terminate skips SIGKILL and journals process.skipped when pid identity changes before SIGKILL", async () => {
   upsertSession(db, { id: "s-term", tool: "claude", cwd: dir })
-  const child = track(Bun.spawn(["sh", "-c", 'trap "" TERM; exec sleep 30'], { stdout: "ignore", stderr: "ignore" }))
+  const child = track(Bun.spawn(["sh", "-c", 'trap "" TERM; exec sleep 30'], { cwd: dir, stdout: "ignore", stderr: "ignore" }))
   // Wait until exec sleep 30 has replaced sh so the TERM trap is active and cmd is stable.
   const info = await waitFor(() => {
     const p = procInfo(child.pid)
@@ -211,7 +211,7 @@ test("cross-session listener claim: B gets no row and cannot kill A's live liste
   const server = track(
     Bun.spawn(
       [process.execPath, "-e", 'const s = Bun.serve({ port: 0, fetch: () => new Response("ok") }); console.log(s.port); setInterval(() => {}, 60000)'],
-      { stdout: "pipe", stderr: "ignore" },
+      { cwd: dir, stdout: "pipe", stderr: "ignore" },
     ),
   )
   const reader = server.stdout.getReader()
