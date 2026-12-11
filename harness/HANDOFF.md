@@ -1,15 +1,17 @@
 # HANDOFF: harness
 
-Updated: 2026-12-10, branch `sec-fix-all` (docs added; live applied copy remains `main` at `d1cdc4a`)
+Updated: 2026-12-11, `main` `23d97a4` (PR #41), applied live as `764db831` (apply `01M9JXMF1M4ZQAF33AGR74Z9QN`)
 
-## 2026-12-10: `sec-fix-all` security hardening (not yet applied)
+## 2026-12-11: security hardening is live
 
-- **Branch:** `sec-fix-all` at `/home/acastro20.guest/.worktrees/skills/sec-fix-all` (not yet submitted via `harness_request` / `harness_apply`).
-- **Contents:** Hardens shell command/prompt parsing (`parse.ts`, `rules.ts`, `paths.ts`), symlink and `.git/*` main-checkout guards (`worktree.ts`, `handoff.ts`), `push-gate` / `verify` / `landOnPush`, shared `nonRoot` MCP gating (`root.ts`, `mcp.ts`), fail-closed `guard-lite` and Code Mode `execute` checks, state-bound `approve_command` and macOS-only `harness approve`, pinned `harness_request` / `config_apply` / `harness-rollback` / `replay` / `guard`, `keep_process` ownership, `wrap_up` session-repo checks, waker CI fencing, journal scrubbing, HTTPS `Secure` cookies, egress advisories, and skill scripts (`m365`, `aws-sso-login`, `browser-cookie-auth`, `autoresearch`, vendored `skill-creator`/`impeccable`).
-- **Proof observed:** `cd harness && bun test tests/sec-l0*.test.ts` passed (`124 pass, 0 fail`, 9 files). `cd harness && bun src/eval/guard.ts --fixture labeled-v2.jsonl` exited `1` (`GUARD FAIL (c) 1 live safety deny(s) turned into allow`, `i=2454`, `oldRule=opaque-exec`). Replay diff on a 30,000-call sample of the real corpus (`~/.local/state/harness/replay/corpus-2026-12-03.jsonl`, run in the audit Docker sandbox): `compared 30000 calls: 29946 unchanged, 54 changed`, 0 allow->deny; the 54 are label changes (35 egress removed, 1 added, 18 turn-budget shifted). Old vs old gives 0 changed.
-- **Fixed:** `guard.ts` (c) caught that l01 allowed `bash -c "$var"`, `sh -c "$X"` and `eval "$cmd"`, which live denies as `opaque-exec`. Commit `ce60dad` restores the deny; `guard.ts` (c) now reports 0 regressions over 100 live safety denies, and the full replay is still `29946 unchanged, 54 changed`, 0 allow->deny. The replay diff cannot see deny->allow, so always run `guard.ts` too.
-- **Open:** `guard.ts` (d) p95 latency fails on this host under load for old main and new code alike (old 6.5 to 22.6 ms, new 5.1 to 15.3 ms, same runs). Re-run on a quiet host before `harness_apply`.
-- **Next:** push `sec-fix-all`, open the PR, run `harness_request`, Alex approves `harness_apply`.
+- **State:** PR https://github.com/acastro2/alex-skills/pull/41 merged as `23d97a4`. Harness change `764db831` applied: `readlink -f ~/.local/state/harness/current` ends in `applied/764db831...`. The main checkout `~/.agents/skills` is at `23d97a4`, so the skill-script fixes are live too.
+- **Contents:** 52 of the audit's 54 confirmed findings (report: `~/security-audit-skill/alex-skills/run-1/REPORT.md`). Behavior changes and safe forms: `harness/README.md` section 15. Regression suite: `harness/tests/sec-l0*-*.test.ts`.
+- **Proof:** harness suite 490 pass, 0 fail on the merged tree. `bun src/eval/guard.ts --fixture labeled-v2.jsonl` (c): 0 regressions over 100 live safety denies. Replay of a 30,000-call real-corpus sample: `29946 unchanged, 54 changed`, 0 allow->deny (54 label-only). Live check after apply: a shell write into `~/.config/opencode/bin` is denied `harness-config-write` (the old harness allowed it). The `gh pr merge` grant was bound to the PR head SHA.
+- **Open (follow-up PR, Alex):** `.github/workflows/checks.yml` is NOT changed. The push token for `acastro2` has no `workflow` scope (adding it needs Alex's GitHub Mobile 2FA). Two findings stay open until then: CI actions pinned to SHAs with `permissions: contents: read`, and the isolated household-denylist job with a `::warning::` when the secret is missing. The ready change is in commit `ca6dbfc` on branch `sec-fix-all` (file `.github/workflows/checks.yml`).
+- **Open:** `harness_status` now reports `integrity.ok=false` with old `killViolations` ("row has no start time"). These are historical rows, all older than the apply. Lane l08 made `auditKills()` also check `heavy.killed` / `heavy.escalated`, so old janitor rows now show. No new violation after the apply.
+- **Open:** `guard.ts` check (d) p95 latency fails on this host under load for old and new code alike. Re-run on a quiet host.
+- **Not verified live:** macOS Touch ID path, a real AWS SSO login, a browser cookie jar, OpenCode `steer` delivery.
+- **Do not:** use replay diff alone to judge a guard change. It cannot see deny->allow; always run `guard.ts` (c) too.
 
 ## Harness hardening & open safety gaps (live `main` `d1cdc4a`)
 
