@@ -1,6 +1,7 @@
 // approve_command: show Alex one verbatim `gh` or allowed `git` command (question-tool offer in Claude Code and OpenCode, MCP elicitation in other clients) and execute it as argv (no shell) on his Yes.
 import type { Database } from "bun:sqlite"
-import { realpathSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { readFileSync, realpathSync } from "node:fs"
 import { resolve } from "node:path"
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { judge, type NoulQuestion } from "../judgment.ts"
@@ -15,8 +16,18 @@ import { evaluateAutoMerge, isAutoMergeRepo, withMatchHeadCommit } from "./auto-
 import { REPO_RE, runGhForRepo, spawnGh, spawnGit, type Gh, type Git } from "./merge.ts"
 
 const MAX_COMMAND_LEN = 1000
+const MAX_REASON_LEN = 300
 // Reject shell metacharacters, backslashes, newlines, control chars (incl. ANSI ESC/BS), and Unicode bidi overrides before quote parsing.
 const FORBIDDEN_RAW = /[;&|`$<>()\\\r\n\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/
+const REASON_ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/g
+const REASON_UNSAFE_RE = /[\x00-\x1f\x7f\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+
+export function sanitizeReason(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  const cleaned = raw.replace(REASON_ANSI_RE, "").replace(REASON_UNSAFE_RE, " ").replace(/\s+/g, " ").trim()
+  if (!cleaned) return undefined
+  return cleaned.length > MAX_REASON_LEN ? cleaned.slice(0, MAX_REASON_LEN).trimEnd() : cleaned
+}
 const SUBCMD_WORD = /^[a-z][a-z0-9-]*$/
 const GH_BUILTINS = new Set([
   "api", "attestation", "browse", "cache", "gist", "gpg-key", "issue", "label", "org", "pr", "project",
@@ -729,6 +740,14 @@ const REVIEW_FACTORS: Record<string, GateFactor> = {
 
 const PR_URL_RE = /^https?:\/\/[^/\s]+\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/
 const PENDING_DEPLOY_RE = /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/([\w.-]+\/[\w.-]+)\/actions\/runs\/(\d+)\/pending_deployments(?:[?#].*)?$/
+const REST_PR_MERGE_RE = /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/([\w.-]+\/[\w.-]+)\/pulls?\/(\d+)\/merge(?:[?#].*)?$/
+const REST_REPO_MERGE_RE = /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/([\w.-]+\/[\w.-]+)\/merges(?:[?#].*)?$/
+const REST_PR_REVIEW_RE = /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/([\w.-]+\/[\w.-]+)\/pulls?\/(\d+)\/reviews(?:[?#].*)?$/
+const GRAPHQL_PATH_RE = /^(?:https?:\/\/[^/\s]+\/)?\/?graphql(?:[?#].*)?$/
+const GRAPHQL_SENSITIVE_RE = /\b(?:mergePullRequest|enablePullRequestAutoMerge|approveDeployments|addPullRequestReview)\b/
+const API_WRITE_METHODS = new Set(["POST", "PUT", "PATCH"])
+const API_VALUE_SHORTS = new Set(["X", "H", "f", "F", "q", "t", "p", "R"])
+const API_VALUE_LONGS = new Set(["--method", "--header", "--raw-field", "--field", "--input", "--jq", "--template", "--hostname", "--cache", "--preview", "--repo"])
 const ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g
 const GHA_TS_RE = /^\ufeff?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+/
 const PLAN_COUNTS_RE = /\bPlan:\s*(\d+\s+to\s+add,\s*\d+\s+to\s+change,\s*\d+\s+to\s+destroy)\b/
@@ -983,31 +1002,111 @@ async function checkMergeCi(
   )
 }
 
-function parseDeployApproval(args: string[]): { repo: string; runId: string; environmentIds: string[] } | null {
+interface ParsedGhApi {
+  method: string | null
+  effectiveMethod: string
+  hasBody: boolean
+  hasInput: boolean
+  inputFiles: string[]
+  hasAtFile: boolean
+  atFiles: string[]
+  fields: Array<{ key: string; value: string; typed: boolean }>
+  path: string | null
+}
+
+function parseGhApiArgs(args: string[]): ParsedGhApi {
   let method: string | null = null
-  let state: string | null = null
-  const environmentIds: string[] = []
-  const parseField = (v: string | undefined) => {
-    if (!v) return
-    if (v.startsWith("state=")) state = v.slice(6)
-    else if (v.startsWith("environment_ids[]=")) {
-      const id = v.slice("environment_ids[]=".length).trim()
-      if (id) environmentIds.push(id)
+  let hasBody = false
+  let hasInput = false
+  const inputFiles: string[] = []
+  let hasAtFile = false
+  const atFiles: string[] = []
+  const fields: Array<{ key: string; value: string; typed: boolean }> = []
+  let path: string | null = null
+
+  const addField = (kv: string | undefined, typed: boolean) => {
+    hasBody = true
+    if (!kv) return
+    const eq = kv.indexOf("=")
+    if (eq > 0) {
+      const key = kv.slice(0, eq)
+      const value = kv.slice(eq + 1)
+      fields.push({ key, value, typed })
+      if (typed && value.startsWith("@")) {
+        hasAtFile = true
+        atFiles.push(value.slice(1))
+      }
+    } else {
+      fields.push({ key: kv, value: "", typed })
     }
   }
+
+  let afterDoubleDash = false
   for (let i = 1; i < args.length; i++) {
     const a = args[i]!
-    if (a === "--") break
-    const mm = /^(?:-X=?|--method=)(.+)$/.exec(a)
-    if (a === "-X" || a === "--method") { if (args[++i]) method = args[i]!.toUpperCase() }
-    else if (mm) method = mm[1]!.toUpperCase()
-    else if (a === "-f" || a === "-F" || a === "--field" || a === "--raw-field") parseField(args[++i])
-    else if (/^(?:-[fF]=?|--(?:raw-)?field=)/.test(a)) parseField(a.replace(/^(?:-[fF]=?|--(?:raw-)?field=)/, ""))
-    else if (a.startsWith("-") && !a.includes("=") && API_VALUE_FLAGS.has(a)) i++
+    if (!afterDoubleDash && a === "--") {
+      afterDoubleDash = true
+      continue
+    }
+    if (afterDoubleDash || !a.startsWith("-") || a === "-") {
+      if (path === null) path = a
+      continue
+    }
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=")
+      const name = eq === -1 ? a : a.slice(0, eq)
+      const hasEq = eq !== -1
+      const val = hasEq ? a.slice(eq + 1) : API_VALUE_LONGS.has(name) ? args[++i] : undefined
+      if (name === "--method") {
+        if (val) method = val.toUpperCase()
+      } else if (name === "--raw-field") {
+        addField(val, false)
+      } else if (name === "--field") {
+        addField(val, true)
+      } else if (name === "--input") {
+        hasInput = true
+        hasBody = true
+        if (val) inputFiles.push(val)
+      }
+      continue
+    }
+    const s = a.slice(1)
+    for (let j = 0; j < s.length; j++) {
+      const ch = s[j]!
+      if (API_VALUE_SHORTS.has(ch)) {
+        const rest = s.slice(j + 1)
+        const val = rest.length > 0 ? (rest.startsWith("=") ? rest.slice(1) : rest) : args[++i]
+        if (ch === "X") {
+          if (val) method = val.toUpperCase()
+        } else if (ch === "f") {
+          addField(val, false)
+        } else if (ch === "F") {
+          addField(val, true)
+        }
+        break
+      }
+      if (s[j + 1] === "=") break
+    }
   }
-  if ((method ?? "POST") !== "POST" || state?.toLowerCase() !== "approved") return null
-  const m = PENDING_DEPLOY_RE.exec(firstPositional(args, 1, API_VALUE_FLAGS) ?? "")
-  return m ? { repo: m[1]!, runId: m[2]!, environmentIds } : null
+
+  const effectiveMethod = method ?? (hasBody || hasInput ? "POST" : "GET")
+  return { method, effectiveMethod, hasBody, hasInput, inputFiles, hasAtFile, atFiles, fields, path }
+}
+
+function parseDeployApproval(args: string[]): { repo: string; runId: string; environmentIds: string[] } | null {
+  const api = parseGhApiArgs(args)
+  if (!API_WRITE_METHODS.has(api.effectiveMethod)) return null
+  const m = PENDING_DEPLOY_RE.exec(api.path ?? "")
+  if (!m) return null
+  const stateVals: string[] = []
+  const environmentIds: string[] = []
+  for (const f of api.fields) {
+    if (/^state(?:$|\[)/i.test(f.key)) stateVals.push(f.value.toLowerCase())
+    else if (f.key === "environment_ids[]" && f.value.trim()) environmentIds.push(f.value.trim())
+  }
+  // Only skip the deploy gate for an unambiguous literal rejection with no opaque file payloads.
+  if (stateVals.length === 1 && stateVals[0] === "rejected" && !api.hasInput && !api.hasAtFile) return null
+  return { repo: m[1]!, runId: m[2]!, environmentIds }
 }
 
 async function checkDeployApproval(
@@ -1226,10 +1325,161 @@ async function runApprovalGate(
     return checkPrApproval(db, session, repo, gh.prTarget, run, runJudge)
   }
   if (args[0] === "api") {
+    const api = parseGhApiArgs(args)
+    if (api.hasInput || api.hasAtFile) {
+      return {
+        kind: "refuse",
+        message: "Refused: opaque file payloads (--input or @file) are not allowed in `gh api` through approve_command. Pass literal inline `-f`/`-F` fields so Alex can inspect them.",
+      }
+    }
     const deploy = parseDeployApproval(args)
     if (deploy) return checkDeployApproval(db, session, deploy.repo, deploy.runId, run, runJudge, deploy.environmentIds)
+    if (API_WRITE_METHODS.has(api.effectiveMethod) && api.path) {
+      const prMerge = REST_PR_MERGE_RE.exec(api.path)
+      if (prMerge) return checkMergeCi(db, session, prMerge[1]!, prMerge[2]!, run, runJudge, false)
+      if (REST_REPO_MERGE_RE.test(api.path)) {
+        return { kind: "refuse", message: "Refused: use `gh pr merge` instead of `gh api .../merges` so CI and conflict checks can run." }
+      }
+      const prReview = REST_PR_REVIEW_RE.exec(api.path)
+      if (prReview) return checkPrApproval(db, session, prReview[1]!, prReview[2]!, run, runJudge)
+      if (GRAPHQL_PATH_RE.test(api.path) && api.fields.some((f) => GRAPHQL_SENSITIVE_RE.test(f.value))) {
+        return {
+          kind: "refuse",
+          message: "Refused: use `gh pr merge`, `gh pr review`, or the REST pending_deployments endpoint instead of GraphQL so pre-approval checks can run.",
+        }
+      }
+    }
   }
   return { kind: "green" }
+}
+
+function extractPrBodyFiles(args: string[], subcmd: string | null): string[] {
+  if (args[0] !== "pr" || (subcmd !== "merge" && subcmd !== "review")) return []
+  const spec = subcmd === "merge" ? PR_MERGE_SPEC : PR_REVIEW_SPEC
+  const files: string[] = []
+  let i = 1
+  for (; i < args.length; i++) {
+    const a = args[i]!
+    if (a === "--") return files
+    const m = matchRepoArg(args, i)
+    if (m) {
+      i = m.nextIdx
+      continue
+    }
+    if (a.startsWith("-")) continue
+    i++
+    break
+  }
+  let afterDoubleDash = false
+  for (; i < args.length; i++) {
+    const a = args[i]!
+    if (!afterDoubleDash && a === "--") {
+      afterDoubleDash = true
+      continue
+    }
+    if (afterDoubleDash || !a.startsWith("-") || a === "-") continue
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=")
+      const name = eq === -1 ? a : a.slice(0, eq)
+      const hasEq = eq !== -1
+      if (name === "--body-file") {
+        const val = hasEq ? a.slice(eq + 1) : args[++i]
+        if (val) files.push(val)
+      } else if (!hasEq && spec.valueLong.has(name)) {
+        i++
+      }
+      continue
+    }
+    const s = a.slice(1)
+    for (let j = 0; j < s.length; j++) {
+      const ch = s[j]!
+      if (spec.valueShort.has(ch)) {
+        const rest = s.slice(j + 1)
+        const val = rest.length > 0 ? (rest.startsWith("=") ? rest.slice(1) : rest) : args[++i]
+        if (ch === "F" && val) files.push(val)
+        break
+      }
+      if (s[j + 1] === "=") break
+    }
+  }
+  return files
+}
+
+function hasMatchHeadCommit(args: string[]): boolean {
+  for (const a of args) {
+    if (a === "--") break
+    if (a === "--match-head-commit" || a.startsWith("--match-head-commit=")) return true
+  }
+  return false
+}
+
+function computeStateBinding(
+  opts: {
+    isGit: boolean
+    gitParsed: Extract<GitParseResult, { ok: true }> | null
+    args: string[]
+    gh: ParsedGhArgs | null
+    repo: string | null
+  },
+  run: Gh,
+  runGit: Git,
+): { ok: true; tag: string | null; headSha?: string } | { ok: false; reason: string } {
+  const parts: string[] = []
+  let headSha: string | undefined
+
+  if (opts.isGit && opts.gitParsed) {
+    if (opts.gitParsed.action === "branch-delete") {
+      const tip = runGit(["-C", opts.gitParsed.repo, "rev-parse", "--verify", `refs/heads/${opts.gitParsed.branch}`])
+      const sha = tip.code === 0 ? tip.stdout.trim() : ""
+      if (!/^[0-9a-f]{7,40}$/i.test(sha)) {
+        return { ok: false, reason: `could not resolve commit SHA for branch '${opts.gitParsed.branch}'` }
+      }
+      parts.push(`git:${sha}`)
+    } else {
+      const head = runGit(["-C", opts.gitParsed.path, "rev-parse", "--verify", "HEAD"])
+      const st = runGit(["-C", opts.gitParsed.path, "-c", "color.status=never", "status", "--short"])
+      const diff = runGit(["-C", opts.gitParsed.path, "-c", "color.diff=never", "diff", "HEAD"])
+      const h = createHash("sha256")
+        .update(head.code === 0 ? head.stdout.trim() : "")
+        .update("\0")
+        .update(st.code === 0 ? st.stdout : "")
+        .update("\0")
+        .update(diff.code === 0 ? diff.stdout : "")
+        .digest("hex")
+        .slice(0, 16)
+      parts.push(`git:${h}`)
+    }
+  } else {
+    let prRef: { pr: string; repo: string | null } | null = null
+    if (opts.args[0] === "pr" && opts.gh?.prSubcmd === "merge") {
+      prRef = resolvePrTarget(opts.repo, opts.gh.prTarget, run)
+    } else if (opts.args[0] === "api") {
+      const api = parseGhApiArgs(opts.args)
+      if (API_WRITE_METHODS.has(api.effectiveMethod) && api.path) {
+        const m = REST_PR_MERGE_RE.exec(api.path)
+        if (m) prRef = { repo: m[1]!, pr: m[2]! }
+      }
+    }
+    if (prRef) {
+      const repoFlags = prRef.repo ? ["-R", prRef.repo] : []
+      const j = ghJson(prRef.repo, ["pr", "view", prRef.pr, ...repoFlags, "--json", "headRefOid"], run) as { headRefOid?: unknown } | null
+      if (typeof j?.headRefOid === "string" && /^[0-9a-f]{7,40}$/i.test(j.headRefOid)) {
+        headSha = j.headRefOid
+        parts.push(`sha:${headSha}`)
+      }
+    }
+    for (const f of extractPrBodyFiles(opts.args, opts.gh?.prSubcmd ?? null)) {
+      if (f === "-") return { ok: false, reason: "stdin ('-') is not allowed for --body-file in approve_command" }
+      try {
+        const digest = createHash("sha256").update(readFileSync(f)).digest("hex").slice(0, 16)
+        parts.push(`file:${digest}`)
+      } catch {
+        return { ok: false, reason: `cannot read input file: ${f}` }
+      }
+    }
+  }
+
+  return { ok: true, tag: parts.length ? parts.join(",") : null, ...(headSha ? { headSha } : {}) }
 }
 
 interface ActiveWorkstream {
@@ -1301,7 +1551,7 @@ export async function approveCommand(
   const tok = tokenizeCommand(a.command)
   if (!tok.ok) return { ok: false, message: `Refused: ${tok.reason}.` }
 
-  const why = a.reason?.trim()
+  const why = sanitizeReason(a.reason)
   let trimmed: string
   let argv: string[]
   let args: string[]
@@ -1309,6 +1559,7 @@ export async function approveCommand(
   let repo: string | null = null
   let gh: ParsedGhArgs | null = null
   let isGit = false
+  let gitParsed: Extract<GitParseResult, { ok: true }> | null = null
 
   const buildGhMessage = (ghArgs: string[], parsedGh: ParsedGhArgs, effectiveRepo: string | null, cmdTrimmed: string): string => {
     const reading = formatGhCommand(ghArgs, parsedGh, effectiveRepo)
@@ -1341,6 +1592,7 @@ export async function approveCommand(
     const prep = prepareGitCommand(parsed, runGit)
     if (!prep.ok) return { ok: false, message: `Refused: ${prep.reason}.` }
     ;({ trimmed, argv, args } = parsed)
+    gitParsed = parsed
     repo = parsed.repo
     isGit = true
     const detailBlock = prep.details.length ? `\n\n${prep.details.join("\n")}` : ""
@@ -1349,9 +1601,20 @@ export async function approveCommand(
     return { ok: false, message: "Refused: first word must be `gh` or `git`." }
   }
 
-  const isMerge = !isGit && args[0] === "pr" && gh?.prSubcmd === "merge"
+  const isRestPrMerge =
+    !isGit &&
+    args[0] === "api" &&
+    (() => {
+      const api = parseGhApiArgs(args)
+      return API_WRITE_METHODS.has(api.effectiveMethod) && !!api.path && REST_PR_MERGE_RE.test(api.path)
+    })()
+  const isMerge = (!isGit && args[0] === "pr" && gh?.prSubcmd === "merge") || isRestPrMerge
   const ws = activeWorkstream(db, a.session)
   const multiMergeLine = isMerge && ws ? multiMergeWarning(db, ws) : null
+
+  const state = computeStateBinding({ isGit, gitParsed, args, gh, repo }, run, runGit)
+  if (!state.ok) return { ok: false, message: `Refused: ${state.reason}.` }
+  const makeTarget = (cmdText: string) => (state.tag ? `cmd ${cmdText} [${state.tag}]` : `cmd ${cmdText}`)
 
   // The why goes first: Alex reads the reason before the command (2026-12-03); a repeat merge in the same workstream asks why first.
   const withWhy = (m: string) => {
@@ -1482,18 +1745,27 @@ export async function approveCommand(
 
   const clientName = server?.getClientVersion()?.name
   if (questionToolClient(clientName)) {
-    let target = `cmd ${trimmed}`
+    let target = makeTarget(trimmed)
     let token = holds(db, { kind: "merge", session: a.session, target })
-    let consumed = token ? consume(db, token) : false
-    if (!consumed && isMerge && gh?.flags.has("--delete-branch")) {
-      const strippedArgs = stripDeleteBranch(args)
-      const strippedArgv = ["gh", ...strippedArgs]
-      const strippedTrimmed = formatCommand(strippedArgv)
-      const strippedTarget = `cmd ${strippedTrimmed}`
+    let matchedStripped = false
+    let strippedArgs: string[] | undefined
+    let strippedArgv: string[] | undefined
+    let strippedTrimmed: string | undefined
+    let strippedTarget: string | undefined
+    if (!token && isMerge && gh?.flags.has("--delete-branch")) {
+      strippedArgs = stripDeleteBranch(args)
+      strippedArgv = ["gh", ...strippedArgs]
+      strippedTrimmed = formatCommand(strippedArgv)
+      strippedTarget = makeTarget(strippedTrimmed)
       const strippedToken = holds(db, { kind: "merge", session: a.session, target: strippedTarget })
-      if (strippedToken && consume(db, strippedToken)) {
+      if (strippedToken) {
         token = strippedToken
-        consumed = true
+        matchedStripped = true
+      }
+    }
+    let consumed = false
+    if (token) {
+      if (matchedStripped && strippedArgs && strippedArgv && strippedTrimmed && strippedTarget) {
         args = strippedArgs
         argv = strippedArgv
         trimmed = strippedTrimmed
@@ -1503,6 +1775,11 @@ export async function approveCommand(
         approvedMessage = withWhy(message)
         target = strippedTarget
       }
+      if (!isGit) {
+        const gate = await runApprovalGate(db, a.session, args, gh, repo, run, runJudge)
+        if (gate.kind === "refuse") return { ok: false, message: gate.message }
+      }
+      consumed = consume(db, token)
     }
     if (!consumed) {
       let autoApproved = false
@@ -1511,7 +1788,7 @@ export async function approveCommand(
         if (gate.kind === "refuse") return { ok: false, message: gate.message }
         if (gate.stripDeleteBranch) {
           const note = applyStrip(gate.stripDeleteBranch)
-          target = `cmd ${trimmed}`
+          target = makeTarget(trimmed)
           message = `${note}\n\n${message}`
         }
         if (gate.kind === "warn") message = `${gate.line}\n\n${message}`
@@ -1576,6 +1853,12 @@ export async function approveCommand(
         })
         return { ok: false, message: "Alex said No. Nothing was run." }
       }
+      if (state.tag) {
+        const afterState = computeStateBinding({ isGit, gitParsed, args, gh, repo }, run, runGit)
+        if (!afterState.ok || afterState.tag !== state.tag) {
+          return { ok: false, message: "Refused: target state changed while waiting for confirmation. Inspect and ask again." }
+        }
+      }
       approvedMessage = res.message
     }
   }
@@ -1629,11 +1912,15 @@ export async function approveCommand(
     }
   }
 
+  const execArgs =
+    !isGit && args[0] === "pr" && gh?.prSubcmd === "merge" && state.headSha && !hasMatchHeadCommit(args)
+      ? [...args, "--match-head-commit", state.headSha]
+      : args
   const exec = isGit
     ? { user: null, r: runGit(args) }
     : repo
-      ? runGhForRepo(repo, args, run)
-      : { user: null, r: run(args) }
+      ? runGhForRepo(repo, execArgs, run)
+      : { user: null, r: run(execArgs) }
   const { r, user } = exec
   const output = [r.stdout, r.stderr].filter((s) => s.trim() !== "").join("\n").trim().slice(-2000)
 

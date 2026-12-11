@@ -12,6 +12,16 @@ import { upsertSession } from "./ledger/journal.ts"
 
 const CLI_SESSION = "harness-cli"
 const NO_TTY = "approve needs a terminal: run it yourself, not through an agent"
+const LINUX_DISABLED =
+  "Refused: `harness approve` requires macOS Touch ID and is disabled on this OS. Approve through the question tool, MCP elicitation, or the harness dashboard."
+
+// Strip ANSI CSI/OSC/DCS/2-byte ESC sequences, C0 controls (except \n and \t), C1 controls, and Unicode bidi controls.
+const TTY_UNSAFE_RE =
+  /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])|[\x00-\x08\x0b-\x1f\x7f\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+
+export function sanitizeTtyText(text: string): string {
+  return text.replace(TTY_UNSAFE_RE, "")
+}
 
 class Exit extends Error {
   constructor(
@@ -94,8 +104,7 @@ function openTty(): Tty {
 
 function touchId(tty: Tty, reason: string): void {
   if (process.platform !== "darwin") {
-    tty.say("No Touch ID on this OS: skipped.\n")
-    return
+    throw new Exit(1, LINUX_DISABLED)
   }
   const src = join(import.meta.dir, "..", "bin", "touchid.swift")
   const bin = join(process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness"), "bin", "touchid")
@@ -122,6 +131,7 @@ function gate(tty: Tty, summary: string, expected: string, label: string, reason
 // ---- commands ----
 
 function approve(db: Database, prefix: string | undefined, tty: Tty): string {
+  if (process.platform !== "darwin") throw new Exit(1, LINUX_DISABLED)
   if (!prefix || !/^[0-9a-f]{8,40}$/i.test(prefix)) throw new Exit(1, "usage: harness approve <sha8>")
   const matches = openRequests(db).filter((r) => r.sha.startsWith(prefix.toLowerCase()))
   if (matches.length === 0) throw new Exit(1, `No open request with sha ${prefix}. Run: harness requests`)
@@ -130,9 +140,10 @@ function approve(db: Database, prefix: string | undefined, tty: Tty): string {
   const sha8 = r.sha.slice(0, 8)
   const digest8 = r.digest.slice(0, 8)
   const review = r.review_seq === null ? null : (db.query("select prompt_text t from journal where seq = ?").get(r.review_seq) as { t: string | null } | null)?.t
-  const lines = (review ?? "(no review text journaled)").split("\n")
+  const lines = sanitizeTtyText(review ?? "(no review text journaled)").split("\n")
   const shown = lines.slice(0, 15).join("\n") + (lines.length > 15 ? `\n... ${lines.length - 15} more lines (full text on the harness page)` : "")
-  gate(tty, `\nHarness change ${sha8} (digest ${digest8}), asked by ${r.session_id ?? "unknown"}, ${age(r.created_at)} ago\n\n${shown}\n\n`, digest8, `the digest (${digest8})`, `Approve harness change ${sha8}`)
+  const asker = sanitizeTtyText(r.session_id ?? "unknown")
+  gate(tty, `\nHarness change ${sha8} (digest ${digest8}), asked by ${asker}, ${age(r.created_at)} ago\n\n${shown}\n\n`, digest8, `the digest (${digest8})`, `Approve harness change ${sha8}`)
   upsertSession(db, { id: CLI_SESSION, tool: "cli", interactive: true })
   const out = command(db, { channel: "cli", session: CLI_SESSION, isRootSession: true, text: `HARNESS-OK ${sha8} ${digest8}` })
   if (out.kind !== "grant") throw new Exit(1, "The authority module did not accept this approval. Nothing granted.")
@@ -148,6 +159,9 @@ export function main(argv: string[]): number {
     return 1
   }
   try {
+    if (verb === "approve" && process.platform !== "darwin") {
+      throw new Exit(1, LINUX_DISABLED)
+    }
     const tty = verb === "approve" ? openTty() : null
     try {
       const db = openLedger()

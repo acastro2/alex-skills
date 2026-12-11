@@ -383,7 +383,8 @@ export const TOOLS: Tool[] = [
         },
         reason: {
           type: "string",
-          description: "Optional short reason shown to Alex under the command",
+          maxLength: 300,
+          description: "Optional short single-line reason (<= 300 chars) shown to Alex above the command",
         },
       },
       ["command"],
