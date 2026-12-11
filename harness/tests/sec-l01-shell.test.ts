@@ -56,6 +56,11 @@ describe("l01-shell security regressions", () => {
       ["PY=$HOME/.cache/x/venv/bin/python; $PY -c \"import shutil; shutil.rmtree('/outside')\"", "recursive-delete"],
       ['R=(rm -rf); "${R[@]}" /outside', "recursive-delete"],
       ["$(mise which bun) harness/src/install.ts --uninstall", "harness-self"],
+      ['bash -c "$line"', "opaque-exec"],
+      ['sh -c "$X"', "opaque-exec"],
+      ['eval "$cmd"', "opaque-exec"],
+      ['x=$(grep a f); bash -c "$x"', "opaque-exec"],
+      ['bash -c "$(cat f)"', "opaque-exec"],
     ]
     for (const [cmd, rule] of cases) {
       expect(checkShell(cmd, ctx)?.ruleId, cmd).toBe(rule)
@@ -77,6 +82,8 @@ describe("l01-shell security regressions", () => {
       'U=(timeout 400 uv run -q); "${U[@]}" pytest',
       't(){ out=$("$@" --profile $p --region $r); }',
       'run_check(){ eval "$@"; }',
+      "bash -c 'echo ok'",
+      'run(){ eval "$@"; }; run ls',
     ]
     for (const cmd of cases) {
       expect(checkShell(cmd, ctx), cmd).toBeNull()

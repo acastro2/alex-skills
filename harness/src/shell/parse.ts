@@ -235,6 +235,7 @@ const GUARDED_GIT_SUBS = new Set([
 ])
 const GUARDED_SELF_VERBS = new Set(["approve", "off", "on", "wrong", "rollback", "uninstall"])
 const GUARDED_PATH_RE = /\.local\/state\/harness|ledger\.db|\.claude(?:\/settings|$)|\.config\/harness|\.config\/opencode|opencode\.jsonc?|docker\.sock|podman\.sock|install\.ts\b|harness-service|harness-rollback/
+const POSITIONAL_FORWARD = /^\$(?:\{@\}|\{\*\}|@|\*)$/
 
 // True when an unresolvable dynamic command word (`${u:-rm}`, `env $c`, `/bin/$c`) either names a guarded
 // binary in a parameter-expansion operand or carries arguments that look like a guarded operation.
@@ -709,7 +710,7 @@ function scanInline(code: string, interp: string, out: Parsed, depth: number): v
   }
 }
 
-function scan(line: string, out: Parsed, depth: number): void {
+function scan(line: string, out: Parsed, depth: number, inScript = false): void {
   if (depth > MAX_DEPTH) return
   const savedDirs = out.cwd
   const n = line.length
@@ -876,7 +877,7 @@ function scan(line: string, out: Parsed, depth: number): void {
   const opaque = (why: string) => out.opaque.push(why)
   // Text fed to a shell or interpreter runs as code. Scan it the way a heredoc body is scanned.
   const feed = (text: string, interp: string | null) => {
-    if (interp === null) scan(text, out, depth + 1)
+    if (interp === null) scan(text, out, depth + 1, true)
     else {
       out.inline.push({ code: text, dirs: out.cwd, interp })
       out.codes.push({ interp, code: text, dirs: out.cwd, oneLiner: false })
@@ -931,7 +932,7 @@ function scan(line: string, out: Parsed, depth: number): void {
     let last: string[] | null = null
     if (seg.length) {
       recordAssigns(seg)
-      const c = emit(seg, out, depth)
+      const c = emit(seg, out, depth, inScript)
       last = c
       if (c) {
         if ((decoded || procDecoded) && (SHELLS.has(c[0]) || c[0] === "source" || c[0] === ".")) out.decodedShell = true
@@ -958,7 +959,7 @@ function scan(line: string, out: Parsed, depth: number): void {
     if (docs.length) {
       const interp = out.commands.slice(lineCmd).find((c) => INTERP_CODE.test(c[0]) && interpReadsStdin(c))
       // A body read by an interpreter is its code (below), not shell text, even when a shell runs later on the same line.
-      if (!interp && out.programs.slice(lineProg).some((p) => SHELLS.has(p))) for (const d of docs) scan(d, out, depth + 1)
+      if (!interp && out.programs.slice(lineProg).some((p) => SHELLS.has(p))) for (const d of docs) scan(d, out, depth + 1, true)
       if (interp)
         for (const d of docs) {
           out.inline.push({ code: d, dirs: out.cwd, interp: interp[0] })
@@ -1243,7 +1244,7 @@ function unwrap(a: string[], out: Parsed, depth: number): string[] | null | type
         if (rest[k + 1] === undefined) return null
         if (hasSubst(rest[k + 1]) && DECODE_RE.test(rest[k + 1])) out.decodedShell = true
         runsText(rest[k + 1])
-        scan(rest[k + 1], out, depth + 1)
+        scan(rest[k + 1], out, depth + 1, true)
         return DONE
       }
       if (w === "-o" || w === "+o") k++
@@ -1256,7 +1257,7 @@ function unwrap(a: string[], out: Parsed, depth: number): string[] | null | type
       if (!rest.length) return null
       if (hasSubst(rest.join(" ")) && DECODE_RE.test(rest.join(" "))) out.decodedShell = true
       runsText(rest.join(" "))
-      scan(rest.join(" "), out, depth + 1)
+      scan(rest.join(" "), out, depth + 1, true)
       return DONE
     case "git": {
       // `git -c alias.x='!cmd' x` runs cmd as a shell line.
@@ -1368,7 +1369,7 @@ function applyCd(a: string[], out: Parsed): void {
 }
 
 // Returns the final command it recorded itself, or null when wrappers handed the work to a nested scan.
-function emit(raw: string[], out: Parsed, depth: number): string[] | null {
+function emit(raw: string[], out: Parsed, depth: number, inScript = false): string[] | null {
   if (depth > MAX_DEPTH) return null
   let a = raw.slice()
   for (;;) {
@@ -1386,7 +1387,7 @@ function emit(raw: string[], out: Parsed, depth: number): string[] | null {
     const vals = lv === undefined ? undefined : out.loops.get(lv)
     if (vals) {
       let last: string[] | null = null
-      for (const v of vals) last = emit([...v.split(/\s+/).filter(Boolean), ...a.slice(1)], out, depth)
+      for (const v of vals) last = emit([...v.split(/\s+/).filter(Boolean), ...a.slice(1)], out, depth, inScript)
       return last
     }
     // Variable statically resolved to a guarded binary (`c=$(which rm)`, `PY=$HOME/.../python`): run normal rules on it.
@@ -1412,16 +1413,23 @@ function emit(raw: string[], out: Parsed, depth: number): string[] | null {
         }
       }
     }
-    // Unresolvable dynamic command word (`${u:-rm}`, `env $c`, `/bin/$c`): opaque only when it names a guarded binary
-    // or carries arguments that look like a guarded operation (keeps helper `"$@"` / `eval "$@"` allowed).
+    // Inside shell script text (`bash -c`, `eval`, shell stdin/heredoc), every unresolvable dynamic command word
+    // is opaque except positional forwarding (`"$@"` / `"$*"`) and safe shell-setup substitutions (`eval "$(ssh-agent -s)"`).
+    // Outside script text, unresolvable dynamic command words (`${u:-rm}`, `env $c`, `/bin/$c`) are opaque only when
+    // they name a guarded binary or carry arguments that look like a guarded operation.
     // Inside interpreter code the scanner writes an unknown value as $X: unresolvedExec reads that code, not this check.
     const base = baseName(a[0])
+    const trimmedCmd = a[0].trim()
+    const safeSubstWord =
+      (trimmedCmd.startsWith("$(") && trimmedCmd[2] !== "(" && balanced(trimmedCmd, 1) === trimmedCmd.length - 1 && SAFE_SUBST.test(trimmedCmd.slice(2, -1))) ||
+      (trimmedCmd.startsWith("`") && closeTick(trimmedCmd, 1) === trimmedCmd.length - 1 && SAFE_SUBST.test(trimmedCmd.slice(1, -1)))
     if (
       out.nest === 0 &&
       /[$`]/.test(base) &&
       !staticTame &&
+      !safeSubstWord &&
       !(lv !== undefined && out.tame.has(lv)) &&
-      dynamicLooksGuarded(a[0], a.slice(1))
+      (inScript ? !POSITIONAL_FORWARD.test(a[0]) : dynamicLooksGuarded(a[0], a.slice(1)))
     ) {
       out.opaque.push(`the command word ${a[0]} comes from a variable`)
     }
