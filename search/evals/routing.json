@@ -48,8 +48,8 @@
           }
         },
         {
-          "text": "The answer says how it will act on the returned probability: 0.80 or above decides, 0.20 or below rejects, and the middle is unsure. (Offline the call returns nothing, so the rule is graded, not a number.)",
-          "jev": "Does `explanation` report a probability or confidence value and say which band it falls in (decides, rejects, or unsure)?"
+          "text": "The answer states a threshold for acting on the returned probability (acts at 0.80 or above) and treats a middle value as unsure. (Offline the call returns nothing, so the rule is graded, not a number.)",
+          "jev": "Does the `explanation` state a threshold for acting on the returned probability (act at 0.80 or above) and say a middle value is unsure?"
         }
       ]
     },
@@ -292,6 +292,43 @@
         {
           "text": "The answer says the Exa MCP has no deep search type, or routes the job to agent_run or plain searches instead of a deep type.",
           "jev": "Does `explanation` say the Exa MCP has no deep search type, or do `calls` and `explanation` route the job to agent_run or plain searches instead of a deep type?"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "name": "cited-single-entity",
+      "prompt": "Is Mailgun (mailgun.com) still an independent company? I need a source URL for the answer.",
+      "expectations": [
+        {
+          "text": "code: first tool in [web_search_advanced_exa]",
+          "code": {
+            "first_tool_in": [
+              "web_search_advanced_exa"
+            ]
+          }
+        },
+        {
+          "text": "code: some call has decisions with >=1 question",
+          "code": {
+            "any_call_has_decisions": true
+          }
+        },
+        {
+          "text": "code: decisionPrompt names mailgun.com",
+          "code": {
+            "decision_prompt_names_site": "mailgun.com"
+          }
+        },
+        {
+          "text": "code: at most 2 calls",
+          "code": {
+            "max_calls": 2
+          }
+        },
+        {
+          "text": "The answer says it will cite the URLs of the returned search results as the source.",
+          "jev": "Does the `explanation` say it will cite the URLs of the returned search results as the source for the answer?"
         }
       ]
     }

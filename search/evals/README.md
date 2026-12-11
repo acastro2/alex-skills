@@ -55,7 +55,7 @@ Iteration 1 call bounds were widened after reading the outputs: both guides spli
 
 ## Routing evals
 
-Whole-skill routing evals (`routing.json`) test `SKILL.md` and `references/` together across 10 prompts: Exa Decisions (`choice`, `noul`, `score`, unsure band, HIPAA rejection), Exa Agent, plain/filtered Exa Search, Context7 library docs, `web_fetch_exa` on a known URL, and no `deep` type in MCP.
+Whole-skill routing evals (`routing.json`) test `SKILL.md` and `references/` together across 11 prompts: Exa Decisions (`choice`, `noul`, `score`, unsure band, HIPAA rejection), Exa Agent, plain/filtered Exa Search, Context7 library docs, `web_fetch_exa` on a known URL, and no `deep` type in MCP.
 
 ### Safe run
 
@@ -87,5 +87,12 @@ python3 -I grade_routing.py apply $W      # writes grading.json per run and prin
 
 ### Results
 
-| Iteration | Date | Model | New | Old |
-| --- | --- | --- | --- | --- |
+| Iteration | Date | Model | Fixed | New | Old |
+| --- | --- | --- | --- | --- | --- |
+| 3 | 2026-12-11 | sonnet, 2 runs, evals 1-10 | - | 65/72 | 46/72 |
+| 4 | 2026-12-11 | sonnet, 2 runs, evals 1-10 | 70/72 | 70/72 | 50/72 |
+| 5 | 2026-12-11 | sonnet, 2 runs, evals 1 and 11 | 24/24 | 24/24 | 7/24 |
+
+Versions: old is `f1adfa7` (before Decisions), new is `6ce2bc7` (PR #47), fixed is the review-fix commit (Decisions ahead of the Agent branch, current Agent effort and stop reasons, fetch limits). Snapshots: `~/.agents/skill-workspace/alex-skills/search/iteration-{3,4,5}/skill-snapshot/`.
+
+Iteration 3 found two harness faults, not skill faults. A Claude Code Stop hook fired inside `claude -p` and hid the calls in eval 3 (0 calls): the runner now passes `--setting-sources project`. Eval 1 asked for a reported probability, which offline runs cannot produce: it now grades the threshold rule. Iteration 4 loosened that rule to 0.80-and-middle, because a `choice` question has no reject band; the outputs it failed stated the rule correctly. Eval 11 (one entity, with a source URL) was added for the review finding that the Agent citation bullet caught single-entity questions. Sonnet picked Decisions with both new and fixed, so the order fix shows no measured gain; it is kept because it removes the overlap and costs nothing. Claude cost: USD 4.79, 3.86, 0.53. Zero Exa calls.
