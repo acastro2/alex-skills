@@ -1,8 +1,8 @@
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { consume, holds, requestApply } from "../ledger/authority.ts"
 import { getMeta, setMeta } from "../ledger/db.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
@@ -55,16 +55,36 @@ function extract(repo: string, sha: string, dir: string): void {
   if (t.exitCode !== 0) throw new Error(`tar failed: ${t.stderr.toString().trim()}`)
 }
 
-// The review diffs against main. A sha that already sits on main shows its own change against its parent.
-function mainBase(repo: string, sha: string): string {
-  const ok = (rev: string) => git(repo, "rev-parse", "--verify", "--quiet", `${rev}^{commit}`).out.trim()
-  for (const m of ["origin/HEAD", "origin/main", "origin/master", "main", "master"]) {
-    const tip = ok(m)
-    if (!tip) continue
-    const mb = git(repo, "merge-base", sha, tip).out.trim()
-    if (mb && mb !== sha) return mb
+function gitCommonDir(path: string): string {
+  const common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir").out.trim()
+  if (!common) return ""
+  try {
+    return realpathSync(common)
+  } catch {
+    return common
   }
-  return ok(`${sha}^`) || EMPTY_TREE
+}
+
+function pinnedHarnessRepo(db: Database, installedRequestId: string | null): string | null {
+  const envRepo = process.env.HARNESS_REPO?.trim()
+  if (envRepo) return mainRepo(envRepo)
+  const stored = getMeta(db, "harness_repo") ?? (installedRequestId ? getMeta(db, `request_repo:${installedRequestId}`) : null)
+  if (stored) return mainRepo(stored)
+  if (installedRequestId) {
+    const selfTop = git(resolve(import.meta.dir, "../.."), "rev-parse", "--show-toplevel").out.trim()
+    if (selfTop) return mainRepo(selfTop)
+  }
+  return null
+}
+
+function assertPinnedRepo(db: Database, repo: string, installedRequestId: string | null): void {
+  const pinned = pinnedHarnessRepo(db, installedRequestId)
+  if (!pinned) return
+  const reqCommon = gitCommonDir(repo)
+  const pinCommon = gitCommonDir(pinned)
+  if (!pinCommon || !reqCommon || reqCommon !== pinCommon) {
+    throw new Error(`unpinned repository: ${repo} does not match the harness repository ${pinned}`)
+  }
 }
 
 function installArgs(): string[] {
@@ -152,29 +172,73 @@ export function request(db: Database, o: { session: string; sha: string; cwd?: s
   const repo = mainRepo(top)
   if (git(repo, "cat-file", "-e", `${o.sha}^{commit}`).code !== 0) throw new Error(`unknown commit: ${o.sha}`)
 
-  // Review against what is installed now: a diff against main alone hides every commit since the last apply.
+  // Review against what is installed now: pin the request repo to the installed harness repo,
+  // and always diff the candidate tree against the installed tree (never fall back to sha^).
   const cur = getMeta(db, "current_apply")
-  const installed = cur ? (db.query("select sha from applies where id = ?").get(cur) as { sha: string } | null)?.sha : null
-  const base = installed && git(repo, "merge-base", "--is-ancestor", installed, o.sha).code === 0 ? installed : mainBase(repo, o.sha)
-  const range = `${base}..${o.sha}`
-  const diff = git(repo, "diff", range, "--", "harness/").out.trim()
-  const status = (path: string) =>
-    git(repo, "diff", "--name-status", range, "--", path)
-      .out.split("\n")
-      .filter(Boolean)
-  const tests = status("harness/tests").filter((l) => !l.startsWith("A"))
-  const manifest = status("harness/src/manifest.ts")
-  const registry = git(repo, "diff", "-U0", range, "--", "harness/src/ledger/registry.ts")
-    .out.split("\n")
-    .filter((l) => /^[+-](?![+-])/.test(l) && /rule\(|mode/.test(l))
+  const installedRow = cur
+    ? (db.query("select sha, request_id from applies where id = ?").get(cur) as { sha: string; request_id: string } | null)
+    : null
+  const installed = installedRow?.sha ?? null
+  assertPinnedRepo(db, repo, installedRow?.request_id ?? null)
 
+  let baseLabel: string
+  let diff: string
+  let tests: string[]
+  let manifest: string[]
+  let registry: string[]
   let dry: string
   const tmp = mkdtempSync(join(tmpdir(), "harness-review-"))
   try {
     extract(repo, o.sha, tmp)
+    const candidateTree = join(tmp, "harness")
+
+    if (installed && git(repo, "cat-file", "-e", `${installed}^{commit}`).code !== 0) {
+      const installedTree = existsSync(join(appliedDir(installed), "harness"))
+        ? join(appliedDir(installed), "harness")
+        : join(stateDir(), "current", "harness")
+      if (!existsSync(installedTree)) {
+        throw new Error(`installed commit ${installed} is not in ${repo} and ${installedTree} is missing`)
+      }
+      baseLabel = `${installed} (tree diff against applied copy)`
+      diff = git(tmp, "diff", "--no-index", "--", installedTree, candidateTree).out.trim()
+      const noIndexStatus = (sub: string) => {
+        const a = join(installedTree, sub)
+        const b = join(candidateTree, sub)
+        if (!existsSync(a) && !existsSync(b)) return []
+        return git(tmp, "diff", "--no-index", "--name-status", "--", existsSync(a) ? a : "/dev/null", existsSync(b) ? b : "/dev/null")
+          .out.split("\n")
+          .filter(Boolean)
+      }
+      tests = noIndexStatus("tests").filter((l) => !l.startsWith("A"))
+      manifest = noIndexStatus("src/manifest.ts")
+      const regA = join(installedTree, "src/ledger/registry.ts")
+      const regB = join(candidateTree, "src/ledger/registry.ts")
+      registry =
+        existsSync(regA) || existsSync(regB)
+          ? git(tmp, "diff", "--no-index", "-U0", "--", existsSync(regA) ? regA : "/dev/null", existsSync(regB) ? regB : "/dev/null")
+              .out.split("\n")
+              .filter((l) => /^[+-](?![+-])/.test(l) && /rule\(|mode/.test(l))
+          : []
+    } else {
+      const base = installed ?? EMPTY_TREE
+      const isAncestor = !installed || git(repo, "merge-base", "--is-ancestor", installed, o.sha).code === 0
+      baseLabel = isAncestor ? base : `${base} (not an ancestor; full tree diff against installed)`
+      const range = `${base}..${o.sha}`
+      diff = git(repo, "diff", range, "--", "harness/").out.trim()
+      const status = (path: string) =>
+        git(repo, "diff", "--name-status", range, "--", path)
+          .out.split("\n")
+          .filter(Boolean)
+      tests = status("harness/tests").filter((l) => !l.startsWith("A"))
+      manifest = status("harness/src/manifest.ts")
+      registry = git(repo, "diff", "-U0", range, "--", "harness/src/ledger/registry.ts")
+        .out.split("\n")
+        .filter((l) => /^[+-](?![+-])/.test(l) && /rule\(|mode/.test(l))
+    }
+
     // Never execute code from the unapproved commit: dry-run the installed installer against the candidate tree.
-    dry = existsSync(join(tmp, "harness", "src", "install.ts"))
-      ? runInstall(installedInstaller(), ["--dry-run", "--root", join(tmp, "harness")]).out
+    dry = existsSync(join(candidateTree, "src", "install.ts"))
+      ? runInstall(installedInstaller(), ["--dry-run", "--root", candidateTree]).out
       : "no harness/src/install.ts in this commit"
   } finally {
     rmSync(tmp, { recursive: true, force: true })
@@ -183,7 +247,7 @@ export function request(db: Database, o: { session: string; sha: string; cwd?: s
   const list = (xs: string[]) => (xs.length ? xs.map((x) => `- ${x}`).join("\n") : "- none")
   const review = [
     `HARNESS REVIEW ${o.sha}`,
-    `Base: ${base}`,
+    `Base: ${baseLabel}`,
     "",
     "## Flags",
     "Changed or deleted test files:",
@@ -239,6 +303,15 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
   const repo = getMeta(db, `request_repo:${req.id}`) ?? o.cwd ?? process.cwd()
   if (!existsSync(repo) || git(repo, "cat-file", "-e", `${req.sha}^{commit}`).code !== 0)
     return { ok: false, reason: `commit ${req.sha.slice(0, 8)} is not readable in ${repo}; the grant is not spent` }
+  const curApplyId = getMeta(db, "current_apply")
+  const curRow = curApplyId
+    ? (db.query("select request_id from applies where id = ?").get(curApplyId) as { request_id: string } | null)
+    : null
+  try {
+    assertPinnedRepo(db, mainRepo(repo), curRow?.request_id ?? null)
+  } catch (e) {
+    return { ok: false, reason: (e as Error).message }
+  }
   if (!consume(db, tokenId, now)) return { ok: false, reason: "grant already used or expired" }
 
   const fail = (reason: string): ApplyResult => {
@@ -302,6 +375,7 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
       now,
     )
     setMeta(db, "current_apply", applyId)
+    if (!getMeta(db, "harness_repo")) setMeta(db, "harness_repo", mainRepo(repo))
     db.query("update requests set state = 'applied' where id = ?").run(req.id)
     append(db, {
       session_id: req.session_id,

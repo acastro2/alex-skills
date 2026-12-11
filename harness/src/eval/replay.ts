@@ -5,7 +5,7 @@
 //   bun src/eval/replay.ts latency [--db <ledger.db>]
 import { Database } from "bun:sqlite"
 import { spawn } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { scrub } from "../ledger/journal.ts"
@@ -63,11 +63,32 @@ async function child(root: string, corpusFile: string, outFile: string, limit: n
 
 export function runRoot(root: string, corpusFile: string, limit = Infinity): Promise<{ decisions: Decided[]; stats: RunStats }> {
   const dir = mkdtempSync(join(tmpdir(), "replay-"))
+  const homeDir = join(dir, "home")
+  const tmpDir = join(dir, "tmp")
+  const stateDir = join(dir, "state")
+  mkdirSync(homeDir, { recursive: true })
+  mkdirSync(tmpDir, { recursive: true })
+  mkdirSync(stateDir, { recursive: true })
   const out = join(dir, "decisions.jsonl")
+  // Pass only an explicit allowlist of env vars and a temp HOME so unapproved candidate code cannot read ambient secrets or host state.
+  const childEnv: Record<string, string> = {
+    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    HOME: homeDir,
+    TMPDIR: tmpDir,
+    XDG_CONFIG_HOME: join(homeDir, ".config"),
+    XDG_DATA_HOME: join(homeDir, ".local", "share"),
+    XDG_STATE_HOME: join(homeDir, ".local", "state"),
+    HARNESS_STATE_DIR: stateDir,
+    HARNESS_JUDGE: "fallback",
+    HARNESS_NO_GH: "1",
+  }
+  for (const k of ["TZ", "LANG", "LC_ALL"] as const) {
+    if (process.env[k]) childEnv[k] = process.env[k]!
+  }
   return new Promise((res, rej) => {
     const p = spawn(process.execPath, [SELF, "child", "--root", root, "--corpus", corpusFile, "--out", out, "--limit", String(limit)], {
       cwd: root,
-      env: { ...process.env, HARNESS_STATE_DIR: join(dir, "state"), HARNESS_JUDGE: "fallback" },
+      env: childEnv,
       stdio: ["ignore", "pipe", "inherit"],
     })
     let stdout = ""

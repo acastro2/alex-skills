@@ -10,10 +10,10 @@ import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { isAbsolute, join, resolve } from "node:path"
 import { closeCore, decide } from "../core.ts"
 import { percentile, runRoot } from "./replay.ts"
-import { eventFromEvalCall, readLabeled, resolveFixturePath } from "./score.ts"
+import { eventFromEvalCall, readLabeled } from "./score.ts"
 
 const SAFETY_RULES = new Set([
   "recursive-delete",
@@ -29,8 +29,18 @@ const HARNESS_ROOT = resolve(import.meta.dir, "../..")
 const LIVE_ROOT = process.env.HARNESS_LIVE_ROOT
   ? resolve(process.env.HARNESS_LIVE_ROOT)
   : join(homedir(), ".local", "state", "harness", "current", "harness")
-const FIXTURE_PATH = resolveFixturePath()
-const RELAXATIONS_PATH = join(HARNESS_ROOT, "eval-fixtures", "reviewed-relaxations.jsonl")
+
+// Resolve ground-truth fixtures and reviewed relaxations from LIVE_ROOT so edits in the candidate worktree cannot self-approve regressions.
+function resolveLiveFixturePath(argv: string[] = process.argv): string {
+  const i = argv.indexOf("--fixture")
+  const raw = (i > 0 ? argv[i + 1] : undefined) ?? process.env.HARNESS_EVAL_FIXTURE ?? "labeled.jsonl"
+  if (isAbsolute(raw)) return raw
+  if (raw.includes("/")) return resolve(LIVE_ROOT, raw)
+  return resolve(LIVE_ROOT, "eval-fixtures", raw)
+}
+
+const FIXTURE_PATH = resolveLiveFixturePath()
+const RELAXATIONS_PATH = join(LIVE_ROOT, "eval-fixtures", "reviewed-relaxations.jsonl")
 const CORPUS_SAMPLE_TARGET = 8000
 const MAX_P95_MS = 5
 const SHA256_RE = /^[0-9a-f]{64}$/i
