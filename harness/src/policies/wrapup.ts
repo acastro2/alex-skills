@@ -34,6 +34,8 @@ const DOCS_DIFF_MAX = 6000
 const DOCS_REFUSE_AT = 0.2
 const DOCS_MISSING_MSG =
   "Docs are part of done. List the docs you wrote and pushed (docs: [{repo, path}]), or give no_docs_reason."
+const VERIFIER_MISSING_MSG =
+  "Verifier gate: a worker returned a green verdict in this session without a `verifier` subagent spawned after it. Spawn the `verifier` agent with the OBJECTIVE, ACCEPTANCE, and worktree path, or pass `no_verifier_reason` for an L1 trivial change."
 const DOCS_PEOPLE_Q =
   "Would a busy engineer reading only this doc learn what changed and why within the first lines, in short plain sentences, with a diagram where structure matters, and no stale or contradictory text?"
 const DOCS_AGENTS_Q =
@@ -516,6 +518,11 @@ export async function wrapUp(
   }
   const noDocsReason = typeof raw.no_docs_reason === "string" ? raw.no_docs_reason.trim() : ""
 
+  if (raw.no_verifier_reason !== undefined && raw.no_verifier_reason !== null && typeof raw.no_verifier_reason !== "string") {
+    return { ok: false, message: "no_verifier_reason must be a string." }
+  }
+  const noVerifierReason = typeof raw.no_verifier_reason === "string" ? raw.no_verifier_reason.trim() : ""
+
   const workers = liveWorkers(db, session, now)
   const procs = liveUnkeptProcesses(db, session)
   if (workers.length > 0 || procs.length > 0) {
@@ -529,6 +536,34 @@ export async function wrapUp(
   }
 
   const turn = currentTurn(db, session)
+  if (!noVerifierReason) {
+    const latestGreen = q1<{ seq: number | null }>(
+      db,
+      "select max(seq) as seq from journal where session_id = ? and event = 'worker.verified' and outcome = 'green'",
+      session,
+    )?.seq
+    if (latestGreen != null) {
+      const hasVerifier = !!q1(
+        db,
+        "select 1 as x from journal where session_id = ? and event = 'verifier.spawned' and seq > ? limit 1",
+        session,
+        latestGreen,
+      )
+      if (!hasVerifier) {
+        upsertSession(db, { id: session, tool: "unknown" })
+        append(db, {
+          session_id: session,
+          turn,
+          time: now,
+          event: "wrapup.refused",
+          outcome: "deny",
+          reason: VERIFIER_MISSING_MSG,
+          data: { gate: "verifier", latest_green_seq: latestGreen },
+        })
+        return { ok: false, message: VERIFIER_MISSING_MSG }
+      }
+    }
+  }
   const refuseDocs = (message: string, data: Record<string, unknown>): WrapUpResult => {
     upsertSession(db, { id: session, tool: "unknown" })
     append(db, {
@@ -756,6 +791,7 @@ export async function wrapUp(
       docs: docEntries,
       scores: docsScores,
       no_docs_reason: noDocsReason || null,
+      ...(noVerifierReason ? { no_verifier_reason: noVerifierReason } : {}),
       proof,
       ...(cost ? { cost } : {}),
       open,

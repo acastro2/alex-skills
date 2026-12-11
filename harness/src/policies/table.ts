@@ -2,6 +2,7 @@
 // and ruleEvents() reads the registry, so a rule's event column cannot drift from the code unnoticed.
 // Adding a tool.before rule: add its guard here and its row in registry.ts. A stop rule: add it to STOP_CHECKS
 // (declared next to its checks in stop.ts, re-exported here) and registry.ts.
+import { append } from "../ledger/journal.ts"
 import { RULES } from "../ledger/registry.ts"
 import type { Kind } from "../turn.ts"
 import { guardContextCeiling } from "./contextceiling.ts"
@@ -27,10 +28,29 @@ export interface Guard {
   run(env: Env): Out | null
 }
 
+// tool.before of an allowed verifier spawn: record `verifier.spawned` for the parent session.
+// Never throws: a ledger error must not block the spawn.
+function recordVerifier(env: Env): void {
+  const i = env.ev.input ?? {}
+  if (i.agent !== "verifier" || (typeof i.sessionID === "string" && i.sessionID)) return
+  try {
+    append(env.db, {
+      session_id: env.ev.session,
+      turn: env.turn,
+      time: env.ev.time,
+      event: "verifier.spawned",
+      data: { agent: "verifier", ...(typeof i.model === "string" ? { model: i.model } : {}) },
+    })
+  } catch {}
+}
+
 // A worker spawn is recorded unless the spawn is denied (the recording stays a side effect of the spawn guard).
 function spawn(env: Env): Out | null {
   const o = guardSpawn(env)
-  if (o?.decision.outcome !== "deny") recordWorker(env)
+  if (o?.decision.outcome !== "deny") {
+    recordWorker(env)
+    recordVerifier(env)
+  }
   return o
 }
 

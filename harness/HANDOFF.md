@@ -2,6 +2,11 @@
 
 Updated: 2026-12-11, `main` `82df46a` (PRs #41, #44), applied live as `764db831` (apply `01M9JXMF1M4ZQAF33AGR74Z9QN`)
 
+## 2026-12-11: wrap_up verifier gate (`verifier-gate`)
+
+- **What changed:** `spawn()` in `harness/src/policies/table.ts` now appends a `verifier.spawned` journal row for the parent session on `tool.before` of an allowed `verifier` subagent spawn (swallowing ledger errors so spawns never fail). `wrapUp()` in `harness/src/policies/wrapup.ts` refuses after a `worker.verified` row with `outcome='green'` in the session unless a `verifier.spawned` row has a higher `seq` or `no_verifier_reason` is provided. `harness/src/mcp/agent.ts` exposes optional `no_verifier_reason` on `wrap_up`.
+- **State:** Implemented and committed on branch `verifier-gate`; not yet merged or applied live. Verify with `cd harness && bun test tests/verifier-gate.test.ts tests/wrap-up.test.ts`.
+
 ## 2026-12-11: verify drops undeclared new test files (`verify-drops-new-tests`)
 
 - **What changed:** Unified `TEST_GLOBS` in `harness/src/proof/verify.ts` (re-exported by `harness/src/policies/worker.ts`) to match the `general` deny list in `~/.config/opencode/opencode.jsonc`. `verify()` now drops test files present at head but absent at base during worker re-runs unless declared in `testsIntended` (`TESTS-CHANGED:`). `summaryOf()` reports `Tests changed by worker:` (up to 5 paths) when non-empty and omits `VERIFIER_NEXT` for `docs only` bundles. `spawn.ts` contract text now states workers run tests freely and never write or edit test files.

@@ -398,7 +398,7 @@ export const TOOLS: Tool[] = [
   {
     name: "wrap_up",
     description:
-      "Call once, when the work is live in production and you saw it work there, as your last step before the final reply. Wrapping up means bringing it all the way to prod, always: work that is only local, in a branch, in an open PR, or only in dev is not done, so do not call this yet (root sessions only; never for chat-only turns or worker sessions). Docs are part of done: list every doc you wrote or updated (README, HANDOFF, ADR, spec, runbook, skill reference). Each must be committed and on origin. If the work changed nothing a doc describes, give no_docs_reason. Closes your open workstreams, records one `session.wrapup` journal row, silences stop/focus/stale-worker/objective nudges until Alex's next prompt (hard safety guards stay on), and returns a short Markdown overview. Start your final reply with that overview verbatim: its first line, \"🏁 WRAPPED UP: <summary>\", tells Alex you are done. Refuses while live workers or unkept processes exist (kept processes (`keep_process` keep=true) are appended to `open` automatically), or when proof does not show the outcome live in production (only local, a PR, dev, or reads of code and config).",
+      "Call once, when the work is live in production and you saw it work there, as your last step before the final reply. Wrapping up means bringing it all the way to prod, always: work that is only local, in a branch, in an open PR, or only in dev is not done, so do not call this yet (root sessions only; never for chat-only turns or worker sessions). Docs are part of done: list every doc you wrote or updated (README, HANDOFF, ADR, spec, runbook, skill reference). Each must be committed and on origin. If the work changed nothing a doc describes, give no_docs_reason. Closes your open workstreams, records one `session.wrapup` journal row, silences stop/focus/stale-worker/objective nudges until Alex's next prompt (hard safety guards stay on), and returns a short Markdown overview. Start your final reply with that overview verbatim: its first line, \"🏁 WRAPPED UP: <summary>\", tells Alex you are done. Refuses while live workers or unkept processes exist (kept processes (`keep_process` keep=true) are appended to `open` automatically), after a green worker verdict with no `verifier` subagent spawned after it (unless `no_verifier_reason` is given for an L1 trivial change), or when proof does not show the outcome live in production (only local, a PR, dev, or reads of code and config).",
     inputSchema: schema(
       {
         summary: { type: "string", maxLength: 300, description: "Short summary of what finished (<= 300 chars)." },
@@ -432,6 +432,10 @@ export const TOOLS: Tool[] = [
         no_docs_reason: {
           type: "string",
           description: "Why no doc was updated (only when the work changed nothing a doc describes).",
+        },
+        no_verifier_reason: {
+          type: "string",
+          description: "Why no `verifier` subagent was spawned after a green worker verdict (e.g. L1 trivial change).",
         },
         proof: { type: "string", description: "Verification command/check run and its observed result." },
         open: {
