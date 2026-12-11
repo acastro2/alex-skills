@@ -102,6 +102,7 @@ test("approve_command parses gh flags regardless of order, glued -R, host prefix
     const views: string[][] = []
     const fakeGh: Gh = (args, env) => {
     if (args[0] === "pr" && args[1] === "checks") return { code: 0, stdout: JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass", workflow: "CI" }]), stderr: "" } // the merge CI gate reads checks first; all green
+    if (args[0] === "pr" && args[1] === "view" && /mergeable|headRefOid/.test(args.join(" "))) return { code: 0, stdout: JSON.stringify({ mergeable: "MERGEABLE", baseRefName: "main", headRefOid: "0123456789abcdef0123456789abcdef01234567" }), stderr: "" } // approve_command preflight read (b0b0bb1): mergeable, no conflicts
       if (args[0] === "auth") return { code: 0, stdout: "tok-acastro2\n", stderr: "" }
       if (args[0] === "pr" && args[1] === "view") {
         views.push(args)

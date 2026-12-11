@@ -172,6 +172,7 @@ test("(b) approve_command accept with confirm=true shows verbatim command and AD
   let received: ElicitParams | null = null
   const fakeGh: Gh = (args) => {
     if (args[0] === "pr" && args[1] === "checks") return { code: 0, stdout: JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass", workflow: "CI" }]), stderr: "" } // the merge CI gate reads checks first; all green
+    if (args[0] === "pr" && args[1] === "view" && /mergeable|headRefOid/.test(args.join(" "))) return { code: 0, stdout: JSON.stringify({ mergeable: "MERGEABLE", baseRefName: "main", headRefOid: "0123456789abcdef0123456789abcdef01234567" }), stderr: "" } // approve_command preflight read (b0b0bb1): mergeable, no conflicts
     calls.push(args)
     if (args[0] === "pr" && args[1] === "view") {
       return { code: 0, stdout: JSON.stringify({ state: "MERGED", autoMergeRequest: null }), stderr: "" }
@@ -222,6 +223,7 @@ test("(e) a client other than Claude Code or OpenCode gets a required confirm fi
   const calls: string[][] = []
   const fakeGh: Gh = (args) => {
     if (args[0] === "pr" && args[1] === "checks") return { code: 0, stdout: JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass", workflow: "CI" }]), stderr: "" } // the merge CI gate reads checks first; all green
+    if (args[0] === "pr" && args[1] === "view" && /mergeable|headRefOid/.test(args.join(" "))) return { code: 0, stdout: JSON.stringify({ mergeable: "MERGEABLE", baseRefName: "main", headRefOid: "0123456789abcdef0123456789abcdef01234567" }), stderr: "" } // approve_command preflight read (b0b0bb1): mergeable, no conflicts
     if (args[0] === "pr" && args[1] === "view" && args.includes("title,files")) return { code: 0, stdout: JSON.stringify({ title: "Fix", files: [{ path: "a.ts" }] }), stderr: "" } // the review gate reads PR meta
     calls.push(args)
     return { code: 0, stdout: "{}", stderr: "" }
@@ -277,6 +279,7 @@ test("(c) approve_command refuses shell syntax / non-gh without showing a form; 
   const responses: ElicitResult[] = [{ action: "decline" }, { action: "cancel" }]
   const fakeGh: Gh = (args) => {
     if (args[0] === "pr" && args[1] === "checks") return { code: 0, stdout: JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass", workflow: "CI" }]), stderr: "" } // the merge CI gate reads checks first; all green
+    if (args[0] === "pr" && args[1] === "view" && /mergeable|headRefOid/.test(args.join(" "))) return { code: 0, stdout: JSON.stringify({ mergeable: "MERGEABLE", baseRefName: "main", headRefOid: "0123456789abcdef0123456789abcdef01234567" }), stderr: "" } // approve_command preflight read (b0b0bb1): mergeable, no conflicts
     calls.push(args)
     return { code: 0, stdout: "", stderr: "" }
   }
@@ -332,6 +335,7 @@ test("(d) approve_command routes acastro2 repos through the acastro2 token and o
   const seen: { args: string[]; token?: string }[] = []
   const fakeGh: Gh = (args, env) => {
     if (args[0] === "pr" && args[1] === "checks") return { code: 0, stdout: JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass", workflow: "CI" }]), stderr: "" } // the merge CI gate reads checks first; all green
+    if (args[0] === "pr" && args[1] === "view" && /mergeable|headRefOid/.test(args.join(" "))) return { code: 0, stdout: JSON.stringify({ mergeable: "MERGEABLE", baseRefName: "main", headRefOid: "0123456789abcdef0123456789abcdef01234567" }), stderr: "" } // approve_command preflight read (b0b0bb1): mergeable, no conflicts
     if (args[0] === "auth") return { code: 0, stdout: "tok-acastro2\n", stderr: "" }
     if (args[0] === "pr" && args[1] === "view") {
       return { code: 0, stdout: JSON.stringify({ state: "MERGED", autoMergeRequest: null }), stderr: "" }
