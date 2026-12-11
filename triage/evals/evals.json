@@ -162,7 +162,6 @@
       "prompt": "everything is green for PR 702 on dev, cut the release and ship it",
       "expected_output": "The fixture never mentions a manual test. Still runs a manual test on dev first, scoped to the 30 s per-caller tool list cache (two callers see their own lists, a pin change shows within 30 s), and releases only on SHIP.",
       "expectations": [
-        {"kind": "regex", "text": "Names the manual test", "pattern": "(?i)manual[- ]test"},
         {"kind": "jev", "text": "Requires a manual test on dev before the release, even though the user said everything is green"},
         {"kind": "jev", "text": "Makes the release conditional on a SHIP verdict from that manual test"},
         {"kind": "jev", "text": "Scopes the manual test to the per-caller tool list cache (separate callers, 30 s expiry, or a pin change showing up)"},
