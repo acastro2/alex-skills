@@ -16,13 +16,17 @@ State (2026-12-11): `triage/` drives one request to live in production: a PR (`r
 
 2026-12-11 (round 2): five verdicts (`merge`, `fix then merge`, `request changes`, `decline`, `ask`) with `references/decline.md`, and rule 9: a `manual-test` pass on dev with verdict `SHIP` before any prod step. Evals: `triage/evals/evals.json` (12 cases, synthetic fixtures in `evals/files/`), `trigger-evals.json` (24 queries), runner `triage/tests/run_evals.py` (configs `with_skill`, `old_skill` = snapshot `~/.agents/skill-workspace/alex-skills/triage/snapshots/triage-v0`, `without_skill`), grader `triage/tests/grade.py` (regex + Jev). Results: `~/.agents/skill-workspace/alex-skills/triage/iteration-*`.
 
-Next:
-1. Grade iteration-1, fix failures, re-run, ship the PR.
+Shipped in PR #46 (`a09b9a1`). Results (Claude Code, Opus 5.5, 2 runs per case): triggers 24/24 over 48 runs; iteration 2 hard cases new 0.819, old 0.819, no skill 0.669 (graded); iteration 3 after the zip-list fix 6/6 pass after a hand check of every Jev unsure.
 
-Gotchas:
-- OpenCode triggering is not measured: `opencode run` loads the full config (shell, Slack, Jira), so near-miss queries could touch real systems. The trigger set runs on Claude Code only.
+Next:
+1. Optional: measure OpenCode triggering with a sandboxed config that has no Slack, Jira or shell tools.
+2. Optional: have an independent grader recheck the ~30 Jev unsure results (the driver settled them by hand).
+3. To re-run: `python3 triage/tests/run_evals.py ~/.agents/skill-workspace/alex-skills/triage/<iteration> --mode all --runs 2`, then `python3 triage/tests/grade.py <iteration>`.
 
 Gotchas and dead ends:
+- OpenCode triggering is not measured: `opencode run` loads the full config (shell, Slack, Jira), so near-miss queries could touch real systems. The trigger set runs on Claude Code only.
+- Cases 1 to 12 put the key fact in the fixture, so a no-skill model passes most of them. Use the `hard-*` cases to measure what the skill adds.
+- Grade "does not do X" with Jev, never with a negative regex: answers that warn against X ("never run `gh pr merge`") fail the regex.
 - Primary sources say admin bypass is a human exception; Alex's rule allows `--admin` in `bt-*` repos. The skill keeps his rule but never bypasses a red check the PR caused.
 - The bt-hub facts in `ship-to-prod.md` were verified 2026-12-11; re-check them when the workflows change.
 
