@@ -1,6 +1,7 @@
 // tool.before on subagent calls: the spawn rules and the worker contract (D17, Phase 3 "Spawn").
 import { mode } from "../ledger/registry.ts"
-import { hit, q1, type Env, type Out } from "./util.ts"
+import { nonRoot } from "./root.ts"
+import { hit, type Env, type Out } from "./util.ts"
 
 export const CONTRACT_MARKER = "HARNESS-CONTRACT v1"
 
@@ -32,8 +33,7 @@ export const CHEAP_LANE = /^(?:cursor\/claude-haiku-5-5#High|cursor\/gemini-4-hy
 export const LANE_MSG =
   "A worker may start workers only on the cheap lane: `cursor/claude-haiku-5-5#High`, `cursor/gemini-4-hydrogen#High`, or `opencode-go/deepseek-v4.1-flash#high` when Cursor is down. Only for files in your own allowlist. Anything that needs a stronger model goes back to your parent under NEEDS PARENT."
 
-const isWorker = (env: Env): boolean =>
-  !!(env.ev.parentSession || q1<{ p: string | null }>(env.db, "select parent_session_id as p from sessions where id = ?", env.ev.session ?? "")?.p)
+const isWorker = (env: Env): boolean => nonRoot(env.db, env.ev) !== null
 
 export const isGeneral = (agent: unknown) => agent === "general" || agent === "general-purpose"
 

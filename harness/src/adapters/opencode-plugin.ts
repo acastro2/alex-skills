@@ -162,16 +162,18 @@ export default {
       if (!sessionID) return { parent: null, agent: null }
       const hit = metas.get(sessionID)
       if (hit) return hit
-      let parent: string | null = null
-      let agent: string | null = null
       try {
         const info = await ctx.session.get({ sessionID })
-        parent = info?.parentID ?? info?.parentSessionID ?? info?.parent?.id ?? null
-        agent = typeof info?.agent === "string" && info.agent ? info.agent : null
-      } catch {}
-      const meta = { parent, agent }
-      metas.set(sessionID, meta)
-      return meta
+        if (!info) return { parent: null, agent: null }
+        const meta = {
+          parent: info.parentID ?? info.parentSessionID ?? info.parent?.id ?? null,
+          agent: typeof info.agent === "string" && info.agent ? info.agent : null,
+        }
+        metas.set(sessionID, meta)
+        return meta
+      } catch {
+        return { parent: null, agent: null }
+      }
     }
 
     async function ask(name: EventName, data: Record<string, unknown>, extra: Partial<HarnessEvent> = {}): Promise<Decision> {
@@ -348,10 +350,6 @@ export default {
       if (isPatchTool(e.tool)) return guardRawPatch(e)
       if (!argsHidden(e.tool)) return
       const input = e.input && typeof e.input === "object" ? e.input : {}
-      if (e.tool.startsWith("harness_")) {
-        input.session = e.sessionID // in place, in case the host keeps its own reference
-        e.input = input
-      }
       let d: Decision
       try {
         d = await ask("tool.before", { sessionID: e.sessionID, tool: e.tool, input })
