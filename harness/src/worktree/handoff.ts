@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite"
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { closeSync, constants, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, unlinkSync, writeSync } from "node:fs"
 import { join } from "node:path"
 import { append } from "../ledger/journal.ts"
 
@@ -74,13 +74,45 @@ export function writeLive(db: Database, repo: string): string[] {
     if (!existsSync(t.path)) continue
     const dir = join(t.path, ".harness")
     const file = join(dir, "HANDOFF.live.md")
+    let tmp: string | null = null
     try {
+      const realRoot = realpathSync(t.path)
+      try {
+        if (lstatSync(dir).isSymbolicLink()) throw new Error(`refusing to follow symlink directory: ${dir}`)
+      } catch (err: any) {
+        if (err?.code !== "ENOENT") throw err
+      }
       mkdirSync(dir, { recursive: true })
-      if (existsSync(file)) chmodSync(file, 0o644)
-      writeFileSync(file, text)
-      chmodSync(file, 0o444)
+      const dirSt = lstatSync(dir)
+      if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) throw new Error(`not a real directory: ${dir}`)
+      if (realpathSync(dir) !== join(realRoot, ".harness")) throw new Error(`directory escapes worktree: ${dir}`)
+      try {
+        if (lstatSync(file).isSymbolicLink()) throw new Error(`refusing to follow symlink: ${file}`)
+      } catch (err: any) {
+        if (err?.code !== "ENOENT") throw err
+      }
+      tmp = join(dir, `.HANDOFF.live.md.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`)
+      const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o444)
+      try {
+        writeSync(fd, text)
+        fchmodSync(fd, 0o444)
+      } finally {
+        closeSync(fd)
+      }
+      try {
+        if (lstatSync(file).isSymbolicLink()) throw new Error(`refusing to follow symlink: ${file}`)
+      } catch (err: any) {
+        if (err?.code !== "ENOENT") throw err
+      }
+      renameSync(tmp, file)
+      tmp = null
       written.push(file)
     } catch (e) {
+      if (tmp) {
+        try {
+          unlinkSync(tmp)
+        } catch {}
+      }
       if (liveFailures.has(file)) continue
       liveFailures.add(file)
       try {
