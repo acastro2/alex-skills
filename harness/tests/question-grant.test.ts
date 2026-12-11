@@ -218,7 +218,7 @@ test("(a) opencode client: approve_command #1 offers questions, question tool.af
     expect(r2.ok).toBe(true)
     expect(r2.message).toContain("MERGED")
     expect(calls).toEqual([
-      ["pr", "merge", "5", "-R", "o/r", "--merge", "--admin"],
+      ["pr", "merge", "5", "-R", "o/r", "--merge", "--admin", "--match-head-commit", "0123456789abcdef0123456789abcdef01234567"], // merge only the reviewed head
       ["pr", "view", "5", "-R", "o/r", "--json", "state,autoMergeRequest"],
     ])
 
@@ -332,7 +332,7 @@ test("(a2) claude-code client: approve_command #1 offers AskUserQuestion questio
     expect(r2.ok).toBe(true)
     expect(r2.message).toContain("MERGED")
     expect(calls).toEqual([
-      ["pr", "merge", "5", "-R", "o/r", "--merge", "--admin"],
+      ["pr", "merge", "5", "-R", "o/r", "--merge", "--admin", "--match-head-commit", "0123456789abcdef0123456789abcdef01234567"], // merge only the reviewed head
       ["pr", "view", "5", "-R", "o/r", "--json", "state,autoMergeRequest"],
     ])
 
