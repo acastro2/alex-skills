@@ -129,3 +129,10 @@ python3 -I run_triggers.py --desc new=../SKILL.md --desc old=<snapshot>/SKILL.md
 ## Routing evals on Cursor models
 
 `run_routing_opencode.py --model <provider/model#variant>` runs the routing evals through `opencode --standalone run` with a per-run `XDG_CONFIG_HOME`, no MCP servers, no skills, no AGENTS.md, and an `eval` agent that allows only `read`. Cursor's Agent API still declares its own built-in tools (Shell, Write, Task); OpenCode permissions deny them, and every call is logged in `tool_calls`. That deny was not proven with a forced call; Alex chose to run as is (2026-12-11).
+
+| Run | Date | Model | Fixed | Old | Executed tool calls |
+| --- | --- | --- | --- | --- | --- |
+| cursor-hydrogen | 2026-12-11 | cursor/gemini-4-hydrogen#High, 2 runs, evals 1-11 | 81/82, 1 unsure | 48/82, 4 unsure | 89, all `read` |
+| cursor-neon | 2026-12-11 | cursor/gemini-4-neon#Medium, 2 runs, evals 1-11 | 82/82 | 51/82, 2 unsure | 89, all `read` |
+
+The old skill fails the same cases on both models as on Sonnet: no `decisions` (evals 1, 2, 11), `agent_run` for one entity (eval 2), and no HIPAA rule (eval 9). On evals 4 and 7 the old skill writes a `shell` `curl` call, because it said filters need REST; that is a written call in the answer, not an executed one. No run executed Shell, Write, or Task.
