@@ -1,8 +1,8 @@
 // Session wrap-up: root sessions declare real work done once, closing open workstreams,
 // journaling one `session.wrapup` row, and silencing nudges for the rest of the current turn.
 import type { Database } from "bun:sqlite"
-import { existsSync, realpathSync, statSync } from "node:fs"
-import { isAbsolute, relative, resolve, sep } from "node:path"
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { readSessionTreeCost } from "../cost/usage.ts"
 import { judge, type Question } from "../judgment.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
@@ -211,6 +211,57 @@ function realPath(p: string): string {
     return realpathSync(p)
   } catch {
     return resolve(p)
+  }
+}
+
+// Normalize a git remote URL for comparison (strip trailing / and .git).
+function normalizeGitUrl(url: string): string | null {
+  const cleaned = url
+    .trim()
+    .replace(/^"(.*)"$/, "$1")
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "")
+  return cleaned || null
+}
+
+// Read [remote "origin"] url from <repo>/.git/config without invoking git.
+// Follows `.git` files (`gitdir: ...`) and linked-worktree `commondir` files.
+export function readOriginUrl(repo: string): string | null {
+  try {
+    const dotGit = join(repo, ".git")
+    if (!existsSync(dotGit)) return null
+    const st = statSync(dotGit)
+    let gitDir: string
+    if (st.isDirectory()) {
+      gitDir = dotGit
+    } else if (st.isFile()) {
+      const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))
+      if (!m?.[1]) return null
+      gitDir = resolve(repo, m[1].trim())
+    } else {
+      return null
+    }
+    const commonDirFile = join(gitDir, "commondir")
+    const configDir = existsSync(commonDirFile) ? resolve(gitDir, readFileSync(commonDirFile, "utf8").trim()) : gitDir
+    const configPath = join(configDir, "config")
+    if (!existsSync(configPath)) return null
+    const text = readFileSync(configPath, "utf8")
+    let inOrigin = false
+    for (const rawLine of text.split(/\r?\n/)) {
+      const sec = /^\s*\[([^\]]+)\]\s*(?:[#;].*)?$/.exec(rawLine)
+      if (sec) {
+        inOrigin = /^\s*remote\s+"origin"\s*$/i.test(sec[1]!)
+        continue
+      }
+      if (!inOrigin) continue
+      const kv = /^\s*url\s*=\s*(.+?)\s*$/i.exec(rawLine)
+      if (kv?.[1]) return normalizeGitUrl(kv[1])
+    }
+    return null
+  } catch {
+    return null
   }
 }
 
@@ -500,11 +551,19 @@ export async function wrapUp(
   // Git commit timestamps are whole seconds; floor session start so commits in the same second count as in-session.
   const sessionStartSec = Math.floor(sessionStartMs / 1000)
   const allowedRepos = registeredSessionRepos(db, session)
+  const allowedOrigins = new Set<string>()
+  for (const r of allowedRepos) {
+    const u = readOriginUrl(r)
+    if (u) allowedOrigins.add(u)
+  }
   const verifiedDocs: VerifiedDoc[] = []
   const fetchedRepos = new Set<string>()
 
   for (const doc of docs) {
-    if (!allowedRepos.has(realPath(doc.repo))) {
+    const realDocRepo = realPath(doc.repo)
+    const allowedByPath = allowedRepos.has(realDocRepo)
+    const docOrigin = allowedByPath ? null : readOriginUrl(realDocRepo)
+    if (!allowedByPath && (!docOrigin || !allowedOrigins.has(docOrigin))) {
       return refuseDocs(`Doc "${doc.path}" repo (${doc.repo}) is not a repository registered for this session.`, {
         doc,
         missing: "unregistered_repo",

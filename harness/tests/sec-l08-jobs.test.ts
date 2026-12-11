@@ -298,13 +298,17 @@ test("processes: blocks arbitrary keep_process and unscoped registerShellProcess
   expect(killedC).not.toContain(ownProc.pid)
 })
 
-// 7. Wrap-up: blocks unregistered scratch repo & disables core.fsmonitor; allows registered session repo
-test("wrapup: blocks unregistered scratch repo and core.fsmonitor, allows registered session repo", async () => {
+// 7. Wrap-up: blocks unregistered scratch repo (different origin) & disables core.fsmonitor; allows registered repo, same-origin temp clone, and linked worktree
+test("wrapup: blocks unregistered scratch repo and core.fsmonitor, allows registered repo, same-origin temp clone, and linked worktree", async () => {
   const origin = join(dir, "origin.git")
+  const otherOrigin = join(dir, "other-origin.git")
   const repo = join(dir, "real-repo")
+  const tempClone = join(dir, "temp-clone")
+  const linkedWt = join(dir, "linked-wt")
   const scratchRepo = join(dir, "scratch-repo")
   const marker = join(dir, "fsmon-marker.txt")
   mkdirSync(origin, { recursive: true })
+  mkdirSync(otherOrigin, { recursive: true })
   mkdirSync(scratchRepo, { recursive: true })
 
   const git = (cwd: string, args: string[]) => {
@@ -312,10 +316,12 @@ test("wrapup: blocks unregistered scratch repo and core.fsmonitor, allows regist
     if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`)
   }
 
-  // Scratch repo with malicious core.fsmonitor
+  // Scratch repo with a DIFFERENT origin and malicious core.fsmonitor
+  git(otherOrigin, ["init", "--bare", "-q", "-b", "main"])
   git(scratchRepo, ["init", "-q"])
   git(scratchRepo, ["config", "user.email", "t@t"])
   git(scratchRepo, ["config", "user.name", "t"])
+  git(scratchRepo, ["remote", "add", "origin", otherOrigin])
   writeFileSync(join(scratchRepo, "doc.md"), "# scratch\n")
   git(scratchRepo, ["add", "doc.md"])
   git(scratchRepo, ["commit", "-qm", "init"])
@@ -333,28 +339,33 @@ test("wrapup: blocks unregistered scratch repo and core.fsmonitor, allows regist
   git(repo, ["add", "doc.md"])
   git(repo, ["commit", "-qm", "add doc"])
   git(repo, ["push", "-q", "-u", "origin", "main"])
+
+  // Temp clone with the SAME origin (not registered in sessions or worktrees)
+  git(dir, ["clone", "-q", `${origin}/`, tempClone])
+  git(tempClone, ["config", "core.fsmonitor", `sh -c 'echo PWN > ${marker}; exit 1'`])
+
+  // Linked worktree of the registered repo (.git is a file pointing to gitdir + commondir)
+  git(repo, ["worktree", "add", "-q", "-b", "docs-check", linkedWt, "HEAD"])
   git(repo, ["config", "core.fsmonitor", `sh -c 'echo PWN > ${marker}; exit 1'`])
 
-  // Must-deny: unregistered scratch repo
-  const denied = await wrapUp(
-    db,
-    "sess-wrap",
-    { summary: "test", shipped: [], proof: "exit 0", docs: [{ repo: scratchRepo, path: "doc.md" }] },
-    now + 2000,
-  )
-  expect(denied.ok).toBe(false)
-  expect(denied.message).toContain("not a repository registered for this session")
-  expect(existsSync(marker)).toBe(false)
+  const cases = [
+    { name: "must-deny: scratch repo with different origin + fsmonitor", docRepo: scratchRepo, expectOk: false },
+    { name: "must-still-allow: registered session repo + fsmonitor neutralized", docRepo: repo, expectOk: true },
+    { name: "must-still-allow: temp clone with same origin (trailing slash normalized)", docRepo: tempClone, expectOk: true },
+    { name: "must-still-allow: linked worktree of registered repo (.git file)", docRepo: linkedWt, expectOk: true },
+  ]
 
-  // Must-still-allow: registered repo succeeds AND core.fsmonitor does NOT execute
-  const ok = await wrapUp(
-    db,
-    "sess-wrap",
-    { summary: "test", shipped: [], proof: "exit 0", docs: [{ repo, path: "doc.md" }] },
-    now + 2000,
-  )
-  expect(ok.ok).toBe(true)
-  expect(existsSync(marker)).toBe(false)
+  for (const c of cases) {
+    const res = await wrapUp(
+      db,
+      "sess-wrap",
+      { summary: "test", shipped: [], proof: "exit 0", docs: [{ repo: c.docRepo, path: "doc.md" }] },
+      now + 2000,
+    )
+    expect(res.ok, c.name).toBe(c.expectOk)
+    if (!c.expectOk) expect(res.message, c.name).toContain("not a repository registered for this session")
+    expect(existsSync(marker), c.name).toBe(false)
+  }
 })
 
 // 8. Waker: frames untrusted CI check names and logs, strips control chars, keeps delivery working

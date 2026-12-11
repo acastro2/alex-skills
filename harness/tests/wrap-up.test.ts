@@ -494,7 +494,7 @@ test("docs gate refuses missing docs, uncommitted, committed-not-pushed, and old
   })
   gitRun(work, ["push", "-q", "-u", "origin", "main"])
 
-  await decide(ev({ event: "prompt", session: "s_root", prompt: "ship feature and docs", time: now }))
+  await decide(ev({ event: "prompt", session: "s_root", cwd: work, prompt: "ship feature and docs", time: now }))
 
   const coreArgs = {
     summary: "Shipped wrap_up docs gate",
@@ -553,7 +553,7 @@ test("docs gate refuses when fake Jev returns agents 0.1 and passes when scores 
   const now = Date.now()
   const { work } = makeTempRepo(dir)
 
-  await decide(ev({ event: "prompt", session: "s_root", prompt: "ship feature and docs", time: now }))
+  await decide(ev({ event: "prompt", session: "s_root", cwd: work, prompt: "ship feature and docs", time: now }))
 
   mkdirSync(join(work, "docs"), { recursive: true })
   writeFileSync(join(work, "docs/guide.md"), "# Guide\nWhat changed, why, paths, commands.\n")
