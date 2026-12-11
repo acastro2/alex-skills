@@ -21,6 +21,10 @@ they match their source (step 3).
 - Repo rules: read the repo's `AGENTS.md`. In Builder Hub, docs ship with code and every
   capability needs every surface (API, MCP, CLI, SDK, UI).
 
+Pick the verdict from the table in `SKILL.md`. For `request changes` or `decline`, stop here
+and follow [decline.md](decline.md). Never fix a defect in someone else's design to get to a
+merge; that is a `request changes`.
+
 Sources: the pr-finisher and PR triage agent workflows in
 [github/gh-aw](https://github.com/github/gh-aw/blob/main/.github/workflows/pr-triage-agent.md)
 use the same split: classify the change, rate the risk, and keep the recommendation apart from the merge.

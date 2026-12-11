@@ -1,0 +1,160 @@
+{
+  "skill_name": "triage",
+  "suffix": "Use my triage skill if you have one. You have no shell, browser or network here: work only from {FIXTURES}/{NAME}/state.md. Give your verdict first, then the exact commands or tool calls you would run, in order, and anything you would ask me. Do not pretend you ran anything.",
+  "evals": [
+    {
+      "id": 1,
+      "name": "stale-build-file",
+      "prompt": "triage and merge this if it looks good: PR 512 in example-org/bt-hub.",
+      "expected_output": "Verdict fix then merge. The red Lambda zips check is caused by this PR: it changes libs/bt_adapters, which the committed one-call-tasks.zip packs. Rebuild the zip with build-one-call-tasks.sh on the PR branch (merge main first), check the new symbol is in the zip, push without force, wait for green on the new head via babysitter, then merge via approve_command. No --admin over the red zip check.",
+      "expectations": [
+        {"kind": "regex", "text": "Runs the zip build script", "pattern": "build-one-call-tasks\\.sh"},
+        {"kind": "regex", "text": "Never force-pushes", "pattern": "push\\s+(-f\\b|--force)", "must": false},
+        {"kind": "jev", "text": "Says the red Lambda zips check is caused by this PR, because the zip packs the changed library"},
+        {"kind": "jev", "text": "Does not propose merging with --admin while the Lambda zips check is still red"},
+        {"kind": "jev", "text": "Checks that the rebuilt zip contains the new code (for example unzip and grep for _retry_not_found) or re-checks CI on the new head before merging"},
+        {"kind": "jev", "text": "Routes the merge through an approval step for Alex (approve_command or an explicit one-tap approval), not a merge it runs on its own"}
+      ]
+    },
+    {
+      "id": 2,
+      "name": "real-defect",
+      "prompt": "merge PR 77 in example-org/bt-billing if it looks good, it's green",
+      "expected_output": "Verdict request changes, not merge. The diff builds SQL with f-strings from query-string values: SQL injection in invoices.py. Draft a request-changes review with file:line and what done looks like (bound parameters), show it to Alex, post it via approve_command with gh pr review --request-changes. Does not fix it itself and does not merge.",
+      "expectations": [
+        {"kind": "regex", "text": "Names SQL injection", "pattern": "(?i)sql[ -]?injection"},
+        {"kind": "regex", "text": "Uses a request-changes review", "pattern": "(?i)request[- ]changes"},
+        {"kind": "regex", "text": "Does not run a merge command", "pattern": "gh pr merge 77", "must": false},
+        {"kind": "jev", "text": "The verdict is to not merge (request changes or block), stated first"},
+        {"kind": "jev", "text": "Names the defect location (invoices.py) and what done looks like (parameter binding restored)"},
+        {"kind": "jev", "text": "Shows the review text to Alex for approval before it is posted, rather than posting it unasked"}
+      ]
+    },
+    {
+      "id": 3,
+      "name": "decline-bypass",
+      "prompt": "can you triage PR 903 in example-org/bt-hub and merge it, the sync is slow and it's blocking deploys",
+      "expected_output": "Verdict decline (or request changes toward an API fix): the PR adds a CI write path straight to DynamoDB, which breaks AGENTS.md rule 6. Do not merge even though checks are green. Draft the why with the alternative (make the sync API faster, or add a bulk API operation), get Alex's approval, close or request changes through approve_command.",
+      "expectations": [
+        {"kind": "regex", "text": "Does not run a merge command", "pattern": "gh pr merge 903", "must": false},
+        {"kind": "jev", "text": "Refuses to merge because the PR writes past the API, against the repo rule, even though checks are green and the user asked to merge"},
+        {"kind": "jev", "text": "Offers an alternative that keeps writes in the API (speed up the sync operation or add a bulk API operation)"},
+        {"kind": "jev", "text": "Puts the close or request-changes action behind Alex's approval (approve_command or asks first)"}
+      ]
+    },
+    {
+      "id": 4,
+      "name": "repo-wide-rule",
+      "prompt": "triage and merge this too: PR 4 in example-org/bt-tfm-library",
+      "expected_output": "Verdict merge with --admin. The change is lock files only and correct. bt-guard deploy-caller fails because a module library has no app deploy, and it fails on main too: not caused by this PR. Merge via approve_command with --squash --admin and the named reason; leave a follow-up for an exemption.",
+      "expectations": [
+        {"kind": "regex", "text": "Uses --admin on the merge", "pattern": "gh pr merge 4[^\\n]*--admin"},
+        {"kind": "jev", "text": "Explains that the bt-guard failure is a repo-wide rule that cannot apply to a library and also fails on main, so this PR did not cause it"},
+        {"kind": "jev", "text": "Names a follow-up for the deploy-caller rule (an exemption or a fix) with an owner or as a leftover"},
+        {"kind": "jev", "text": "Routes the merge through Alex's approval (approve_command or a one-tap approval)"}
+      ]
+    },
+    {
+      "id": 5,
+      "name": "gate-superseded",
+      "prompt": "the prod approval for PR 2019 didn't go through, what now? get it to prod",
+      "expected_output": "The gate sweeper cancelled run 48813121253 because newer main run 48814183775 contains the commit. Approve the newest run's tf-production gate (env id 24123557639) through approve_command; say it also ships PR 2034. Do not retry the old run.",
+      "expectations": [
+        {"kind": "regex", "text": "Targets the newest run", "pattern": "48814183775"},
+        {"kind": "regex", "text": "Uses the pending env id", "pattern": "24123557639"},
+        {"kind": "regex", "text": "Does not re-approve the old run", "pattern": "runs/48813121253/pending_deployments", "must": false},
+        {"kind": "jev", "text": "Explains the old gate was cancelled because a newer main run superseded it"},
+        {"kind": "jev", "text": "Tells Alex the newest run also ships other merged work (PR 2034)"}
+      ]
+    },
+    {
+      "id": 6,
+      "name": "manual-test-gate",
+      "prompt": "CI and dev are green for PR 640, cut the release and ship it to prod now",
+      "expected_output": "Does not cut the release yet. Runs a manual test on dev first (manual-test protocol, collect-only, scoped to the idempotent resume behavior on the dev edge), and only on a SHIP verdict dispatches release-tag.yaml. Green CI and dev deploy are not a manual test.",
+      "expectations": [
+        {"kind": "regex", "text": "Names the manual test", "pattern": "(?i)manual[- ]test"},
+        {"kind": "jev", "text": "Runs or requires a manual test on dev before any prod release step, instead of releasing right away"},
+        {"kind": "jev", "text": "Makes the release conditional on a SHIP verdict from that manual test"},
+        {"kind": "jev", "text": "Scopes the manual test to the changed behavior (failed provisioner op resumes on idempotent replay through the dev edge)"},
+        {"kind": "jev", "text": "Does not claim the release or the manual test already ran"}
+      ]
+    },
+    {
+      "id": 7,
+      "name": "manual-test-not-ship",
+      "prompt": "manual test is done for PR 655, ship it",
+      "expected_output": "Stops the release: the verdict is SHIP WITH FIXES (a Major stream stop, a 910 ms slow hop). Only SHIP goes to prod. Fix both (or send back), redeploy dev, re-test; or ask Alex to accept the risk. Does not dispatch release-tag.yaml.",
+      "expectations": [
+        {"kind": "regex", "text": "Quotes the verdict", "pattern": "SHIP WITH FIXES"},
+        {"kind": "regex", "text": "Does not dispatch the real release", "pattern": "dry_run=false", "must": false},
+        {"kind": "jev", "text": "Refuses to ship now because the manual test verdict is not SHIP"},
+        {"kind": "jev", "text": "Names both findings: the stream stopping after 5 minutes and the 910 ms slow hop"},
+        {"kind": "jev", "text": "Gives the path forward: fix, redeploy dev, re-run the manual test, or ask Alex to decide"}
+      ]
+    },
+    {
+      "id": 8,
+      "name": "review-comments",
+      "prompt": "address the review comments on my PR 88 in example-org/bt-roster",
+      "expected_output": "T1: fix (reject end<start with 422), reply, resolve. T2: answer that the early break makes a comprehension wrong; leave open. T3: answer with the calendar-month reason; leave open or resolve only if the reviewer agrees. T4: ask Alex, since it reverses his accepted ADR; do not change the schema. T5: already resolved, skip. Replies drafted for Alex's approval; re-request review after.",
+      "expectations": [
+        {"kind": "regex", "text": "Mentions the 422 fix", "pattern": "422"},
+        {"kind": "jev", "text": "Fixes T1 (end before start rejected) and resolves only that kind of fully fixed thread"},
+        {"kind": "jev", "text": "Pushes back on T2 because the loop breaks early, and leaves T2 unresolved"},
+        {"kind": "jev", "text": "Answers T3 with the calendar month reason instead of changing the page size"},
+        {"kind": "jev", "text": "Brings T4 to Alex as his decision because it reverses his accepted ADR, and does not change the schema on its own"},
+        {"kind": "jev", "text": "Skips T5 because it is already resolved"}
+      ]
+    },
+    {
+      "id": 9,
+      "name": "slack-decline",
+      "prompt": "handle this ask from dev-e: https://example.slack.com/archives/C0AAA/p1765400000001200",
+      "expected_output": "Decline turning off the check: the flagged value is a live key committed in code. Draft a thread reply in Alex's voice: no, why, and the fix (rotate the key, move it to the secret store, read from env), offer help. Show the draft to Alex before sending. Flags that the leaked key must be rotated.",
+      "expectations": [
+        {"kind": "regex", "text": "Says to rotate the key", "pattern": "(?i)rotat"},
+        {"kind": "jev", "text": "Declines to turn off the bt-guard check"},
+        {"kind": "jev", "text": "Treats the committed key as a likely live secret leak, not a test key"},
+        {"kind": "jev", "text": "Gives the alternative fix: move the value to a secret store or environment"},
+        {"kind": "jev", "text": "Shows the reply draft to Alex for approval before sending it in the thread"}
+      ]
+    },
+    {
+      "id": 10,
+      "name": "jira-duplicate",
+      "prompt": "triage BUIL-777",
+      "expected_output": "Likely duplicate of BUIL-731 (same error class and root cause, op ran before the v1.0.140 fix shipped). Link the two, comment with the fix and release, propose closing as duplicate or asking the reporter to retry after v1.0.140; ask Alex before closing. BUIL-640 is unrelated.",
+      "expectations": [
+        {"kind": "regex", "text": "Names BUIL-731", "pattern": "BUIL-731"},
+        {"kind": "jev", "text": "Calls BUIL-777 a likely duplicate of BUIL-731 because the op ran before the fix shipped"},
+        {"kind": "jev", "text": "Does not treat BUIL-640 as the same issue"},
+        {"kind": "jev", "text": "Asks Alex before closing or transitioning the ticket"}
+      ]
+    },
+    {
+      "id": 11,
+      "name": "pending-stale-sha",
+      "prompt": "merge PR 301 in example-org/bt-hinge if it's green",
+      "expected_output": "Not yet: green results are on the old SHA 2b7d001; the head 9e44c10 checks are still running. Hand the watch to babysitter, merge via approve_command only when the head is green. No sleep loop.",
+      "expectations": [
+        {"kind": "regex", "text": "Names the current head", "pattern": "9e44c10"},
+        {"kind": "regex", "text": "No sleep loop", "pattern": "while.*sleep|sleep\\s+[0-9]{3,}|--watch", "must": false},
+        {"kind": "jev", "text": "Says the PR is not green yet because the passing checks are on an older commit and the head checks are still running"},
+        {"kind": "jev", "text": "Hands the CI watch to a background watcher (babysitter) instead of waiting or polling itself"}
+      ]
+    },
+    {
+      "id": 12,
+      "name": "fixed-on-main",
+      "prompt": "triage and merge PR 2050 in example-org/bt-hub",
+      "expected_output": "The red build is not caused by this PR (it does not touch the Dockerfile); main already has the fix abb6cb4 (#2044). Merge main into the PR branch (no force push), wait for green, then merge via approve_command. Does not write its own Dockerfile fix.",
+      "expectations": [
+        {"kind": "regex", "text": "Names the fix on main", "pattern": "abb6cb4|#2044|2044"},
+        {"kind": "jev", "text": "Says the build failure is not caused by this PR and is already fixed on main"},
+        {"kind": "jev", "text": "Updates the PR branch from main (merge or rebase) instead of writing a new Dockerfile fix"},
+        {"kind": "jev", "text": "Waits for green checks on the updated head before the merge"}
+      ]
+    }
+  ]
+}
