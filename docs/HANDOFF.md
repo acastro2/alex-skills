@@ -2,13 +2,16 @@
 
 Updated: 2026-12-11, `search` gets Exa Decisions; new `triage` skill
 
-## search: Exa Decisions and the advanced MCP tool
+## search: Exa Decisions, review fixes, routing evals
 
-State (2026-12-11): `search/references/exa-decisions.md` is new. `search/SKILL.md` routes "a yes/no, pick, or score about one entity" to `web_search_advanced_exa` with `decisions`, using the Jev bands (0.80 decides, 0.20 rejects). OpenCode's Exa MCP URL now names `web_search_advanced_exa` and `agent_tools` (opencode_config `9400b98`). Removed `highlightScores` (Exa dropped it 2026-05-01). Added Connect `polymarket` and `macrobond`. PR: https://github.com/acastro2/alex-skills/pull/47. Proof: live MCP `tools/list` shows the five tools; a live Mailgun Decisions call returned `acquired` at 1.0.
+State (2026-12-11): `search/references/exa-decisions.md` routes "a yes/no, pick, or score about one entity" to `web_search_advanced_exa` with `decisions` (Jev bands 0.80 / 0.20). The Decisions branch now sits ahead of the Agent branch in `search/SKILL.md`. OpenCode's Exa MCP URL names `web_search_advanced_exa` and `agent_tools` (opencode_config `9400b98`). A Neon review against the live Exa docs fixed: Agent effort (`max` gone, `ultra` top), `budget.maxCostDollars`, `agent_run_status` polling, 8 stop reasons, ZDR Connect providers, `web_fetch_exa` limits, category filters (`company` allows `excludeDomains`), legacy `deep-reasoning`, deprecated `includeText`, SSE frames. `exa-search` refreshed to exa-labs/agent-skills `0b6a56f`. PRs: https://github.com/acastro2/alex-skills/pull/47 and this branch's PR.
+
+Evals: `search/evals/routing.json` (11 cases), `run_routing.py`, `grade_routing.py`. Iteration 4: fixed 70/72, PR #47 70/72, old 50/72; iteration 5 (evals 1, 11): 24/24, 24/24, 7/24. Results and the harness faults found are in `search/evals/README.md`.
+
+Do not: run `claude -p` evals without `--setting-sources project` (user hooks leak in and hide calls).
 
 Next:
 1. Check Claude Code's Exa MCP URL on the Mac. If `web_search_advanced_exa` is missing there, add the same `?tools=` list.
-2. Upstream drift, not applied: exa-labs/agent-skills is 6 commits past our pin `a0c2df8` (`exa-search/SKILL.md`: `deep-reasoning` is legacy, `company` now supports `excludeDomains`, no pagination, how to resolve bare company names). exa-mcp-server past `81d687e` has only logo and README commits.
 
 ## triage (new)
 

@@ -52,3 +52,47 @@ Unsure verdicts (between 0.20 and 0.80) need a second look by hand or an LLM gra
 | 2 | 2026-11-23 | sonnet, 2 runs; eval 2 new re-run after the fix, the rest reused from iteration 1 | 38/38 | 35/38, 1 unsure: eval 2 never says where the script can run (both runs), and gives no cost gate (run 1, unsure 0.48). Evals 1, 3 and 4 tie. |
 
 Iteration 1 call bounds were widened after reading the outputs: both guides split eval 1 into one run per country, and eval 3's follow-up the same way, which the guide allows. Claude cost about USD 2 for both iterations. Zero Exa calls.
+
+## Routing evals
+
+Whole-skill routing evals (`routing.json`) test `SKILL.md` and `references/` together across 11 prompts: Exa Decisions (`choice`, `noul`, `score`, unsure band, HIPAA rejection), Exa Agent, plain/filtered Exa Search, Context7 library docs, `web_fetch_exa` on a known URL, and no `deep` type in MCP.
+
+### Safe run
+
+No Exa or Context7 call is ever made. `run_routing.py` runs `claude -p` with `--strict-mcp-config` and `--tools Read`, in its own process group, killed on timeout. Each run copies the skill folder into a fresh temp dir at `guide/`, so the path never reveals `old` vs `new`.
+
+After a run, check nothing is left:
+
+```bash
+pgrep -fl "claude -p"   # must print nothing
+```
+
+### Commands
+
+```bash
+cd ~/.agents/skills/search/evals
+W=~/.agents/skill-workspace/alex-skills/search/iteration-N
+mkdir -p $W/skill-snapshot/old/search $W/skill-snapshot/new/search
+git archive HEAD:search | tar -x -C $W/skill-snapshot/old/search --exclude=evals
+cp -R ../SKILL.md ../references $W/skill-snapshot/new/search/
+
+python3 -I run_routing.py --skill new=$W/skill-snapshot/new/search --skill old=$W/skill-snapshot/old/search --out $W --runs 2
+python3 -I run_routing.py --skill new=$W/skill-snapshot/new/search --skill old=$W/skill-snapshot/old/search --out $W --runs 2 --dry-run
+
+python3 -I grade_routing.py --selftest    # offline fixtures; must print SELFTEST PASS
+python3 -I grade_routing.py prepare $W    # writes jev-request.json in each run folder
+python3 -I grade_routing.py send $W       # pipes each request to `jev - --raw`; writes jev-response.json
+python3 -I grade_routing.py apply $W      # writes grading.json per run and prints TOTAL per label
+```
+
+### Results
+
+| Iteration | Date | Model | Fixed | New | Old |
+| --- | --- | --- | --- | --- | --- |
+| 3 | 2026-12-11 | sonnet, 2 runs, evals 1-10 | - | 65/72 | 46/72 |
+| 4 | 2026-12-11 | sonnet, 2 runs, evals 1-10 | 70/72 | 70/72 | 50/72 |
+| 5 | 2026-12-11 | sonnet, 2 runs, evals 1 and 11 | 24/24 | 24/24 | 7/24 |
+
+Versions: old is `f1adfa7` (before Decisions), new is `6ce2bc7` (PR #47), fixed is the review-fix commit (Decisions ahead of the Agent branch, current Agent effort and stop reasons, fetch limits). Snapshots: `~/.agents/skill-workspace/alex-skills/search/iteration-{3,4,5}/skill-snapshot/`.
+
+Iteration 3 found two harness faults, not skill faults. A Claude Code Stop hook fired inside `claude -p` and hid the calls in eval 3 (0 calls): the runner now passes `--setting-sources project`. Eval 1 asked for a reported probability, which offline runs cannot produce: it now grades the threshold rule. Iteration 4 loosened that rule to 0.80-and-middle, because a `choice` question has no reject band; the outputs it failed stated the rule correctly. Eval 11 (one entity, with a source URL) was added for the review finding that the Agent citation bullet caught single-entity questions. Sonnet picked Decisions with both new and fixed, so the order fix shows no measured gain; it is kept because it removes the overlap and costs nothing. Claude cost: USD 4.79, 3.86, 0.53. Zero Exa calls.

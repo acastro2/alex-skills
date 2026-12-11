@@ -6,7 +6,7 @@ Use `POST https://api.exa.ai/contents` when the agent already knows the URLs and
 
 ## In Claude Code and OpenCode: use the MCP
 
-Call the Exa MCP tool `web_fetch_exa` (the name prefix varies by host) with `urls` (batch several in one call) and `maxCharacters` per page (default 3000; raise it for long pages). It returns each page as clean markdown. Do not run `curl` there: the Claude Code sandbox blocks `api.exa.ai`.
+Call the Exa MCP tool `web_fetch_exa` (the name prefix varies by host) with `urls` (batch several in one call) and `maxCharacters` per page (default `20000`). One call returns at most 40,000 bytes of page text, split evenly across its URLs. If a page does not fit, pass `offset` to read the next part; each continuation call is billed as a new request. It returns each page as clean markdown. Do not run `curl` there: the Claude Code sandbox blocks `api.exa.ai`.
 
 The MCP tool returns full text only. It has no highlights, summary, subpage, or per-URL status options. When you need highlights or a summary for known pages, use `web_search_advanced_exa` with `includeDomains` set to their site and a `highlightsQuery`, or read the full text and pick out what you need.
 
