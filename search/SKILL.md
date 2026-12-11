@@ -51,12 +51,14 @@ graph TD
   U -->|yes, read them| CT[Exa Contents]
   U -->|no| A{List, table, hops, citations, follow-up?}
   A -->|yes| AG[Exa Agent]
-  A -->|no| S[Exa Search]
+  A -->|no| J{Yes/no, pick, or score about one entity or fact?}
+  J -->|yes| ED[Exa Decisions]
+  J -->|no| S[Exa Search]
   S --> E{Third search, same question?}
   E -->|yes| AG
 ```
 
-Walk it in order. The first match wins. **Load ONLY the matched reference(s); skip unused files under `references/`** (do not glob or read all four up front). Note that `references/exa-search.md` and `references/exa-agent.md` are mostly raw REST `curl` docs for non-MCP hosts: on MCP hosts (Claude Code and OpenCode), skip `exa-search.md` for routine `web_search_exa` calls (the MCP table below has its parameters) and read `exa-agent.md` only when planning, batching, or checking an Agent run.
+Walk it in order. The first match wins. **Load ONLY the matched reference(s); skip unused files under `references/`** (do not glob or read all five up front). Note that `references/exa-search.md` and `references/exa-agent.md` are mostly raw REST `curl` docs for non-MCP hosts: on MCP hosts (Claude Code and OpenCode), skip `exa-search.md` for routine `web_search_exa` calls (the MCP table below has its parameters) and read `exa-agent.md` only when planning, batching, or checking an Agent run.
 
 1. **Docs for a library, framework, SDK, CLI, or cloud service?** Use [Context7](references/context7.md). Its snippets are versioned; the web is full of old answers. If Context7 has no entry for it, or the question is about the library rather than its API (which library to pick, a release date, a deprecation notice), go to Exa Search.
 2. **You already have the URLs and need their content?** Use [Exa Contents](references/exa-contents.md).
@@ -67,8 +69,9 @@ Walk it in order. The first match wins. **Load ONLY the matched reference(s); sk
    - Each fact needs **its own citation**, or the output must match a schema.
    - It is a **follow-up** on earlier research: "find ten more", "now add their pricing". Continue the earlier run with `previousRunId`. If that is rejected (teams with Zero Data Retention cannot use it), start a new run and pass the earlier results in `input.exclusion` or `input.data`.
    - You would need to **open more than about three pages** to answer well.
-4. **Otherwise**, use [Exa Search](references/exa-search.md): a fact, a page, recent news, or one synthesized answer. When that one answer needs several sources: through the MCP, use Exa Agent with explicit `effort` (MCP defaults to `effort: low`; use `low` or `medium` for multi-source synthesis, and reserve `ultra`—which replaces beta `max`—for maximum completeness), because the MCP search has no `deep` type; through the raw API, use `type: "deep"`. The line between the two: `deep` search returns one answer in prose; Agent returns one record per item, with fields and citations you can check.
-5. **Escalate.** If you are about to run a third Exa Search for the same question, stop and start an Agent run with what you learned. A third search means the job has more than one step.
+4. **A yes/no, pick, or score about one named entity or fact?** Use [Exa Decisions](references/exa-decisions.md) (`web_search_advanced_exa` with `decisions`). Exa answers typed questions from the top search highlights at no charge beyond the search type's price.
+5. **Otherwise**, use [Exa Search](references/exa-search.md): a fact, a page, recent news, or one synthesized answer. When that one answer needs several sources: through the MCP, use Exa Agent with explicit `effort` (MCP defaults to `effort: low`; use `low` or `medium` for multi-source synthesis, and reserve `ultra`—which replaces beta `max`—for maximum completeness), because the MCP search has `auto` and `lite` (via `web_search_advanced_exa`), still no `deep` type; through the raw API, use `type: "deep"`. The line between the two: `deep` search returns one answer in prose; Agent returns one record per item, with fields and citations you can check.
+6. **Escalate.** If you are about to run a third Exa Search for the same question, stop and start an Agent run with what you learned. A third search means the job has more than one step.
 
 ### Why an Exa Agent run beats a search loop
 
@@ -98,9 +101,12 @@ Why: in Claude Code the Bash sandbox blocks `api.exa.ai` (`curl` fails with "Cou
 | Job | Claude Code and OpenCode | No Exa MCP | Watch out |
 | --- | --- | --- | --- |
 | Library docs | `npx --yes ctx7@latest library`, then `docs`; MCP `resolve-library-id` and `query-docs` as fallback | same CLI | |
-| Web search | Exa MCP `web_search_exa` (`query`, `numResults`, `objective`; no `type` choice) | `curl` `POST /search` with a specific `type` or filters | `web_search_exa` has no `type` parameter: it has no `lite`, and no `deep`. For a specific type or filters, use the REST `POST /search`, or Exa Agent at `low` effort when you need `deep` |
+| Web search | `web_search_exa` for plain search; `web_search_advanced_exa` for `type` (`auto`/`lite`), category/domain/date/text filters, highlights, summaries, freshness (`maxAgeHours`), subpages, or `decisions` | `curl` `POST /search` with a specific `type` or filters | No `deep` in MCP. For `deep`, use REST `POST /search`, or Exa Agent at `low` effort |
+| Typed answer about an entity | `web_search_advanced_exa` with `decisions` | `curl` `POST /search` with `decisions` | One subject per request; see [exa-decisions.md](references/exa-decisions.md) |
 | Read known URLs | Exa `web_fetch_exa` | `curl` `POST /contents` | |
 | Agent run | Exa `agent_run` | `curl` `POST /agent/runs` | The MCP defaults to `effort: low`, the API to `auto`: always set `effort`. Resume with `runId`; do not start a duplicate run |
+
+OpenCode's Exa MCP URL (`~/.config/opencode/opencode.jsonc`) is `https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa,web_search_advanced_exa,agent_tools`. An explicit `tools` list replaces the defaults, so it must name `agent_tools` too or `agent_run` and `agent_run_status` disappear. Claude Code's Exa config is on the Mac and was not checked; if `web_search_advanced_exa` is missing there, add the same `?tools=` list to its Exa MCP URL.
 
 ## Exa authentication (raw API only)
 
@@ -126,5 +132,6 @@ Never print the key, and never use `set -x`: it expands the `curl` header into t
 ## Report what you found
 
 - Answer from the source, not from memory. Cite the URL or the Context7 library ID for each fact that matters.
+- Read `warnings` and `notices` in search responses before trusting results (`warnings` flags fields that had no effect; `notices` explains how results were produced, such as running without an unmatched `site:` operator).
 - When the sources disagree or are old, say so and give the date.
 - If a lookup fails (quota, blocked network, no result), tell the user which tool failed and why. If you then answer from training data, say that it may be out of date.
