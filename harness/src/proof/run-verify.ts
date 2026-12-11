@@ -33,8 +33,14 @@ export function summaryOf(workerId: string, b: Bundle): string {
     `Acceptance: ${b.verified.reruns.length} command(s), ${failed.length} failed${failed.length ? ` (${failed.map((r) => r.command).join("; ").slice(0, 120)})` : ""}`,
     line("Bundle:"),
     line("Known gaps:"),
+    ...(b.verdict === "green" ? [VERIFIER_NEXT] : []),
   ].join("\n")
 }
+
+// Green means the worker passed its own acceptance. A fresh verifier that sees only the spec
+// catches more faults than the builder's check (95.4% vs 85.1%, arXiv 2610.28667).
+export const VERIFIER_NEXT =
+  "Next: unless the change is L1 trivial (config value, rename, text), spawn the `verifier` agent with the contract's OBJECTIVE and ACCEPTANCE and the worktree path only (no worker summary). Accept on PASS; on FAIL send its repro to the worker."
 
 export async function runVerify(db: Database, workerId: string, cwdArg?: string): Promise<void> {
   const w = db.query("select id, parent_session_id, worker_session_id, worktree_id, base_sha, acceptance from workers where id = ?").get(workerId) as Worker | null
