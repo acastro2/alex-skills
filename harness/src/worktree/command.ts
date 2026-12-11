@@ -6,10 +6,12 @@ import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { judge, type NoulQuestion } from "../judgment.ts"
 import { consume, holds } from "../ledger/authority.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
+import { mode, seed } from "../ledger/registry.ts"
 import { createQuestionOffer, elicitConfirm, questionToolClient, type OfferQuestion } from "../mcp/confirm.ts"
 import { tmpdir } from "node:os"
 import { shellCtx } from "../shell/ctx.ts"
 import { checkShell } from "../shell/rules.ts"
+import { evaluateAutoMerge, isAutoMergeRepo, withMatchHeadCommit } from "./auto-merge.ts"
 import { REPO_RE, runGhForRepo, spawnGh, spawnGit, type Gh, type Git } from "./merge.ts"
 
 const MAX_COMMAND_LEN = 1000
@@ -738,7 +740,7 @@ const LOG_EXPIRED_RE = /BlobNotFound|\b(?:404|410)\b/i
 type GateEvent = "ci.gate" | "deploy.gate" | "review.gate"
 type StripDeleteBranchInfo = { baseBranch: string; pr: number; repo: string }
 type CiGateResult =
-  | { kind: "green"; stripDeleteBranch?: StripDeleteBranchInfo }
+  | { kind: "green"; pr?: number; repo?: string | null; stripDeleteBranch?: StripDeleteBranchInfo }
   | { kind: "refuse"; message: string }
   | { kind: "warn"; line: string; stripDeleteBranch?: StripDeleteBranchInfo }
 
@@ -958,7 +960,7 @@ async function checkMergeCi(
     recordGate(db, session, "ci.gate", "unsure", { pr, repo, failing: [], pending: [], none: false, p: null, unknown: true })
     return withStrip({ kind: "warn", line: "CI: state unknown, Jev unsure (n/a): check before you tap Yes" })
   }
-  if (checks.length > 0 && checks.every((c) => c.bucket === "pass" || c.bucket === "skipping")) return withStrip({ kind: "green" })
+  if (checks.length > 0 && checks.every((c) => c.bucket === "pass" || c.bucket === "skipping")) return withStrip({ kind: "green", pr, repo })
 
   const { failing, pending, workflows, none } = summarizeChecks(checks)
   const allNames = [...failing, ...pending]
@@ -1373,6 +1375,102 @@ export async function approveCommand(
 
   let approvedMessage = withWhy(message)
   let tokenId: string | undefined
+  let autoMerged: { p: number; factors: Record<string, number>; headSha: string } | null = null
+
+  const tryAutoMerge = async (gate: CiGateResult): Promise<boolean> => {
+    if (!isMerge || gate.kind !== "green") return false
+    seed(db)
+    const autoMode = mode(db, "auto-merge")
+    if (autoMode !== "enforce" && autoMode !== "advise") return false
+    const effectiveRepo = gate.repo ?? repo
+    const effectivePr = gate.pr ? String(gate.pr) : null
+    if (!effectiveRepo || !effectivePr || !isAutoMergeRepo(effectiveRepo)) return false
+
+    const res = await evaluateAutoMerge(db, {
+      session: a.session,
+      repo: effectiveRepo,
+      pr: effectivePr,
+      admin: Boolean(gh?.flags.has("--admin")),
+      run,
+      runJudge,
+    })
+
+    if (autoMode === "advise") {
+      upsertSession(db, { id: a.session, tool: "unknown" })
+      append(db, {
+        session_id: a.session,
+        event: "merge.auto_eligible",
+        outcome: "allow",
+        rule_id: "auto-merge",
+        data: {
+          repo: effectiveRepo,
+          pr: Number(effectivePr),
+          would_auto_merge: res.decision === "approve",
+          ...(res.decision === "skip" ? { reason: res.reason } : {}),
+          ...(res.p !== undefined ? { p: res.p } : {}),
+          ...(res.factors !== undefined ? { factors: res.factors } : {}),
+          ...(res.decision === "approve" ? { head_sha: res.headSha } : {}),
+        },
+      })
+      return false
+    }
+
+    if (res.decision === "approve") {
+      const pinnedArgs = withMatchHeadCommit(args, res.headSha)
+      if (pinnedArgs) {
+        args = pinnedArgs
+        argv = ["gh", ...args]
+        trimmed = formatCommand(argv)
+        gh = parseGhArgs(args)
+        repo = gh.repo ?? effectiveRepo
+        approvedMessage = withWhy(buildGhMessage(args, gh, repo, trimmed))
+        upsertSession(db, { id: a.session, tool: "unknown" })
+        append(db, {
+          session_id: a.session,
+          event: "merge.auto",
+          outcome: "allow",
+          rule_id: "auto-merge",
+          data: {
+            repo: effectiveRepo,
+            pr: Number(effectivePr),
+            head_sha: res.headSha,
+            p: res.p,
+            factors: res.factors,
+            files_count: res.filesCount,
+            lines: res.lines,
+            admin: Boolean(gh?.flags.has("--admin")),
+          },
+        })
+        autoMerged = { p: res.p, factors: res.factors, headSha: res.headSha }
+        return true
+      }
+      upsertSession(db, { id: a.session, tool: "unknown" })
+      append(db, {
+        session_id: a.session,
+        event: "merge.auto_skipped",
+        outcome: "allow",
+        rule_id: "auto-merge",
+        data: { repo: effectiveRepo, pr: Number(effectivePr), reason: "head_sha_mismatch", p: res.p },
+      })
+      return false
+    }
+
+    upsertSession(db, { id: a.session, tool: "unknown" })
+    append(db, {
+      session_id: a.session,
+      event: "merge.auto_skipped",
+      outcome: "allow",
+      rule_id: "auto-merge",
+      data: {
+        repo: effectiveRepo,
+        pr: Number(effectivePr),
+        reason: res.reason,
+        ...(res.p !== undefined ? { p: res.p } : {}),
+      },
+    })
+    return false
+  }
+
   const clientName = server?.getClientVersion()?.name
   if (questionToolClient(clientName)) {
     let target = `cmd ${trimmed}`
@@ -1398,6 +1496,7 @@ export async function approveCommand(
       }
     }
     if (!consumed) {
+      let autoApproved = false
       if (!isGit) {
         const gate = await runApprovalGate(db, a.session, args, gh, repo, run, runJudge)
         if (gate.kind === "refuse") return { ok: false, message: gate.message }
@@ -1407,26 +1506,30 @@ export async function approveCommand(
           message = `${note}\n\n${message}`
         }
         if (gate.kind === "warn") message = `${gate.line}\n\n${message}`
+        autoApproved = await tryAutoMerge(gate)
       }
-      const claude = /^claude/i.test(clientName ?? "")
-      return createQuestionOffer(db, {
-        session: a.session,
-        kind: "merge",
-        target,
-        header: "Run command",
-        question: withWhy(message),
-        options: [
-          { label: "Yes, run it", description: "Runs this exact command once, now." },
-          { label: "No", description: "Nothing runs." },
-        ],
-        ...(claude ? { multiSelect: false as const } : {}),
-        message: claude
-          ? "Pass `questions` verbatim to AskUserQuestion, then call approve_command again with the same command."
-          : "Pass `questions` verbatim to the question tool, then call approve_command again with the same command.",
-      })
+      if (!autoApproved) {
+        const claude = /^claude/i.test(clientName ?? "")
+        return createQuestionOffer(db, {
+          session: a.session,
+          kind: "merge",
+          target,
+          header: "Run command",
+          question: withWhy(message),
+          options: [
+            { label: "Yes, run it", description: "Runs this exact command once, now." },
+            { label: "No", description: "Nothing runs." },
+          ],
+          ...(claude ? { multiSelect: false as const } : {}),
+          message: claude
+            ? "Pass `questions` verbatim to AskUserQuestion, then call approve_command again with the same command."
+            : "Pass `questions` verbatim to the question tool, then call approve_command again with the same command.",
+        })
+      }
     }
-    tokenId = token!
+    if (token) tokenId = token
   } else {
+    let autoApproved = false
     if (!isGit) {
       const gate = await runApprovalGate(db, a.session, args, gh, repo, run, runJudge)
       if (gate.kind === "refuse") return { ok: false, message: gate.message }
@@ -1435,34 +1538,37 @@ export async function approveCommand(
         message = `${note}\n\n${message}`
       }
       if (gate.kind === "warn") message = `${gate.line}\n\n${message}`
+      autoApproved = await tryAutoMerge(gate)
     }
-    const res = await elicitConfirm(server, withWhy(message), "Yes, run it")
-    const manualFallback = `Could not ask Alex directly. He can run it himself: ! ${trimmed}`
+    if (!autoApproved) {
+      const res = await elicitConfirm(server, withWhy(message), "Yes, run it")
+      const manualFallback = `Could not ask Alex directly. He can run it himself: ! ${trimmed}`
 
-    if (res.status === "unsupported") return { ok: false, message: manualFallback }
-    if (res.status === "failed") {
-      upsertSession(db, { id: a.session, tool: "unknown" })
-      append(db, {
-        session_id: a.session,
-        event: "command.failed",
-        outcome: "deny",
-        reason: res.error,
-        data: { command: trimmed, argv, message: res.message, ...(res.response ? { response: res.response } : {}) },
-      })
-      return { ok: false, message: manualFallback }
+      if (res.status === "unsupported") return { ok: false, message: manualFallback }
+      if (res.status === "failed") {
+        upsertSession(db, { id: a.session, tool: "unknown" })
+        append(db, {
+          session_id: a.session,
+          event: "command.failed",
+          outcome: "deny",
+          reason: res.error,
+          data: { command: trimmed, argv, message: res.message, ...(res.response ? { response: res.response } : {}) },
+        })
+        return { ok: false, message: manualFallback }
+      }
+      if (res.status === "declined") {
+        upsertSession(db, { id: a.session, tool: "unknown" })
+        append(db, {
+          session_id: a.session,
+          event: "command.declined",
+          outcome: "deny",
+          reason: res.reason,
+          data: { command: trimmed, argv, message: res.message, response: res.response },
+        })
+        return { ok: false, message: "Alex said No. Nothing was run." }
+      }
+      approvedMessage = res.message
     }
-    if (res.status === "declined") {
-      upsertSession(db, { id: a.session, tool: "unknown" })
-      append(db, {
-        session_id: a.session,
-        event: "command.declined",
-        outcome: "deny",
-        reason: res.reason,
-        data: { command: trimmed, argv, message: res.message, response: res.response },
-      })
-      return { ok: false, message: "Alex said No. Nothing was run." }
-    }
-    approvedMessage = res.message
   }
 
   upsertSession(db, { id: a.session, tool: "unknown" })
@@ -1479,6 +1585,14 @@ export async function approveCommand(
       ...(repo ? { repo } : {}),
       ...(why ? { reason: why } : {}),
       ...(ws ? { workstream_id: ws.id } : {}),
+      ...(autoMerged
+        ? {
+            auto: true,
+            auto_p: autoMerged.p,
+            auto_factors: autoMerged.factors,
+            head_sha: autoMerged.headSha,
+          }
+        : {}),
     },
   })
 
@@ -1531,7 +1645,10 @@ export async function approveCommand(
         ...(mergeState ? { state: mergeState } : {}),
       },
     })
-    const head = `Ran \`${trimmed}\`${user ? ` as ${user}` : ""} (exit 0).${output ? `\n${output}` : ""}`
+    const autoPrefix = autoMerged
+      ? `Auto-merged by Jev (risk ${autoMerged.p.toFixed(2)}, head ${autoMerged.headSha.slice(0, 7)}).\n`
+      : ""
+    const head = `${autoPrefix}Ran \`${trimmed}\`${user ? ` as ${user}` : ""} (exit 0).${output ? `\n${output}` : ""}`
     return {
       ok: true,
       code: r.code,
