@@ -168,8 +168,28 @@ def login(cache: TokenCache) -> None:
 # --------------------------------------------------------------------- graph
 
 
+def _validate_graph_url(url: str) -> str:
+    parsed = urllib.parse.urlparse(url)
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != "graph.microsoft.com"
+        or parsed.port not in (None, 443)
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise CliError("invalid_url", "only https://graph.microsoft.com URLs are allowed")
+    return url
+
+
+def _graph_url(path: str) -> str:
+    if path.startswith("/") and not path.startswith("//"):
+        return _validate_graph_url(f"{GRAPH}{path}")
+    return _validate_graph_url(path)
+
+
 def http_json(method: str, url: str, token: str, body: dict | None = None):
     """Network seam. Returns (status, parsed)."""
+    _validate_graph_url(url)
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={
         "Authorization": "Bearer " + token, "Content-Type": "application/json"})
@@ -192,7 +212,7 @@ class Graph:
         self._transport = transport
 
     def get(self, path: str, params: dict | None = None) -> dict:
-        url = path if path.startswith("http") else f"{GRAPH}{path}"
+        url = _graph_url(path)
         if params:
             url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
         status, body = self._transport("GET", url, self._token())
@@ -203,7 +223,7 @@ class Graph:
         return body
 
     def post(self, path: str, payload: dict) -> dict:
-        url = path if path.startswith("http") else f"{GRAPH}{path}"
+        url = _graph_url(path)
         status, body = self._transport("POST", url, self._token(), payload)
         if status >= 400:
             err = (body.get("error") or {})

@@ -608,6 +608,22 @@ run_screen "truncate --size=4096 file.bin"
 assert_eq "ok" "$SC_OUT" "screen-cmd: truncate --size=non-zero still ok"
 
 # ============================================================================
+printf '\n--- screen-cmd: adjacent-quote split bypass (security regression) ---\n'
+# ============================================================================
+run_screen "bash -c 'X=r; Y=m; \$''X\$''Y -rf /'"
+assert_eq "refuse" "$SC_OUT" "screen-cmd: adjacent single-quote split rm -rf → refuse"
+run_screen "bash -c 'U=postgres; psql \$''U://prod.example.com/prod'"
+assert_eq "refuse" "$SC_OUT" "screen-cmd: adjacent single-quote split prod DB URL → refuse"
+run_screen "bash -c 'X=r; Y=m; \$'X'\$'Y' -rf /'"
+assert_eq "refuse" "$SC_OUT" "screen-cmd: mixed quoted/unquoted word split → refuse"
+run_screen 'echo $'
+assert_eq "refuse" "$SC_OUT" "screen-cmd: trailing dollar at end of string → refuse"
+run_screen "bash -c 'echo hello'' world'"
+assert_eq "ok" "$SC_OUT" "screen-cmd: harmless adjacent quotes in nested shell → ok"
+run_screen "bash -c 'grep -qE \"passed\$\" log.txt'"
+assert_eq "ok" "$SC_OUT" "screen-cmd: regex end anchor in nested shell → ok"
+
+# ============================================================================
 
 printf '\n=== Results: %d/%d passed ===\n' "$PASS" "$TOTAL"
 [[ "$FAIL" -eq 0 ]]
