@@ -142,6 +142,7 @@ function makeLowRiskJudge(onCall?: (state: string) => void): typeof judge {
       blast_radius: { value: 0.1, source: "jev" },
       logic_change: { value: 0.12, source: "jev" },
       reversibility: { value: 0.05, source: "jev" },
+      complete: { value: 0.92, source: "jev" },
     }
   }
 }
@@ -167,7 +168,7 @@ test("happy path: auto-merges allowlisted BT PR directly, pins --match-head-comm
 
   expect(out.ok).toBe(true)
   expect(out.needs_question).toBeUndefined()
-  expect(out.message).toContain(`Auto-merged by Jev (risk 0.08, head ${HEAD_SHA.slice(0, 7)}).`)
+  expect(out.message).toContain(`Auto-merged by Jev (risk 0.08, complete 0.92, head ${HEAD_SHA.slice(0, 7)}).`)
 
   const mergeCall = calls.find((a) => a[0] === "pr" && a[1] === "merge")
   expect(mergeCall).toBeDefined()
@@ -334,8 +335,8 @@ test("Layer 1 hard rejections fall back to asking Alex without calling Jev", asy
   expect(reasons).toContain("hourly_cap")
 })
 
-test("Layer 2 fail-closed: fallback source, risk > 0.20, or any factor > 0.30 falls back to asking Alex", async () => {
-  const cases: Array<{ name: string; answers: Record<string, Answer>; expectedReason: string }> = [
+test("Layer 2 fail-closed: fallback source, complete < 0.80, risk > 0.20, or any factor > 0.30 falls back to asking Alex", async () => {
+  const cases: Array<{ name: string; answers: Record<string, Answer>; expectedReason: string; expectIncompleteNote?: string }> = [
     {
       name: "fallback",
       answers: {
@@ -343,8 +344,32 @@ test("Layer 2 fail-closed: fallback source, risk > 0.20, or any factor > 0.30 fa
         blast_radius: { value: 0.05, source: "jev" },
         logic_change: { value: 0.05, source: "jev" },
         reversibility: { value: 0.05, source: "jev" },
+        complete: { value: 0.92, source: "jev" },
       },
       expectedReason: "jev_unsure",
+    },
+    {
+      name: "complete_fallback",
+      answers: {
+        risk: { value: 0.05, source: "jev" },
+        blast_radius: { value: 0.05, source: "jev" },
+        logic_change: { value: 0.05, source: "jev" },
+        reversibility: { value: 0.05, source: "jev" },
+        complete: { value: 0.92, source: "fallback" },
+      },
+      expectedReason: "jev_unsure",
+    },
+    {
+      name: "incomplete",
+      answers: {
+        risk: { value: 0.05, source: "jev" },
+        blast_radius: { value: 0.05, source: "jev" },
+        logic_change: { value: 0.05, source: "jev" },
+        reversibility: { value: 0.05, source: "jev" },
+        complete: { value: 0.45, source: "jev" },
+      },
+      expectedReason: "jev_incomplete",
+      expectIncompleteNote: "Auto-merge skipped: Jev is not sure this PR is complete (complete 0.45).",
     },
     {
       name: "risk_high",
@@ -353,6 +378,7 @@ test("Layer 2 fail-closed: fallback source, risk > 0.20, or any factor > 0.30 fa
         blast_radius: { value: 0.1, source: "jev" },
         logic_change: { value: 0.1, source: "jev" },
         reversibility: { value: 0.1, source: "jev" },
+        complete: { value: 0.92, source: "jev" },
       },
       expectedReason: "jev_risk",
     },
@@ -363,6 +389,7 @@ test("Layer 2 fail-closed: fallback source, risk > 0.20, or any factor > 0.30 fa
         blast_radius: { value: 0.1, source: "jev" },
         logic_change: { value: 0.35, source: "jev" },
         reversibility: { value: 0.1, source: "jev" },
+        complete: { value: 0.92, source: "jev" },
       },
       expectedReason: "jev_risk",
     },
@@ -382,10 +409,42 @@ test("Layer 2 fail-closed: fallback source, risk > 0.20, or any factor > 0.30 fa
     expect(out.ok).toBe(false)
     expect(out.needs_question).toBe(true)
     expect(calls.some((a) => a[0] === "pr" && a[1] === "merge")).toBe(false)
+    if (c.expectIncompleteNote) {
+      expect(out.questions![0]!.question).toContain(c.expectIncompleteNote)
+    }
   }
 
   const skipped = journalEvents("merge.auto_skipped")
-  expect(skipped.map((r) => r.data.reason)).toEqual(["jev_unsure", "jev_risk", "jev_risk"])
+  expect(skipped.map((r) => r.data.reason)).toEqual(["jev_unsure", "jev_unsure", "jev_incomplete", "jev_risk", "jev_risk"])
+  expect(skipped[2]!.data).toMatchObject({ reason: "jev_incomplete", complete: 0.45 })
+})
+
+test("open workstream objective is passed in Jev state while PR body and comments stay absent", async () => {
+  upsertSession(db, { id: "s-obj", tool: "opencode" })
+  db.query("insert into workstreams(id, owner_session_id, repo, title, objective, state, updated_at) values(?, ?, ?, ?, ?, 'active', ?)").run(
+    "ws-obj",
+    "s-obj",
+    BT_REPO,
+    "Docs refresh",
+    "Update install guide and wire CLI help text",
+    Date.now(),
+  )
+
+  let judgeState = ""
+  const out = await approveCommand(
+    makeQuestionServer(),
+    db,
+    { session: "s-obj", command: `gh pr merge 45 -R ${BT_REPO} --squash` },
+    makeFakeGh(),
+    undefined,
+    makeLowRiskJudge((s) => (judgeState = s)),
+  )
+
+  expect(out.ok).toBe(true)
+  const parsedState = JSON.parse(judgeState) as Record<string, unknown>
+  expect(parsedState.objective).toBe("Update install guide and wire CLI help text")
+  expect(parsedState.body).toBeUndefined()
+  expect(parsedState.comments).toBeUndefined()
 })
 
 test("advise mode journals merge.auto_eligible with would_auto_merge: true and still asks Alex", async () => {

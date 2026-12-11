@@ -718,10 +718,11 @@ const DEPLOY_FACTORS: Record<string, GateFactor> = {
   data: { label: "prod data store", question: noul("Does the plan change a data store (database, bucket, queue, table) in production?") },
 }
 const REVIEW_RISK_Q = noul(
-  "Is there a concrete reason not to approve this PR now (failing CI that covers it, changes outside what the title says, secrets or credentials in the changed files)?",
+  "Is there a concrete reason not to approve this PR now (failing CI that covers it, incomplete or partial work missing expected pieces, changes outside what the title says, secrets or credentials in the changed files)?",
 )
 const REVIEW_FACTORS: Record<string, GateFactor> = {
   ci: { label: "CI covers it", question: noul("Does failing CI cover the files this PR changes?") },
+  incomplete: { label: "looks incomplete", question: noul("Does the PR look incomplete, half-done, or missing expected code, docs, or wiring for what its title promises?") },
   drift: { label: "outside the title", question: noul("Does the PR change files outside what its title says?") },
   secret: { label: "secrets", question: noul("Do the changed files look like they hold secrets or credentials?") },
 }
@@ -1375,7 +1376,7 @@ export async function approveCommand(
 
   let approvedMessage = withWhy(message)
   let tokenId: string | undefined
-  let autoMerged: { p: number; factors: Record<string, number>; headSha: string } | null = null
+  let autoMerged: { p: number; complete: number; factors: Record<string, number>; headSha: string } | null = null
 
   const tryAutoMerge = async (gate: CiGateResult): Promise<boolean> => {
     if (!isMerge || gate.kind !== "green") return false
@@ -1393,6 +1394,7 @@ export async function approveCommand(
       admin: Boolean(gh?.flags.has("--admin")),
       run,
       runJudge,
+      objective: ws?.objective ?? ws?.title ?? null,
     })
 
     if (autoMode === "advise") {
@@ -1408,6 +1410,7 @@ export async function approveCommand(
           would_auto_merge: res.decision === "approve",
           ...(res.decision === "skip" ? { reason: res.reason } : {}),
           ...(res.p !== undefined ? { p: res.p } : {}),
+          ...(res.complete !== undefined ? { complete: res.complete } : {}),
           ...(res.factors !== undefined ? { factors: res.factors } : {}),
           ...(res.decision === "approve" ? { head_sha: res.headSha } : {}),
         },
@@ -1435,13 +1438,14 @@ export async function approveCommand(
             pr: Number(effectivePr),
             head_sha: res.headSha,
             p: res.p,
+            complete: res.complete,
             factors: res.factors,
             files_count: res.filesCount,
             lines: res.lines,
             admin: Boolean(gh?.flags.has("--admin")),
           },
         })
-        autoMerged = { p: res.p, factors: res.factors, headSha: res.headSha }
+        autoMerged = { p: res.p, complete: res.complete, factors: res.factors, headSha: res.headSha }
         return true
       }
       upsertSession(db, { id: a.session, tool: "unknown" })
@@ -1450,7 +1454,7 @@ export async function approveCommand(
         event: "merge.auto_skipped",
         outcome: "allow",
         rule_id: "auto-merge",
-        data: { repo: effectiveRepo, pr: Number(effectivePr), reason: "head_sha_mismatch", p: res.p },
+        data: { repo: effectiveRepo, pr: Number(effectivePr), reason: "head_sha_mismatch", p: res.p, complete: res.complete },
       })
       return false
     }
@@ -1466,8 +1470,13 @@ export async function approveCommand(
         pr: Number(effectivePr),
         reason: res.reason,
         ...(res.p !== undefined ? { p: res.p } : {}),
+        ...(res.complete !== undefined ? { complete: res.complete } : {}),
+        ...(res.factors !== undefined ? { factors: res.factors } : {}),
       },
     })
+    if (res.reason === "jev_incomplete" && res.complete !== undefined) {
+      message = `Auto-merge skipped: Jev is not sure this PR is complete (complete ${res.complete.toFixed(2)}).\n\n${message}`
+    }
     return false
   }
 
@@ -1646,7 +1655,7 @@ export async function approveCommand(
       },
     })
     const autoPrefix = autoMerged
-      ? `Auto-merged by Jev (risk ${autoMerged.p.toFixed(2)}, head ${autoMerged.headSha.slice(0, 7)}).\n`
+      ? `Auto-merged by Jev (risk ${autoMerged.p.toFixed(2)}, complete ${autoMerged.complete.toFixed(2)}, head ${autoMerged.headSha.slice(0, 7)}).\n`
       : ""
     const head = `${autoPrefix}Ran \`${trimmed}\`${user ? ` as ${user}` : ""} (exit 0).${output ? `\n${output}` : ""}`
     return {

@@ -10,6 +10,7 @@ export const AUTO_MERGE_MAX_LINES = 300
 export const AUTO_MERGE_MAX_DIFF_CHARS = 4000
 export const AUTO_MERGE_MAX_RISK = 0.2
 export const AUTO_MERGE_MAX_FACTOR = 0.3
+export const AUTO_MERGE_MIN_COMPLETE = 0.8
 export const AUTO_MERGE_JUDGE_TIMEOUT_MS = 3000
 export const AUTO_MERGE_MAX_STATE_CHARS = 6000
 
@@ -40,6 +41,7 @@ const AUTO_MERGE_QUESTIONS: Record<string, NoulQuestion> = {
   blast_radius: noul("Could a bug in these changed files affect many users, critical infrastructure, or shared core systems?"),
   logic_change: noul("Does this diff introduce non-trivial behavioral or business logic changes rather than a small, obvious fix or docs/config tweak?"),
   reversibility: noul("Would reverting this merge be difficult, destructive, or require manual cleanup or data repair?"),
+  complete: noul("Would Alex consider this PR complete and finished on its own — with the expected code, docs, wiring, and all parts of the stated goal included rather than partial, stubbed, or split into follow-ups?"),
 }
 
 const FACTOR_KEYS = ["blast_radius", "logic_change", "reversibility"] as const
@@ -128,6 +130,7 @@ export interface AutoMergeInput {
   admin: boolean
   run: Gh
   runJudge: typeof judge
+  objective?: string | null
   now?: number
 }
 
@@ -137,6 +140,7 @@ export type AutoMergeResult =
       headSha: string
       p: number
       factors: Record<string, number>
+      complete: number
       filesCount: number
       lines: number
     }
@@ -145,6 +149,7 @@ export type AutoMergeResult =
       reason: string
       p?: number
       factors?: Record<string, number>
+      complete?: number
     }
 
 interface PrViewPayload {
@@ -244,11 +249,17 @@ export async function evaluateAutoMerge(db: Database, input: AutoMergeInput): Pr
       ? meta.title.replace(CTRL_OR_BIDI_LINE, " ").replace(/\s+/g, " ").trim().slice(0, 200)
       : ""
 
+  const objective =
+    typeof input.objective === "string"
+      ? input.objective.replace(CTRL_OR_BIDI_LINE, " ").replace(/\s+/g, " ").trim().slice(0, 300)
+      : ""
+
   // Never include PR body or comments in Jev state (prompt-injection defense).
   const state = JSON.stringify({
     repo,
     base_branch: meta.baseRefName,
     title,
+    ...(objective ? { objective } : {}),
     files: paths,
     additions: meta.additions,
     deletions: meta.deletions,
@@ -281,17 +292,30 @@ export async function evaluateAutoMerge(db: Database, input: AutoMergeInput): Pr
     }
   }
 
-  if (!riskValid || !allFactorsValid) {
+  const completeAns = judged.complete
+  const completeValid =
+    completeAns?.source === "jev" && typeof completeAns.value === "number" && Number.isFinite(completeAns.value)
+  const complete = completeValid ? completeAns.value : undefined
+  if (complete !== undefined) {
+    factors.complete = complete
+  }
+
+  if (!riskValid || !allFactorsValid || !completeValid) {
     return {
       decision: "skip",
       reason: "jev_unsure",
       ...(p !== undefined ? { p } : {}),
+      ...(complete !== undefined ? { complete } : {}),
       ...(Object.keys(factors).length ? { factors } : {}),
     }
   }
 
+  if (complete! < AUTO_MERGE_MIN_COMPLETE) {
+    return { decision: "skip", reason: "jev_incomplete", p: p!, factors, complete: complete! }
+  }
+
   if (p! > AUTO_MERGE_MAX_RISK || FACTOR_KEYS.some((k) => factors[k]! > AUTO_MERGE_MAX_FACTOR)) {
-    return { decision: "skip", reason: "jev_risk", p: p!, factors }
+    return { decision: "skip", reason: "jev_risk", p: p!, factors, complete: complete! }
   }
 
   return {
@@ -299,6 +323,7 @@ export async function evaluateAutoMerge(db: Database, input: AutoMergeInput): Pr
     headSha: meta.headRefOid,
     p: p!,
     factors,
+    complete: complete!,
     filesCount: paths.length,
     lines,
   }
