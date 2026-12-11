@@ -96,3 +96,36 @@ python3 -I grade_routing.py apply $W      # writes grading.json per run and prin
 Versions: old is `f1adfa7` (before Decisions), new is `6ce2bc7` (PR #47), fixed is the review-fix commit (Decisions ahead of the Agent branch, current Agent effort and stop reasons, fetch limits). Snapshots: `~/.agents/skill-workspace/alex-skills/search/iteration-{3,4,5}/skill-snapshot/`.
 
 Iteration 3 found two harness faults, not skill faults. A Claude Code Stop hook fired inside `claude -p` and hid the calls in eval 3 (0 calls): the runner now passes `--setting-sources project`. Eval 1 asked for a reported probability, which offline runs cannot produce: it now grades the threshold rule. Iteration 4 loosened that rule to 0.80-and-middle, because a `choice` question has no reject band; the outputs it failed stated the rule correctly. Eval 11 (one entity, with a source URL) was added for the review finding that the Agent citation bullet caught single-entity questions. Sonnet picked Decisions with both new and fixed, so the order fix shows no measured gain; it is kept because it removes the overlap and costs nothing. Claude cost: USD 4.79, 3.86, 0.53. Zero Exa calls.
+
+## skill-creator benchmark and viewer
+
+`to_benchmark.py <iteration-dir> --out <dir>` converts routing runs to the `skill-creator/vendor/claude/references/schemas.md` shape (`eval_metadata.json`, `grading.json`, `timing.json`, `outputs/output.md`). Jev unsure counts as not passed. Then, from `skill-creator/vendor/claude`:
+
+```bash
+python3 -m scripts.aggregate_benchmark <dir> --skill-name search
+python3 eval-viewer/generate_review.py <dir> --skill-name search --benchmark <dir>/benchmark.json --static <dir>/review.html
+```
+
+Vendor limits (do not edit vendor): `benchmark.md` and `delta` compare only the first two configs by name (fixed vs new), `metadata.runs_per_configuration` is always 3, and missing tokens show as 0.
+
+Analyst pass (iteration 4): 23 of 37 assertions pass in every config, so they do not tell versions apart. All the difference comes from the Decisions cases (evals 1, 2, 9, 11). Fixed and new have zero variance across runs; old varies on evals 7 and 11. Time is the same (about 10.7 s mean). Next set needs cases where the review fixes matter (`company` with `excludeDomains`, `agent_run_status` polling).
+
+## Trigger evals
+
+`run_triggers.py` checks which skill Claude picks first for 20 queries (`trigger.json`: 10 should pick `search`, 10 near-misses for `jev`, `archeologist`, `m365`, `browser-control`, `coding`, `desk`, `reviewer`, `oreilly-answers`, or none). Each run gets a temp project with `search` plus copies of the 10 rival skills, `--setting-sources project`, `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1`, and Skill and Read as the only tools. `--probe` must list exactly those 11 skills before a paid run.
+
+```bash
+python3 -I run_triggers.py --desc new=../SKILL.md --desc old=<snapshot>/SKILL.md --out $W --runs 3
+```
+
+| Run | Date | Model | New | Old |
+| --- | --- | --- | --- | --- |
+| trigger-1 | 2026-12-11 | sonnet, 3 runs | 19/20, precision 1.00, recall 0.90 | 18/20, precision 1.00, recall 0.80 |
+
+- Q5 ("mailgun.com sells to businesses, give me a probability"): old picked `jev` 3/3, new picked `search` 2/3. The description change helps but does not fully separate `search` from `jev`.
+- Q7 (AWS SDK v3 retry config): no skill in any run, both versions. Sonnet answers library docs from memory. Open gap.
+- Cost not measured: the runner stops at the first skill call, before the cost line.
+
+## Routing evals on Cursor models
+
+`run_routing_opencode.py --model <provider/model#variant>` runs the routing evals through `opencode --standalone run` with a per-run `XDG_CONFIG_HOME`, no MCP servers, no skills, no AGENTS.md, and an `eval` agent that allows only `read`. Cursor's Agent API still declares its own built-in tools (Shell, Write, Task); OpenCode permissions deny them, and every call is logged in `tool_calls`. That deny was not proven with a forced call; Alex chose to run as is (2026-12-11).
