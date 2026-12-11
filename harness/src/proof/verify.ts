@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { basename, join, relative } from "node:path"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { ulid } from "../ledger/ulid.ts"
+import { parse } from "../shell/parse.ts"
 import { digestOf, type Bundle, type Rerun, type Verdict, type Verified } from "./bundle.ts"
 
 const TIMEOUT_MS = 10 * 60 * 1000
@@ -42,8 +43,17 @@ function gitOk(cwd: string, ...args: string[]): string {
 const lines = (s: string) => s.split("\n").filter(Boolean)
 const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("hex")
 
-const TRIVIAL_CMD = /^\s*(?:true|:|exit\s+0|(?:echo|printf)(?:\s.*)?)\s*$/
-const isTrivial = (cmd: string): boolean => !/[;&|]/.test(cmd) && TRIVIAL_CMD.test(cmd)
+const TRIVIAL_PROGS = new Set(["true", "false", ":", "echo", "printf", "cd"])
+const isTrivialSimple = (c: string[]): boolean => {
+  if (!c.length) return true
+  const [prog, arg] = c
+  return TRIVIAL_PROGS.has(prog!) || (prog === "exit" && (c.length === 1 || arg === "0"))
+}
+const isTrivial = (cmd: string): boolean => {
+  const P = parse(cmd)
+  if (P.opaque.length > 0) return false
+  return P.commands.every(isTrivialSimple)
+}
 
 const RUNNER_CONFIG = /^(?:package\.json|bunfig\.toml|Makefile|pytest\.ini|pyproject\.toml|(?:vitest|jest)\.config\..+)$/
 

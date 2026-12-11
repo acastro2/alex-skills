@@ -173,16 +173,22 @@ export function land(
     if (!dirty.ok || dirty.out !== "") {
       log("landing.held", { reason: dirty.ok ? "worktree has uncommitted changes" : dirty.err })
     } else {
-      const rm = git(["worktree", "remove", w.path], main)
-      if (rm.ok) {
-        state = "removed"
-        const del = git(["branch", "-d", w.branch], main)
-        if (!del.ok) {
-          branchKept = del.err
-          log("landing.branch-kept", { branch: w.branch, reason: del.err })
-        }
+      const ign = git(["status", "--porcelain", "--ignored"], w.path)
+      const secret = ign.ok ? ign.out.split("\n").find((l) => l.startsWith("!! ") && !l.trimEnd().endsWith("/")) : undefined
+      if (!ign.ok || secret) {
+        log("landing.held", { reason: ign.ok ? `worktree has ignored file: ${secret!.slice(3)}` : ign.err })
       } else {
-        log("landing.held", { reason: rm.err })
+        const rm = git(["worktree", "remove", w.path], main)
+        if (rm.ok) {
+          state = "removed"
+          const del = git(["branch", "-d", w.branch], main)
+          if (!del.ok) {
+            branchKept = del.err
+            log("landing.branch-kept", { branch: w.branch, reason: del.err })
+          }
+        } else {
+          log("landing.held", { reason: rm.err })
+        }
       }
     }
   }

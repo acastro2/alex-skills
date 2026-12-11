@@ -318,7 +318,7 @@ export function verifyFinishedWorker(env: Env): string | null {
 // tool.before of a shell command that pushes: the gate says what it would deny, the registry mode decides (D44).
 export function guardPush(env: Env): Out | null {
   const command = String(env.ev.input?.command ?? "")
-  if (!/\bgit\b/.test(command) || !/\bpush\b/.test(command)) return null
+  if (!command) return null
   try {
     const found = pushGate(env.db, { cwd: String(env.ev.input?.cwd ?? env.ev.cwd), command })
     return found ? hit(env, found.ruleId, found.message) : null
