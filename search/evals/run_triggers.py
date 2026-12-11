@@ -393,14 +393,20 @@ def main() -> int:
     for label in descs:
         tp = fp = fn = tn = 0
         for q in queries:
-            runs_sorted = [res for _, res in sorted(raw_runs.get((q["id"], label), []))]
+            all_runs = [res for _, res in sorted(raw_runs.get((q["id"], label), []))]
+            # An errored run (timeout, rate limit) says nothing about triggering: drop it,
+            # so a failed should-not-trigger run cannot count as a pass.
+            runs_sorted = [r for r in all_runs if not r.get("error")]
+            errors = [r["error"] for r in all_runs if r.get("error")]
             n = len(runs_sorted)
             trigger_count = sum(1 for r in runs_sorted if r["triggered_search"])
             trigger_rate = trigger_count / n if n else 0.0
             should_trigger = bool(q["should_trigger"])
             pred_pos = trigger_rate >= 0.5
             passed = pred_pos if should_trigger else not pred_pos
-            if should_trigger and pred_pos:
+            if not n:
+                pass  # no verdict: counted in no bucket
+            elif should_trigger and pred_pos:
                 tp += 1
             elif not should_trigger and pred_pos:
                 fp += 1
@@ -420,7 +426,10 @@ def main() -> int:
                 "first_skill": [r["first_skill"] for r in runs_sorted],
                 "passed": passed,
                 "cost_usd": [r["cost_usd"] for r in runs_sorted],
+                "errors": errors,
             }
+            if not n:  # every run errored: no verdict, and the summary must say so
+                entry["passed"] = None
             by_label[label].append(entry)
 
         total = len(queries)
