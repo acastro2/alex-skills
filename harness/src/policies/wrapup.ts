@@ -1,7 +1,7 @@
 // Session wrap-up: root sessions declare real work done once, closing open workstreams,
 // journaling one `session.wrapup` row, and silencing nudges for the rest of the current turn.
 import type { Database } from "bun:sqlite"
-import { existsSync, statSync } from "node:fs"
+import { existsSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, relative, resolve, sep } from "node:path"
 import { readSessionTreeCost } from "../cost/usage.ts"
 import { judge, type Question } from "../judgment.ts"
@@ -195,12 +195,54 @@ function formatProc(p: LiveProcess): string {
   return `${cmd} (PID ${p.pid}${p.port != null ? `, port ${p.port}` : ""})`
 }
 
+const SAFE_GIT = [
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "protocol.ext.allow=never",
+  "-c",
+  "core.sshCommand=false",
+]
+
+function realPath(p: string): string {
+  try {
+    return realpathSync(p)
+  } catch {
+    return resolve(p)
+  }
+}
+
+// Repos and worktrees registered to this session (or its child workers) in the ledger.
+function registeredSessionRepos(db: Database, session: string): Set<string> {
+  const out = new Set<string>()
+  const add = (p: string | null | undefined) => {
+    if (p && isAbsolute(p)) out.add(realPath(p))
+  }
+  const sessRows = db
+    .query("select repo from sessions where id = ? or parent_session_id = ?")
+    .all(session, session) as { repo: string | null }[]
+  for (const r of sessRows) add(r.repo)
+  const wtRows = db
+    .query(
+      `select repo, path from worktrees
+       where session_id = ? or session_id in (select id from sessions where parent_session_id = ?)`,
+    )
+    .all(session, session) as { repo: string | null; path: string | null }[]
+  for (const w of wtRows) {
+    add(w.repo)
+    add(w.path)
+  }
+  return out
+}
+
 function gitSync(repo: string, args: string[]): { ok: boolean; out: string } {
   try {
-    const r = Bun.spawnSync(["git", "-C", repo, ...args], {
+    const r = Bun.spawnSync(["git", ...SAFE_GIT, "-C", repo, ...args], {
       stdout: "pipe",
       stderr: "ignore",
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1" },
     })
     return { ok: r.exitCode === 0, out: r.stdout.toString().trim() }
   } catch {
@@ -210,11 +252,11 @@ function gitSync(repo: string, args: string[]): { ok: boolean; out: string } {
 
 async function gitFetch(repo: string, timeoutMs = DOCS_FETCH_TIMEOUT_MS): Promise<void> {
   try {
-    const child = Bun.spawn(["git", "-C", repo, "fetch", "-q"], {
+    const child = Bun.spawn(["git", ...SAFE_GIT, "-C", repo, "fetch", "-q"], {
       stdin: "ignore",
       stdout: "ignore",
       stderr: "ignore",
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1" },
     })
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -457,10 +499,17 @@ export async function wrapUp(
   const sessionStartMs = sessionStartTime(db, session, now)
   // Git commit timestamps are whole seconds; floor session start so commits in the same second count as in-session.
   const sessionStartSec = Math.floor(sessionStartMs / 1000)
+  const allowedRepos = registeredSessionRepos(db, session)
   const verifiedDocs: VerifiedDoc[] = []
   const fetchedRepos = new Set<string>()
 
   for (const doc of docs) {
+    if (!allowedRepos.has(realPath(doc.repo))) {
+      return refuseDocs(`Doc "${doc.path}" repo (${doc.repo}) is not a repository registered for this session.`, {
+        doc,
+        missing: "unregistered_repo",
+      })
+    }
     const fullPath = resolve(doc.repo, doc.path)
     if (!existsSync(fullPath) || !statSync(fullPath).isFile()) {
       return refuseDocs(`Doc "${doc.path}" (${doc.repo}) does not exist.`, { doc, missing: "missing_file" })

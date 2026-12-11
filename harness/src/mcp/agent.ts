@@ -17,6 +17,7 @@ import { keepProcess, workstreamUpdate, worktreeNew } from "../worktree/lifecycl
 import { approveCommand } from "../worktree/command.ts"
 import type { Gh, Git } from "../worktree/merge.ts"
 import { wrapUp } from "../policies/wrapup.ts"
+import { assertCanManageProcess } from "../policies/processes.ts"
 import { sendAgentMessage } from "../policies/agentmsg.ts"
 import type { Deliver } from "../waker/deliver.ts"
 import { query, REPORTS } from "./query.ts"
@@ -177,7 +178,9 @@ export const TOOLS: Tool[] = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     run: (a, c) => {
       if (typeof a.keep !== "boolean") throw new Error("argument keep must be a boolean")
-      return keepProcess(c.db, { session: c.session, pid: int(a, "pid", true), keep: a.keep, command: str(a, "command"), port: int(a, "port") })
+      const pid = int(a, "pid", true)
+      assertCanManageProcess(c.db, c.session, pid, a.keep)
+      return keepProcess(c.db, { session: c.session, pid, keep: a.keep, command: str(a, "command"), port: int(a, "port") })
     },
   },
   {

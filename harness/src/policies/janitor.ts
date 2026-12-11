@@ -39,6 +39,7 @@ const TAKES_VALUE = new Set(["-u", "-g", "-n", "-c", "-p", "-s", "-U", "-G", "--
 // The harness's own long-running scripts: a replay or a verify takes minutes on purpose and is never a stray run.
 const HARNESS_OWNED = /harness\/(?:src\/eval\/(?:replay|corpus)\.ts|src\/proof\/run-verify\.ts|bin\/harness(?:-service)?|src\/cli\.ts)|harness[^\s]*\/canon-generate\.mjs|\/harness-verify-[A-Za-z0-9_-]+/
 const REAPER = /^(systemd|init)$/
+const AGENT = /^(claude|opencode)$/
 // `sh -c "npm ci; vitest run"`: the wrapper's tree CPU holds the reaped install too (82 s, seen live 2026-12-04).
 // The runner it starts is its own process and is judged on its own tree.
 const SHELL_WRAPPER = /^(?:\S*\/)?(?:ba|z|da|k)?sh\s+(?:-\S+\s+)*-c\s/
@@ -275,6 +276,18 @@ const ancestorsOf = (all: Sample[], pid: number): number[] => {
   return out
 }
 
+const ancestryOf = (all: Sample[], pid: number): [number, string][] => {
+  const by = new Map(all.map((s) => [s.pid, s]))
+  const out: [number, string][] = []
+  const seen = new Set([pid])
+  for (let p = by.get(pid)?.ppid; p !== undefined && p > 0 && !seen.has(p); p = by.get(p)?.ppid) {
+    seen.add(p)
+    out.push([p, base(by.get(p)?.comm ?? "")])
+    if (p === 1) break
+  }
+  return out
+}
+
 // Lazy so importing killedLine on hook startup never spawns getconf.
 let cachedClkTck: number | null = null
 export function clkTck(): number {
@@ -335,6 +348,7 @@ export interface Victim {
   sessions: string[]
   reason: "session" | "orphan"
   startMs: number | null
+  root?: number
   kind?: "generator" // an orphan caught by the generator-name rule
 }
 
@@ -351,17 +365,37 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
         process.kill(pid, sig)
       } catch {}
     })
-  const getStart = opts.startMs ?? startTimeMs
+  const byPid = new Map(all.map((s) => [s.pid, s]))
+  const getStart =
+    opts.startMs ??
+    (opts.ageS
+      ? (pid: number) => {
+          const a = opts.ageS!(pid) ?? byPid.get(pid)?.ageS ?? null
+          return a === null ? null : now - a * 1000
+        }
+      : startTimeMs)
   const cpuS = opts.cpuS ?? ((pid: number) => treeCpuS(pid, all))
   const escalateMs = opts.escalateMs ?? ESCALATE_MS
 
-  let roots: Map<number, string[]>
+  let rawRoots: Map<number, string[]>
   try {
-    roots = agentRoots(db)
+    rawRoots = agentRoots(db)
   } catch {
     return { killed: [] }
   }
   // No live session at all: every process on the machine belongs to the user. Never sweep in that state.
+  if (!rawRoots.size) return { killed: [] }
+
+  const me = typeof process.getuid === "function" ? process.getuid() : -1
+  const owned = (s: Sample): boolean => me >= 0 && s.uid === me
+
+  // Verify every recorded agent root is still a live claude/opencode process owned by this user.
+  const roots = new Map<number, string[]>()
+  for (const [root, sessions] of rawRoots) {
+    const s = byPid.get(root)
+    if (!s || !owned(s) || !AGENT.test(base(s.comm))) continue
+    roots.set(root, sessions)
+  }
   if (!roots.size) return { killed: [] }
 
   const skip = selfAndAncestors(all)
@@ -380,9 +414,6 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
     for (const a of ancestorsOf(all, root)) skip.add(a)
   }
 
-  const me = typeof process.getuid === "function" ? process.getuid() : -1
-  const owned = (s: Sample): boolean => me >= 0 && s.uid === me
-  const byPid = new Map(all.map((s) => [s.pid, s]))
   const isOrphan = (s: Sample): boolean =>
     s.ppid === 1 || REAPER.test(base(byPid.get(s.ppid)?.comm ?? "")) || cgroup(s.pid).includes(`${PARENT_GROUP}/`)
   const isHarnessOwned = (pid: number): boolean =>
@@ -396,6 +427,8 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
     if (root <= 1) continue
     for (const pid of descendants(all, root)) {
       if (pid <= 1 || skip.has(pid) || seen.has(pid)) continue
+      const s = byPid.get(pid)
+      if (!s || !owned(s)) continue
       const c = cmd(pid)
       if (!lineIsRunner(c) || isHarnessOwned(pid)) continue // a replay or verify is long on purpose
       if (SHELL_WRAPPER.test(c)) continue
@@ -405,7 +438,7 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
       const trigger = cpu !== null && cpu >= MAX_CPU_S ? "cpu" : age !== null && age >= MAX_WALL_S ? "wall" : null
       if (!trigger) continue
       seen.add(pid)
-      victims.push({ pid, cmd: c.replace(/\s+/g, " ").slice(0, CMD_CAP), age, cpu, trigger, sessions, reason: "session", startMs: start })
+      victims.push({ pid, cmd: c.replace(/\s+/g, " ").slice(0, CMD_CAP), age, cpu, trigger, sessions, reason: "session", startMs: start, root })
     }
   }
 
@@ -438,20 +471,29 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
 
   const sent: Victim[] = []
   for (const v of victims) {
-    if (v.startMs !== null) {
-      const curStart = getStart(v.pid)
-      if (curStart === null) continue
-      if (Math.abs(curStart - v.startMs) > START_TOL_MS) {
-        try {
-          append(db, {
-            session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
-            time: Date.now(),
-            event: "heavy.skipped",
-            data: { pid: v.pid, reason: "pid reused before SIGTERM" },
-          })
-        } catch {}
-        continue
-      }
+    if (v.startMs === null) {
+      try {
+        append(db, {
+          session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
+          time: Date.now(),
+          event: "heavy.skipped",
+          data: { pid: v.pid, reason: "no start time before SIGTERM" },
+        })
+      } catch {}
+      continue
+    }
+    const curStart = getStart(v.pid)
+    if (curStart === null) continue
+    if (Math.abs(curStart - v.startMs) > START_TOL_MS) {
+      try {
+        append(db, {
+          session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
+          time: Date.now(),
+          event: "heavy.skipped",
+          data: { pid: v.pid, reason: "pid reused before SIGTERM" },
+        })
+      } catch {}
+      continue
     }
     const row = {
       session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
@@ -459,6 +501,9 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
       event: "heavy.killed",
       data: {
         pid: v.pid,
+        startMs: v.startMs,
+        ancestry: ancestryOf(all, v.pid),
+        ...(v.root ? { agent: v.root } : {}),
         age: v.age === null ? null : Math.round(v.age),
         ...(v.cpu !== undefined ? { cpu: v.cpu === null ? null : Math.round(v.cpu) } : {}),
         ...(v.trigger ? { trigger: v.trigger } : {}),
@@ -504,7 +549,16 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
         session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
         time: Date.now(),
         event: "heavy.escalated",
-        data: { pid: v.pid, cmd: v.cmd, signal: "SIGKILL", sessions: v.sessions, reason: v.reason },
+        data: {
+          pid: v.pid,
+          startMs: v.startMs,
+          ancestry: ancestryOf(all, v.pid),
+          ...(v.root ? { agent: v.root } : {}),
+          cmd: v.cmd,
+          signal: "SIGKILL",
+          sessions: v.sessions,
+          reason: v.reason,
+        },
       })
     } catch {
       continue

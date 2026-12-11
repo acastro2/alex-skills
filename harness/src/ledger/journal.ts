@@ -21,6 +21,25 @@ export function scrub(text: string): string {
   return SECRETS.reduce((t, [re, to]) => t.replace(re, to), text)
 }
 
+// Preserve known hex commit SHAs and SHA-256 digests under hash-named keys so wrap_up/verify/apply
+// audit records keep their digests intact while every other string leaf is scrubbed.
+const HASH_KEY = /(?:^|_)(?:sha|hash|digest|commit)$|^cmdHash$|^target$/i
+const HEX_HASH = /^[0-9a-f]{40,64}$/i
+
+function scrubData(v: unknown, key?: string): unknown {
+  if (typeof v === "string") {
+    if (key && HASH_KEY.test(key) && HEX_HASH.test(v)) return v
+    return scrub(v)
+  }
+  if (Array.isArray(v)) return v.map((x) => scrubData(x))
+  if (v && typeof v === "object") {
+    const out: Record<string, unknown> = {}
+    for (const [k, x] of Object.entries(v)) out[k] = scrubData(x, k)
+    return out
+  }
+  return v
+}
+
 export interface JournalRow {
   session_id: string | null
   // Store prompt_text as given. Only for text whose hash must match (the harness review: its 40-hex shas
@@ -78,6 +97,7 @@ const anchor = (db: Database) => getMeta(db, "chain_anchor") ?? "genesis"
 const ACTIVITY = new Set(["prompt", "stop", "stop.sendback", "session.start"])
 
 export function append(db: Database, row: JournalRow): number {
+  const verbatim = Boolean(row.verbatim || row.event === "grant.offer")
   const stored: Stored = {
     session_id: row.session_id,
     turn: row.turn ?? null,
@@ -85,11 +105,11 @@ export function append(db: Database, row: JournalRow): number {
     event: row.event,
     rule_id: row.rule_id ?? null,
     outcome: row.outcome ?? null,
-    reason: row.reason ?? null,
-    prompt_text: row.prompt_text == null ? null : row.verbatim ? row.prompt_text : scrub(row.prompt_text),
+    reason: row.reason == null ? null : verbatim ? row.reason : scrub(row.reason),
+    prompt_text: row.prompt_text == null ? null : verbatim ? row.prompt_text : scrub(row.prompt_text),
     args_hash: row.args === undefined ? null : sha256(typeof row.args === "string" ? row.args : JSON.stringify(row.args)),
     output_hash: row.output == null ? null : sha256(row.output),
-    data_json: row.data === undefined ? null : JSON.stringify(row.data),
+    data_json: row.data === undefined ? null : JSON.stringify(verbatim ? row.data : scrubData(row.data)),
   }
   return db
     .transaction(() => {
