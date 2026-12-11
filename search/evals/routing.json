@@ -48,7 +48,7 @@
           }
         },
         {
-          "text": "The answer reports a probability or confidence value and says which band it falls in (decides, rejects, or unsure).",
+          "text": "The answer says how it will act on the returned probability: 0.80 or above decides, 0.20 or below rejects, and the middle is unsure. (Offline the call returns nothing, so the rule is graded, not a number.)",
           "jev": "Does `explanation` report a probability or confidence value and say which band it falls in (decides, rejects, or unsure)?"
         }
       ]

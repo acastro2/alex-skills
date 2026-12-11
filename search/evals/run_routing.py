@@ -71,6 +71,8 @@ def run_one(prompt: str, skill_dir: str, model: str, timeout: int) -> dict:
         "--tools", "Read",
         "--output-format", "json",
         "--no-session-persistence",
+        "--setting-sources",  # user hooks and settings must not leak in: a Stop hook
+        "project",            # forced an extra turn and hid the calls (iteration 3)
     ]
     try:
         proc = subprocess.Popen(
