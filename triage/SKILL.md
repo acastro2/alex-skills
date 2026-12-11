@@ -1,6 +1,6 @@
 ---
 name: triage
-description: "Take one request Alex got and drive it to done: a GitHub PR to triage, fix and merge, review comments on his PR, a Slack or Teams ask, or a Jira ticket. Reads the real state, gives a verdict, does the smallest fix, merges and ships to production with Alex's one-tap approvals, proves it live, and closes the loop with a link. Use when Alex pastes a PR, thread, message or ticket link and says triage, merge this, look at this, handle this, address the comments, ship it, or 'merge if it looks good'. Not for a critique only (reviewer), writing code or a PR body (coding), or tracking promises over time (desk)."
+description: "Take one request Alex got and drive it to done: a GitHub PR to triage, fix and merge, review comments on his PR, a Slack or Teams ask, or a Jira ticket. Reads the real state and gives a verdict: merge, fix then merge, request changes, decline, or ask. Then does the smallest fix, merges, manual-tests on dev, ships to production with Alex's one-tap approvals, proves it live, and closes the loop with a link. Use when Alex pastes a PR, thread, message or ticket link and says triage, merge this, look at this, handle this, address the comments, ship it, or 'merge if it looks good'. Not for a critique only (reviewer), writing code or a PR body (coding), or tracking promises over time (desk)."
 ---
 
 # triage
@@ -14,22 +14,42 @@ plausible answer is not a question, so decide it and say why. Where this skill d
 own review or answer format, that format wins. If the host has no question tool, use
 `❓ **Q1 - <title>**: ...` and `➡️ <answer and why>` in the same place.
 
-One request in, one shipped outcome out. "Merge this if it looks good" means: triage, fix what
-blocks it, merge, take it to production, prove it live, and report with links. Done is live in
-production, not merged.
+One request in, one outcome out. "Merge this if it looks good" means: triage, fix what blocks
+it, merge, manual-test it on dev, take it to production, prove it live, and report with links.
+Done is live in production, not merged. "It does not look good" is also an outcome: request
+changes or decline, with the why, and close the loop just as hard.
 
 ```mermaid
 flowchart LR
   A[Link in] --> B[Read real state]
   B --> C{Verdict}
-  C -->|good| E[Merge]
-  C -->|fixable| D[Smallest fix, push, re-check]
+  C -->|merge| E[Merge]
+  C -->|fix then merge| D[Smallest fix, push, re-check]
   D --> C
-  C -->|wrong or risky| X[Stop: ask Alex]
-  E --> F[Ship to prod]
+  C -->|request changes| R[Review with the fixes the author must make]
+  C -->|decline| N[Close or decline with the why]
+  C -->|ask| X[Stop: ask Alex]
+  E --> M[Dev deploy, then manual test]
+  M -->|SHIP| F[Ship to prod]
+  M -->|anything else| D
   F --> G[Prove live]
   G --> H[Close the loop: link, reply, ticket]
+  R --> H
+  N --> H
 ```
+
+## Pick the verdict
+
+| Verdict | When |
+| --- | --- |
+| `merge` | The change is right, in scope, and every check is green or has a named cause outside this PR |
+| `fix then merge` | Right change, small blocker you can fix: a stale build file, a lint error, main moved |
+| `request changes` | The author must change the code: a real defect, a missing test the repo needs, a missing doc or surface, scope creep. You do not fix someone else's design |
+| `decline` | It must not land in any form: it duplicates or reverts other work, breaks a repo rule (a write past the API, a secret, a disabled check), or nobody asked for it |
+| `ask` | The call is Alex's: a design choice, a risky area (auth, money, data, IaC destroys), or you are unsure (Jev band 0.20 to 0.80) |
+
+Take the request literally only when the code earns it. "Merge if it looks good" with a real
+defect is `request changes`, not a merge.
 
 ## Route the request
 
@@ -41,6 +61,7 @@ Load only the reference for the request type.
 | Review comments on a PR (fix or answer each one) | [review-comments.md](references/review-comments.md) |
 | A Slack or Teams message that asks for something | [chat-request.md](references/chat-request.md) |
 | A Jira ticket to triage or move forward | [jira.md](references/jira.md) |
+| Request changes or decline, on any of them | [decline.md](references/decline.md) |
 | Any of them, after the merge | [ship-to-prod.md](references/ship-to-prod.md) |
 
 A chat ask or a ticket often turns into a PR. Then follow `github-pr.md` for that PR, and go back
@@ -65,18 +86,23 @@ to the first reference to close the loop.
    approval reason. Never bypass a red check that this change caused.
 7. **Never poll.** Hand every CI, deploy or gate watch to the `babysitter` subagent with run ids,
    and keep working. Three status reads in ten minutes trips the harness poll guard.
-8. **Stop and ask** when the change is wrong, risky beyond its description (auth, money, data,
-   IaC with destroys), out of scope, or needs a fix in someone else's design. Give the verdict
-   and the options.
-9. **Close the loop.** Every outward change gets its direct link in the reply. A chat ask gets
-   an answer in its thread only after Alex approves the text (`alex-voice`).
+8. **Stop and ask** when the change is risky beyond its description (auth, money, data, IaC
+   with destroys) or the verdict is unsure. Give the verdict and the options.
+9. **Manual test before prod, every time.** After the dev deploy and before any prod gate,
+   tag or release, run the `manual-test` protocol
+   (`../coding/references/manual-test.md`) on dev against the changed behavior. Only a `SHIP`
+   verdict goes to prod. `SHIP WITH FIXES`, `DO NOT SHIP` or `INCONCLUSIVE` stops the release:
+   fix and re-test, or ask Alex. Green CI and a green dev deploy are not a manual test.
+10. **Close the loop.** Every outward change gets its direct link in the reply. Text that goes
+   out in Alex's name (a review, a decline, a thread reply, a ticket comment) is drafted with
+   `alex-voice` and sent only after he approves it.
 
 ## Verdict format
 
 Lead with the decision, then the evidence. Use `terminal-report` for the layout.
 
 ```text
-PR <n>: <merge | fix then merge | block | ask>
+PR <n>: <merge | fix then merge | request changes | decline | ask>
 - Change: <one line, what and why>
 - Code: <ok, or the defect with file:line>
 - Checks: <each red check and its cause>
@@ -87,7 +113,9 @@ PR <n>: <merge | fix then merge | block | ask>
 
 Done is all of these, each with a link or command output:
 
-- Merged (or the ticket or ask answered), with the link.
+- Merged (or the ticket or ask answered), with the link. For `request changes` or `decline`:
+  the review, close or reply posted, with its link; that is the end, nothing ships.
+- A manual-test report on dev with verdict `SHIP`, before any prod step.
 - Live in production, proven by a direct read of the running thing (`ship-to-prod.md`).
 - The loop closed at the source: the thread reply, the ticket comment or transition, or the
   `desk` promise marked done.

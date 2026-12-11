@@ -14,9 +14,13 @@ Next:
 
 State (2026-12-11): `triage/` drives one request to live in production: a PR (`references/github-pr.md`), review comments (`review-comments.md`), a Slack or Teams ask (`chat-request.md`), a Jira ticket (`jira.md`), then `ship-to-prod.md` (bt-hub TF gate and release path, prod proof with `btools-ro`). Built from the 2026-12-11 session that shipped bt-hub PR 2019 and bt-tfm-library PR 4, plus Exa run `agent_run_65b37da8351e4bc2844a97e72f17c80e` (gh-aw pr-finisher, ci-doctor, pr-review-response; Atlassian triage-issue). PR: https://github.com/acastro2/alex-skills/pull/43. Checks: `skillcheck` pass, pre-commit pass, Jev routing 6/6 at 0.98 or higher (description text only, not live host selection).
 
+2026-12-11 (round 2): five verdicts (`merge`, `fix then merge`, `request changes`, `decline`, `ask`) with `references/decline.md`, and rule 9: a `manual-test` pass on dev with verdict `SHIP` before any prod step. Evals: `triage/evals/evals.json` (12 cases, synthetic fixtures in `evals/files/`), `trigger-evals.json` (24 queries), runner `triage/tests/run_evals.py` (configs `with_skill`, `old_skill` = snapshot `~/.agents/skill-workspace/alex-skills/triage/snapshots/triage-v0`, `without_skill`), grader `triage/tests/grade.py` (regex + Jev). Results: `~/.agents/skill-workspace/alex-skills/triage/iteration-*`.
+
 Next:
-1. Merge PR 43, pull `main`, run `scripts/link_claude_skills.sh`.
-2. Optional: add `triage/evals/` (trigger evals against `reviewer`, `coding`, `desk`) and run them on OpenCode.
+1. Grade iteration-1, fix failures, re-run, ship the PR.
+
+Gotchas:
+- OpenCode triggering is not measured: `opencode run` loads the full config (shell, Slack, Jira), so near-miss queries could touch real systems. The trigger set runs on Claude Code only.
 
 Gotchas and dead ends:
 - Primary sources say admin bypass is a human exception; Alex's rule allows `--admin` in `bt-*` repos. The skill keeps his rule but never bypasses a red check the PR caused.

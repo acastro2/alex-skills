@@ -21,6 +21,10 @@ they match their source (step 3).
 - Repo rules: read the repo's `AGENTS.md`. In Builder Hub, docs ship with code and every
   capability needs every surface (API, MCP, CLI, SDK, UI).
 
+Pick the verdict from the table in `SKILL.md`. For `request changes` or `decline`, stop here
+and follow [decline.md](decline.md). Never fix a defect in someone else's design to get to a
+merge; that is a `request changes`.
+
 Sources: the pr-finisher and PR triage agent workflows in
 [github/gh-aw](https://github.com/github/gh-aw/blob/main/.github/workflows/pr-triage-agent.md)
 use the same split: classify the change, rate the risk, and keep the recommendation apart from the merge.
@@ -41,7 +45,7 @@ When `--log-failed` returns 404 or noise, read the job log:
 | Code failure | an assert, a compile or lint error in a changed file | fix it, or send it back to the author |
 | Stale committed file | "differs from a rebuild", "is stale. Run ... and commit" | rebuild it on the PR branch and push (below) |
 | Flake | a runner, network or timeout error; it passes on rerun | `gh run rerun <id> --failed`, once |
-| Rule about the whole repo | the same check fails on main, or the rule cannot apply to this repo | name it, merge with `--admin`, leave a follow-up |
+| Rule about the whole repo | the same check fails on main, or the rule cannot apply to this repo | prove it first: `gh run list -R <repo> --branch main --workflow <check workflow> --limit 5`; red there too means not this PR. Then name it, merge with `--admin`, leave a follow-up |
 | Main moved | the fix is already on main | merge main into the branch |
 
 A check that passes on an old SHA does not count
@@ -66,9 +70,16 @@ for the exact commit before the push gate lets it out). Then push:
 **Committed build files.** A repo can commit a built file (a Lambda zip, generated code,
 a lock file) and check that it matches a rebuild. When the PR changes a source the file packs,
 the file must be rebuilt in the same PR. Otherwise the fix does not ship, and the next deploy
-fails. Example: Builder Hub `.sre/tf/hub/lambda/one-call-tasks.zip` packs `libs/bt_adapters`;
-rebuild it with `.sre/tf/hub/lambda/build-one-call-tasks.sh`, then check the new code is in it:
+fails. Example: Builder Hub `.sre/tf/hub/lambda/one-call-tasks.zip` packs
+`services/provisioner-provider`, `services/agents-provider` and the libs `bt_adapters`,
+`bt_rules`, `bt_render` and `bt_identity` (the list is in the script's `for pkg in` loop).
+A PR that changes any of them makes the zip stale. Rebuild it with
+`.sre/tf/hub/lambda/build-one-call-tasks.sh`, then check the new code is in it:
 `unzip -p <zip> <path/in/zip> | grep <new symbol>`.
+
+A "differs from a rebuild" error on a PR that touched a packed source is caused by that PR.
+Do not stop to ask whether it is; read the script's package list, then rebuild. If the PR
+touched none of the packed sources, the zip was stale on main: merge main first.
 
 ## 5. Merge
 

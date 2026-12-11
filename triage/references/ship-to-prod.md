@@ -8,17 +8,24 @@ Alex's one-tap approvals, and prove it with a direct read of the running thing.
 ```mermaid
 flowchart LR
   M[Merge] --> D[Dev apply and deploy]
-  D --> G[Prod gate: approve newest run]
+  D --> T[Manual test on dev]
+  T -->|SHIP| G[Prod gate: approve newest run]
+  T -->|not SHIP| S[Stop: fix and re-test, or ask]
   G --> P[Prod apply or release]
   P --> V[Read the running thing]
 ```
 
 1. Find how the repo reaches prod: its `AGENTS.md` and `.github/workflows/`.
 2. Hand the dev runs to `babysitter`. Wait for green before any prod step.
-3. Approve gates through `approve_command`:
+3. **Manual test on dev.** Run the `manual-test` protocol
+   (`../../coding/references/manual-test.md`) against dev, scoped to the behavior this change
+   touches: the API call, the CLI command, the UI flow, or the job it changes. Collect only,
+   then the verdict-first report. Only `SHIP` continues. For a change with no live behavior
+   on dev (a lock file, a doc), say so in one line and skip it; never skip it for code.
+4. Approve gates through `approve_command`:
    `gh api -X POST repos/<owner/repo>/actions/runs/<run>/pending_deployments -F environment_ids[]=<env-id> -f state=approved -f comment=<why>`.
    Get the id from `.../actions/runs/<run>/pending_deployments`.
-4. Prove it live: read the deployed artifact, not the pipeline status (below).
+5. Prove it live: read the deployed artifact, not the pipeline status (below).
 
 ## Builder Hub (`bt-hub`) facts (verified 2026-12-11)
 
