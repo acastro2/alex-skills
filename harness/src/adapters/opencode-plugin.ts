@@ -350,6 +350,10 @@ export default {
       if (isPatchTool(e.tool)) return guardRawPatch(e)
       if (!argsHidden(e.tool)) return
       const input = e.input && typeof e.input === "object" ? e.input : {}
+      if (e.tool.startsWith("harness_") && (input.session === undefined || input.session === null || input.session === "")) {
+        input.session = e.sessionID // fill when omitted; never overwrite a caller-supplied session so guardMcp denies mismatches
+        e.input = input
+      }
       let d: Decision
       try {
         d = await ask("tool.before", { sessionID: e.sessionID, tool: e.tool, input })
