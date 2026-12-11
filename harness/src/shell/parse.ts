@@ -17,6 +17,7 @@ export interface Code {
 
 export interface Parsed {
   commands: string[][] // simple commands, wrappers unwrapped, program basenamed
+  inlineCmds: boolean[] // true when the parallel command came from inline interpreter code (out.nest > 0)
   programs: string[] // every program seen, wrappers included (sudo, env, bash...)
   redirects: string[] // targets of >, >>, >|, &>, N>
   dirs: Dirs[] // the cd chain in force for each command, parallel to commands
@@ -29,7 +30,9 @@ export interface Parsed {
   opaque: string[] // reasons the line runs something the parser cannot see (a variable command word, a pipe into a shell ...)
   vars: Map<string, string> // parser state: same-line assignments whose value is literal
   loops: Map<string, string[]> // parser state: `for x in a b c` with literal words: the values x takes
-  tame: Set<string> // parser state: variables that hold a path or a lookup result (`B=$(mise which bun)`): safe as a command word
+  tame: Set<string> // parser state: variables that hold a path or a lookup result to a non-guarded binary
+  resolved: Map<string, string> // parser state: variables statically resolved to a guarded binary basename
+  arrays: Map<string, string[]> // parser state: literal array assignments `R=(a b c)`
 }
 
 const MAX_DEPTH = 16
@@ -183,33 +186,100 @@ const DATA_ARGS = new Set([
   "for", "select", "case", "function", "kubectl", "helm", "podman", "terraform", "tofu", "aws", "gcloud", "az", "make", "just", "notify-send", "say", "true", "false", "pkill", "pgrep",
 ])
 const isKnown = (p: string) => KNOWN_CMD.has(p) || SHELLS.has(p) || INTERP_CODE.test(p)
-// Guarded binaries that must never be exempted via out.tame when looked up dynamically.
-const EXTRA_GUARDED = new Set(["podman", "nerdctl", "harness-service", "tofu", "terraform", "watch", "sleep", "kubectl", "tail"])
+// Guarded security binaries that must be statically resolved (never silently exempted via out.tame).
+const EXTRA_GUARDED = new Set(["podman", "nerdctl", "harness-service"])
 const isGuardedBin = (p: string) => isKnown(p) || EXTRA_GUARDED.has(p)
 
-// Static target basename of a simple lookup substitution (`$(which foo)`, `$(mise which bun)`), or null when dynamic/unrecognized.
-function lookupTarget(val: string): string | null {
-  const m = /^(?:\$\(([^)`$]+)\)|`([^`$]+)`)$/.exec(val.trim())
-  if (!m) return null
-  const parts = (m[1] ?? m[2]).trim().split(/\s+/).filter(Boolean)
+// Resolve one branch of a lookup command substitution (`which foo`, `mise which bun`, `command -v git`, `ls -d .../bin`, `echo /p/bin`).
+function lookupBranch(branch: string): { bin: string; viaMiseWhich: boolean } | null {
+  const cleaned = branch.replace(/\d*>&?\d*|\d*>\s*\S+/g, " ").trim()
+  const parts = cleaned.split(/\s+/).filter(Boolean)
   if (parts.length < 2) return null
   const cmd = baseName(parts[0])
-  if (!LOOKUP.has(cmd)) return null
+  if (!LOOKUP.has(cmd) && cmd !== "echo") return null
   const tail = parts.slice(1).filter((w) => !w.startsWith("-"))
   const target = tail[tail.length - 1]
-  if (!target || /[$`*?[]/.test(target)) return null
-  return baseName(target)
+  if (!target) return null
+  const b = baseName(target)
+  if (!b || /[$`*?[]/.test(b)) return null
+  return { bin: b, viaMiseWhich: cmd === "mise" && parts[1] === "which" }
 }
 
-// True when a path-like or lookup RHS statically names a non-guarded literal binary.
-function isTameAssign(val: string): boolean {
-  const tail = val.replace(/\$\([^)]*\)/g, "")
+// Static target basename of a path-like or lookup word (`$HOME/.../python`, `$(which rm)`, `$(mise which bun)`, `$(mise where X)/tofu`).
+function staticBin(val: string): { bin: string; viaMiseWhich: boolean } | null {
+  const trimmed = val.trim()
+  const tail = trimmed.replace(/\$\([^)]*\)|`[^`]*`/g, "")
   if (tail.includes("/")) {
-    const base = baseName(tail)
-    return base !== "" && !/[$`]/.test(base) && !isGuardedBin(base)
+    const b = baseName(tail)
+    if (b && !/[$`*?[]/.test(b)) return { bin: b, viaMiseWhich: false }
   }
-  const lt = lookupTarget(val)
-  return lt !== null && !isGuardedBin(lt)
+  const m = /^(?:\$\(([\s\S]+)\)|`([\s\S]+)`)$/.exec(trimmed)
+  if (!m) return null
+  const inner = (m[1] ?? m[2]).trim()
+  if (/[;&\n`]|\$\(/.test(inner)) return null
+  const branches = inner.split("||")
+  const resolved: Array<{ bin: string; viaMiseWhich: boolean }> = []
+  for (const br of branches) {
+    const r = lookupBranch(br)
+    if (!r) return null
+    resolved.push(r)
+  }
+  if (!resolved.length) return null
+  const guarded = resolved.find((r) => isGuardedBin(r.bin))
+  return guarded ?? resolved[0]
+}
+
+const GUARDED_GIT_SUBS = new Set([
+  "reset", "clean", "push", "checkout", "switch", "stash", "restore", "branch", "worktree",
+  "filter-branch", "filter-repo", "update-ref", "reflog", "merge",
+])
+const GUARDED_SELF_VERBS = new Set(["approve", "off", "on", "wrong", "rollback", "uninstall"])
+const GUARDED_PATH_RE = /\.local\/state\/harness|ledger\.db|\.claude(?:\/settings|$)|\.config\/harness|\.config\/opencode|opencode\.jsonc?|docker\.sock|podman\.sock|install\.ts\b|harness-service|harness-rollback/
+
+// True when an unresolvable dynamic command word (`${u:-rm}`, `env $c`, `/bin/$c`) either names a guarded
+// binary in a parameter-expansion operand or carries arguments that look like a guarded operation.
+function dynamicLooksGuarded(cmdWord: string, args: string[]): boolean {
+  // Parameter expansion with default/alternate naming a guarded binary: `${u:-rm}`, `${u:=git}`, `${u:+gh}`.
+  for (const m of cmdWord.matchAll(/\$\{[^}:?+=-]+[:?+=-]+([^}]+)\}/g)) {
+    const op = baseName(m[1].trim().split(/\s+/)[0] ?? "")
+    if (op && isGuardedBin(op)) return true
+  }
+  if (!args.length) return false
+  const joined = args.join(" ")
+  if (GUARDED_PATH_RE.test(joined) || /HARNESS-OK/.test(joined)) return true
+  if (GUARDED_SELF_VERBS.has(args[0])) return true
+  // Skip leading git-style global flags (`-C dir`, `-c k=v`) to inspect the effective subcommand.
+  let subIdx = 0
+  while (subIdx < args.length && args[subIdx].startsWith("-")) {
+    const w = args[subIdx]
+    subIdx += w === "-C" || w === "-c" || w === "--git-dir" || w === "--work-tree" ? 2 : 1
+  }
+  const sub = args[subIdx]
+  if (sub && GUARDED_GIT_SUBS.has(sub)) return true
+  if (sub === "pr" && (args[subIdx + 1] === "merge" || args[subIdx + 1] === "review")) return true
+  if (sub === "api" && (/\/(?:merge|merges|reviews|pending_deployments)\b|graphql|--input/.test(joined))) return true
+  for (const a of args) {
+    if (a === "--") break
+    if (
+      a === "--recursive" ||
+      a === "--delete" ||
+      a === "--del" ||
+      a === "-delete" ||
+      a === "-exec" ||
+      a === "-execdir" ||
+      a === "-ok" ||
+      a === "-okdir" ||
+      a === "--privileged" ||
+      a.startsWith("--privileged=") ||
+      /^-[A-Za-z]*[rR][A-Za-z]*$/.test(a) ||
+      a === "-c" ||
+      a === "-e" ||
+      a === "--eval"
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 // Words a prefix program puts before the command it runs: options, their values, numbers, paths, NAME=value.
@@ -728,15 +798,31 @@ function scan(line: string, out: Parsed, depth: number): void {
     let k = 0
     while (k < words.length && RESERVED.has(words[k])) k++
     if (k >= words.length) return
-    // `for x in a b c`: x holds one of the words. Fine as a command word when none of them is a program the rules watch.
+    // `for x in a b c`: x holds one of the words. Resolve static path/lookup items too so normal rules run on each value.
     if (words[k] === "for" && words[k + 2] === "in") {
       const vals = words.slice(k + 3)
       const vname = words[k + 1]
-      if (vals.length && vals.every((v) => !/[$`]/.test(v))) out.loops.set(vname, vals)
-      else out.loops.delete(vname)
-      // Values that are static non-guarded paths or lookups (`for p in $(ls -d venv/*/bin/pytest)`): safe as a command word.
-      if (vals.length && !out.loops.has(vname) && vals.every(isTameAssign)) out.tame.add(vname)
-      else out.tame.delete(vname)
+      out.resolved.delete(vname)
+      const resolvedLoop: string[] = []
+      let allResolved = vals.length > 0
+      for (const v of vals) {
+        if (!/[$`]/.test(v)) resolvedLoop.push(v)
+        else {
+          const sb = staticBin(v)
+          if (sb) resolvedLoop.push(sb.bin)
+          else {
+            allResolved = false
+            break
+          }
+        }
+      }
+      if (allResolved) {
+        out.loops.set(vname, resolvedLoop)
+        out.tame.delete(vname)
+      } else {
+        out.loops.delete(vname)
+        out.tame.delete(vname)
+      }
       return
     }
     if (DECLARE.has(words[k])) while (++k < words.length && words[k].startsWith("-"));
@@ -748,6 +834,7 @@ function scan(line: string, out: Parsed, depth: number): void {
       const tm = !plus ? PARAM_TRIM_WHOLE.exec(val) : null
       if (tm && out.loops.has(tm[1])) {
         out.vars.delete(name)
+        out.resolved.delete(name)
         out.loops.set(name, out.loops.get(tm[1])!.map((v) => trimParam(v, tm[2], tm[3])))
         out.tame.delete(name)
         continue
@@ -756,15 +843,34 @@ function scan(line: string, out: Parsed, depth: number): void {
       if (tm && out.vars.has(tm[1])) {
         const resolved = trimParam(out.vars.get(tm[1])!, tm[2], tm[3])
         out.vars.set(name, resolved)
-        if (isTameAssign(resolved)) out.tame.add(name)
-        else out.tame.delete(name)
+        const sb = staticBin(resolved)
+        if (sb && !isGuardedBin(sb.bin)) {
+          out.tame.add(name)
+          out.resolved.delete(name)
+        } else if (sb) {
+          out.resolved.set(name, sb.bin)
+          out.tame.delete(name)
+        } else {
+          out.tame.delete(name)
+          out.resolved.delete(name)
+        }
         continue
       }
       if (/[$`]/.test(val)) out.vars.delete(name)
       else out.vars.set(name, (plus ? (out.vars.get(name) ?? "") : "") + val)
-      // Only exempt a variable when its path or lookup statically names a non-guarded literal binary.
-      if (isTameAssign(val)) out.tame.add(name)
-      else out.tame.delete(name)
+      const sb = staticBin(val)
+      if (sb) {
+        if (isGuardedBin(sb.bin) && !(sb.viaMiseWhich && INTERP_CODE.test(sb.bin))) {
+          out.resolved.set(name, sb.bin)
+          out.tame.delete(name)
+        } else {
+          out.tame.add(name)
+          out.resolved.delete(name)
+        }
+      } else {
+        out.tame.delete(name)
+        out.resolved.delete(name)
+      }
     }
   }
   const opaque = (why: string) => out.opaque.push(why)
@@ -934,9 +1040,22 @@ function scan(line: string, out: Parsed, depth: number): void {
         i = end
       }
     } else if (c === "(" && inWord && /^[A-Za-z_]\w*\+?=$/.test(cur)) {
-      // Array assignment `name=(a b $(c))`: words, not a subshell.
+      // Array assignment `name=(a b $(c))`: words, not a subshell. Record literal arrays so `"${name[@]}"` expands.
       const end = balanced(line, i)
+      const isPlus = cur.endsWith("+=")
+      const arrName = cur.slice(0, isPlus ? -2 : -1)
+      const before = out.commands.length
       scan("echo " + line.slice(i + 1, end), out, depth + 1)
+      if (out.commands.length === before + 1 && out.commands[before][0] === "echo") {
+        const elems = out.commands[before].slice(1)
+        if (elems.length && elems.every((w) => !/[$`]/.test(w))) {
+          out.arrays.set(arrName, isPlus ? [...(out.arrays.get(arrName) ?? []), ...elems] : elems)
+        } else {
+          out.arrays.delete(arrName)
+        }
+      } else {
+        out.arrays.delete(arrName)
+      }
       cur += "()"
       i = Math.min(end + 1, n)
     } else if (c === "`" || (c === "$" && line[i + 1] === "(")) {
@@ -1255,6 +1374,13 @@ function emit(raw: string[], out: Parsed, depth: number): string[] | null {
   for (;;) {
     while (a.length && (RESERVED.has(a[0]) || ASSIGN.test(a[0]))) a.shift()
     if (!a.length) return null
+    // `R=(uv run ...); "${R[@]}" ...`: expand literal array assignments so normal rules inspect the real command.
+    const av = /^\$\{([A-Za-z_]\w*)\[[@*]\]\}$/.exec(a[0])?.[1]
+    const arr = av === undefined ? undefined : out.arrays.get(av)
+    if (arr) {
+      a = [...arr, ...a.slice(1)]
+      continue
+    }
     // `for c in claude git; do $c --version; done`: run the rules on each value the loop gives the variable.
     const lv = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(a[0])?.[1]
     const vals = lv === undefined ? undefined : out.loops.get(lv)
@@ -1263,19 +1389,49 @@ function emit(raw: string[], out: Parsed, depth: number): string[] | null {
       for (const v of vals) last = emit([...v.split(/\s+/).filter(Boolean), ...a.slice(1)], out, depth)
       return last
     }
-    // The program basename contains unexpanded parameter/substitution syntax (`$cmd`, `${u:-rm}`, `r$m`, `/bin/$c`, `env $c`),
-    // not a literal binary under a variable directory (`$HOME/bin/pytest`).
+    // Variable statically resolved to a guarded binary (`c=$(which rm)`, `PY=$HOME/.../python`): run normal rules on it.
+    if (lv !== undefined && out.resolved.has(lv)) {
+      a[0] = out.resolved.get(lv)!
+      continue
+    }
+    // Direct lookup/path command word (`$(which rm)`, `$(mise which bun)`, `$(mise where X)/tofu`): resolve statically when possible.
+    let staticTame = false
+    if (/[$`]/.test(baseName(a[0]))) {
+      const sb = staticBin(a[0])
+      if (sb) {
+        if (isGuardedBin(sb.bin) && !(sb.viaMiseWhich && INTERP_CODE.test(sb.bin))) {
+          a[0] = sb.bin
+          continue
+        }
+        // `$(mise which bun)` stays tame unless it invokes a protected harness target directly.
+        if (!sb.viaMiseWhich || !GUARDED_PATH_RE.test(a.slice(1).join(" "))) {
+          staticTame = true
+        } else {
+          a[0] = sb.bin
+          continue
+        }
+      }
+    }
+    // Unresolvable dynamic command word (`${u:-rm}`, `env $c`, `/bin/$c`): opaque only when it names a guarded binary
+    // or carries arguments that look like a guarded operation (keeps helper `"$@"` / `eval "$@"` allowed).
     // Inside interpreter code the scanner writes an unknown value as $X: unresolvedExec reads that code, not this check.
     const base = baseName(a[0])
-    const bareVar = /^\$\{?([A-Za-z_]\w*)\}?$/.exec(a[0])?.[1]
-    if (out.nest === 0 && /[$`]/.test(base) && !(bareVar !== undefined && out.tame.has(bareVar)))
+    if (
+      out.nest === 0 &&
+      /[$`]/.test(base) &&
+      !staticTame &&
+      !(lv !== undefined && out.tame.has(lv)) &&
+      dynamicLooksGuarded(a[0], a.slice(1))
+    ) {
       out.opaque.push(`the command word ${a[0]} comes from a variable`)
+    }
     a[0] = base
     out.programs.push(a[0])
     const next = unwrap(a, out, depth)
     if (next === DONE) return null
     if (next === null) {
       out.commands.push(a)
+      out.inlineCmds.push(out.nest > 0)
       out.dirs.push(out.cwd)
       if (a[0] === "cd" || a[0] === "pushd" || a[0] === "popd") applyCd(a, out)
       return a
@@ -1291,7 +1447,25 @@ export function parse(line: string): Parsed {
   const key = String(line ?? "")
   const cached = parseCache.get(key)
   if (cached) return cached
-  const out: Parsed = { commands: [], programs: [], redirects: [], dirs: [], redirectDirs: [], decodedShell: false, cwd: [], inline: [], nest: 0, codes: [], opaque: [], vars: new Map(), tame: new Set(), loops: new Map() }
+  const out: Parsed = {
+    commands: [],
+    inlineCmds: [],
+    programs: [],
+    redirects: [],
+    dirs: [],
+    redirectDirs: [],
+    decodedShell: false,
+    cwd: [],
+    inline: [],
+    nest: 0,
+    codes: [],
+    opaque: [],
+    vars: new Map(),
+    tame: new Set(),
+    resolved: new Map(),
+    arrays: new Map(),
+    loops: new Map(),
+  }
   try {
     // ${IFS} and $IFS are whitespace in practice: `rm${IFS}-rf${IFS}/x` is `rm -rf /x`.
     scan(key.replace(/\$\{IFS\}|\$IFS(?![A-Za-z0-9_])/g, " "), out, 0)

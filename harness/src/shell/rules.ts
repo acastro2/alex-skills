@@ -658,7 +658,27 @@ function hasHelpFlag(args: string[], valFlags: ReadonlySet<string>): boolean {
   return false
 }
 
-const hasGhApiInput = (args: string[]) => beforeDD(args).some((a) => a === "--input" || a.startsWith("--input="))
+// Values supplied to `gh api --input <val>` or `--input=<val>`.
+function ghApiInputValues(args: string[]): string[] {
+  const vals: string[] = []
+  const b = beforeDD(args)
+  for (let i = 0; i < b.length; i++) {
+    const a = b[i]
+    if (a === "--input") vals.push(b[++i] ?? "")
+    else if (a.startsWith("--input=")) vals.push(a.slice("--input=".length))
+  }
+  return vals
+}
+
+function ghApiOpaqueInput(args: string[], fromInline: boolean, P: Parsed, inlinePattern: RegExp): boolean {
+  const vals = ghApiInputValues(args)
+  if (!vals.length) return false
+  // Inside a visible heredoc/inline script (`python3 - <<'EOF'`), `--input -` receives the script's own payload, not an external file.
+  if (fromInline && vals.every((v) => v === "-")) {
+    return P.inline.some((b) => inlinePattern.test(b.code)) || P.codes.some((k) => inlinePattern.test(k.code))
+  }
+  return true
+}
 
 function hasHttpFileBody(args: string[]): boolean {
   for (let i = 0; i < args.length; i++) {
@@ -686,6 +706,7 @@ function hasHttpFileBody(args: string[]): boolean {
 function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
   for (const [n, c] of P.commands.entries()) {
     const args = c.slice(1)
+    const fromInline = !!P.inlineCmds[n]
     if (HTTP_CLIENTS.has(c[0])) {
       const joined = args.join(" ")
       if (MERGE_GRAPHQL.test(joined) || REVIEW_APPROVE_GRAPHQL.test(joined)) return true
@@ -703,8 +724,9 @@ function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
         const apiPath = positionals(args, GH_API_VAL_FLAGS)[1] ?? ""
         if (args.some((a) => MERGE_URL.test(a)) || MERGE_GRAPHQL.test(joined) || REVIEW_APPROVE_GRAPHQL.test(joined)) return true
         if (PENDING_DEPLOY_URL.test(apiPath) && ghApiWrites(args) && !ghApiPendingDeployRejected(args, apiPath)) return true
-        if (apiPath === "graphql" && ghApiWrites(args) && hasGhApiInput(args)) return true
-        if (REVIEW_URL.test(apiPath) && ghApiWrites(args) && (/\bAPPROVE\b/.test(joined) || hasGhApiInput(args))) return true
+        if (apiPath === "graphql" && ghApiWrites(args) && ghApiOpaqueInput(args, fromInline, P, new RegExp(`${MERGE_GRAPHQL.source}|${REVIEW_APPROVE_GRAPHQL.source}`)))
+          return true
+        if (REVIEW_URL.test(apiPath) && ghApiWrites(args) && (/\bAPPROVE\b/.test(joined) || ghApiOpaqueInput(args, fromInline, P, /\bAPPROVE\b/))) return true
       }
     } else if (c[0] === "git") {
       const { sub, dirChanged } = gitCmd(c)
@@ -794,7 +816,6 @@ function dangerousMount(src: string, ctx: ShellCtx, dirs?: Dirs): boolean {
   const cwd = effectiveCwd(dirs, ctx)
   const replaced = src.replace(/^\$\{?PWD\}?(?=\/|$)/, cwd ?? ctx.cwd)
   const expanded = expand(replaced, ctx)
-  if (expanded.includes("$") || expanded.includes("`")) return true
   if (cwd === null && !expanded.startsWith("/")) return true
   const abs = path.resolve(cwd ?? "/", expanded)
   const hs = homes(ctx)

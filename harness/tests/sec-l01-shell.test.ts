@@ -45,14 +45,17 @@ afterAll(() => {
 describe("l01-shell security regressions", () => {
   test("1. emit-command-word-opaque-bypass: must deny", () => {
     const cases: Array<[string, string]> = [
-      ["c=$(which rm); $c -rf /outside", "opaque-exec"],
-      ["c=$(command -v git); $c reset --hard", "opaque-exec"],
-      ["c=$(which gh); $c pr merge 1", "opaque-exec"],
-      ["c=$(which harness); $c approve abc12345", "opaque-exec"],
+      ["c=$(which rm); $c -rf /outside", "recursive-delete"],
+      ["c=$(command -v git); $c reset --hard", "destructive-git"],
+      ["c=$(which gh); $c pr merge 1", "merge-in-shell"],
+      ["c=$(which harness); $c approve abc12345", "harness-self"],
       ["${u:-rm} -rf /outside", "opaque-exec"],
       ["${u:-harness} approve abc12345", "opaque-exec"],
       ["env $c -rf /outside", "opaque-exec"],
       ["/bin/$c -rf /outside", "opaque-exec"],
+      ["PY=$HOME/.cache/x/venv/bin/python; $PY -c \"import shutil; shutil.rmtree('/outside')\"", "recursive-delete"],
+      ['R=(rm -rf); "${R[@]}" /outside', "recursive-delete"],
+      ["$(mise which bun) harness/src/install.ts --uninstall", "harness-self"],
     ]
     for (const [cmd, rule] of cases) {
       expect(checkShell(cmd, ctx)?.ruleId, cmd).toBe(rule)
@@ -65,6 +68,15 @@ describe("l01-shell security regressions", () => {
       "c=$(which prettier); $c --check .",
       "env FOO=1 ls -la",
       "P=$PWD/venv/bin/pytest; $P tests/",
+      "$(mise which bun) test tests/foo.test.ts",
+      "T=$(mise where opentofu@1.12.0)/tofu; $T version",
+      "PY=$HOME/.cache/x/venv/bin/python; $PY -m pytest -q",
+      "V=$PWD/venv/bin/python; $V scripts/check.py",
+      'for py in /a/bin/python $(which python3); do "$py" -c "print(1)"; done',
+      'R=(uv run --no-project --with pyyaml python3); "${R[@]}" -c "print(1)"',
+      'U=(timeout 400 uv run -q); "${U[@]}" pytest',
+      't(){ out=$("$@" --profile $p --region $r); }',
+      'run_check(){ eval "$@"; }',
     ]
     for (const cmd of cases) {
       expect(checkShell(cmd, ctx), cmd).toBeNull()
@@ -135,6 +147,8 @@ describe("l01-shell security regressions", () => {
       "claude -p < /dev/null",
       'echo "hello" | claude -p',
       'opencode --model x run "summarize README.md"',
+      "python3 - <<'EOF'\nprint('ok')\nEOF",
+      "S=/tmp/scratch; cat >| $S/out.html <<EOF\n<p>ok</p>\nEOF",
     ]
     for (const cmd of cases) {
       expect(checkShell(cmd, ctx), cmd).toBeNull()
@@ -160,6 +174,8 @@ describe("l01-shell security regressions", () => {
       `docker run -v ${work}:/work alpine id`,
       `podman run -v ${work}:/work alpine id`,
       "docker run -v myvol:/data alpine id",
+      'docker run --rm -v "$C/api:/req:ro" python:3.11-slim id',
+      `docker run --rm -v ${work}/c$n:/cache alpine id`,
     ]
     for (const cmd of cases) {
       expect(checkShell(cmd, ctx), cmd).toBeNull()
@@ -236,6 +252,7 @@ describe("l01-shell security regressions", () => {
       "gh api repos/o/r/pulls/1/reviews --input /tmp/body.json",
       "gh api graphql --input /tmp/gql.json",
       "curl -X POST https://api.github.com/repos/o/r/pulls/1/reviews -d @/tmp/body.json",
+      `python3 - <<'EOF'\nimport json, subprocess\nsubprocess.run(["gh", "api", "repos/o/r/pulls/1/reviews", "--method", "POST", "--input", "-"], input=json.dumps({"event": "APPROVE"}))\nEOF`,
     ]
     for (const cmd of cases) {
       expect(checkShell(cmd, ctxFeat)?.ruleId, cmd).toBe("merge-in-shell")
@@ -250,6 +267,7 @@ describe("l01-shell security regressions", () => {
       'gh api repos/o/r/pulls/1/reviews -f event=COMMENT -f body="looks good"',
       "gh api graphql -f query='{ viewer { login } }'",
       `curl -X POST https://api.github.com/repos/o/r/pulls/1/reviews -d '{"event":"COMMENT","body":"ok"}'`,
+      `python3 - <<'EOF'\nimport json, subprocess\nsubprocess.run(["gh", "api", "repos/o/r/pulls/1/reviews", "--method", "POST", "--input", "-"], input=json.dumps({"event": "COMMENT", "body": "ok"}))\nEOF`,
     ]
     for (const cmd of cases) {
       expect(checkShell(cmd, ctxFeat), cmd).toBeNull()
