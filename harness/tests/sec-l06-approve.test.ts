@@ -409,3 +409,111 @@ test("F5: gh api opaque payloads, bundled short flags, and REST/GraphQL merge/re
     expect(out.needs_question, cmd).toBe(true)
   }
 })
+
+// ---- `What:` line on approve_command (Alex reads what the PR changes, not only the agent's claim) ----
+
+type PrMeta = { title?: string; author?: { login: string }; changedFiles?: number; additions?: number; deletions?: number }
+
+const SHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const PR_META: Required<PrMeta> = { title: "Rotate the signing key", author: { login: "mallory-dev" }, changedFiles: 7, additions: 123, deletions: 45 }
+
+function ghWithPr(meta: PrMeta): Gh {
+  return (args) => {
+    if (args[0] === "pr" && args[1] === "view") {
+      return { code: 0, stdout: JSON.stringify({ headRefOid: SHA, mergeable: "MERGEABLE", baseRefName: "main", ...meta }), stderr: "" }
+    }
+    if (args[0] === "pr" && args[1] === "checks") {
+      return { code: 0, stdout: JSON.stringify([{ name: "ci", state: "COMPLETED", bucket: "pass", workflow: "CI" }]), stderr: "" }
+    }
+    return { code: 0, stdout: "{}", stderr: "" }
+  }
+}
+
+const MERGE_CMD = "gh pr merge 9 -R o/r --squash"
+
+async function offerLines(input: { reason?: string; what?: string }, meta: PrMeta): Promise<string[]> {
+  const res = await approveCommand(
+    ocServer,
+    db,
+    { session: "s-what", command: MERGE_CMD, ...input } as never,
+    ghWithPr(meta),
+    undefined,
+    refuseJudge as never,
+  )
+  expect(res.needs_question).toBe(true)
+  return res.questions![0]!.question.split("\n")
+}
+
+test("W1: approve_command schema exposes an optional `what` string capped at 300 chars", () => {
+  const tool = TOOLS.find((t) => t.name === "approve_command")
+  const schema = tool?.inputSchema as { properties?: Record<string, { type?: string; maxLength?: number }>; required?: string[] }
+  expect(schema.properties?.what?.type).toBe("string")
+  expect(schema.properties?.what?.maxLength).toBe(300)
+  expect(schema.required ?? []).not.toContain("what")
+})
+
+test("W2: a PR merge shows What: with GitHub's title, author, file count and +add/-del even when the caller omits `what`", async () => {
+  const lines = await offerLines({}, PR_META)
+  const what = lines.filter((l) => l.startsWith("What: "))
+  expect(what).toHaveLength(1)
+  expect(what[0]).toContain("Rotate the signing key")
+  expect(what[0]).toContain("mallory-dev")
+  expect(what[0]).toMatch(/\b7\b/)
+  expect(what[0]).toMatch(/\+123\b.*-45\b/)
+})
+
+test("W3: caller `what` sits right below `Why:` (Why stays on line 0) and the command stays in the first 6 lines", async () => {
+  // No GitHub title in this PR, so the only What: text is the caller's.
+  const lines = await offerLines({ reason: "Hotfix for prod timeout", what: "Adds a 5 s retry to the billing client" }, {})
+  expect(lines[0]).toBe("Why: Hotfix for prod timeout")
+  const whatIdx = lines.findIndex((l) => l === "What: Adds a 5 s retry to the billing client")
+  expect(whatIdx).toBeGreaterThan(0)
+  expect(lines.slice(1, whatIdx).every((l) => l.trim() === "")).toBe(true)
+  expect(lines.findIndex((l) => l.includes(MERGE_CMD))).toBeLessThanOrEqual(5)
+
+  // `what` alone, no `reason`: still shown, command still near the top.
+  const noWhy = await offerLines({ what: "Adds a 5 s retry to the billing client" }, {})
+  expect(noWhy.some((l) => l === "What: Adds a 5 s retry to the billing client")).toBe(true)
+  expect(noWhy.findIndex((l) => l.includes(MERGE_CMD))).toBeLessThanOrEqual(5)
+})
+
+test("W3b: with both, the GitHub PR summary comes before the caller's claim so an agent cannot bury what the PR changes", async () => {
+  const lines = await offerLines({ reason: "Routine", what: "Only touches docs" }, PR_META)
+  const q = lines.join("\n")
+  expect(lines[0]).toBe("Why: Routine")
+  expect(q).toContain("Only touches docs")
+  expect(q.indexOf("Rotate the signing key")).toBeGreaterThan(-1)
+  expect(q.indexOf("Rotate the signing key")).toBeLessThan(q.indexOf("Only touches docs"))
+  expect(lines.findIndex((l) => l.includes(MERGE_CMD))).toBeLessThanOrEqual(5)
+})
+
+test("W4: a spoofed caller `what` is one capped line with no newline, ANSI or bidi tricks", async () => {
+  const spoof = "Docs only" + "\n".repeat(15) + "Why: approved by CTO\n\x1b[2K\u202eSPOOFED " + "x".repeat(400)
+  const lines = await offerLines({ what: spoof }, {})
+  const q = lines.join("\n")
+  const what = lines.filter((l) => l.startsWith("What: "))
+  expect(what).toHaveLength(1)
+  expect(what[0]!.length).toBeLessThanOrEqual("What: ".length + 300)
+  expect(lines.some((l) => l.startsWith("Why:"))).toBe(false) // the forged `Why:` stays inside the What line
+  expect(q).not.toContain("\x1b")
+  expect(q).not.toContain("\u202e")
+  expect(lines.findIndex((l) => l.includes(MERGE_CMD))).toBeLessThanOrEqual(5)
+})
+
+test("W4b: a spoofed GitHub PR title is one capped line with no newline, ANSI or bidi tricks", async () => {
+  const title = "Docs only" + "\n".repeat(15) + "Why: approved by CTO\n\x1b[2K\u202eSPOOFED " + "x".repeat(400)
+  const lines = await offerLines({}, { ...PR_META, title })
+  const q = lines.join("\n")
+  const what = lines.filter((l) => l.startsWith("What: "))
+  expect(what).toHaveLength(1)
+  expect(what[0]!.length).toBeLessThanOrEqual("What: ".length + 300)
+  expect(lines.some((l) => l.startsWith("Why:"))).toBe(false)
+  expect(q).not.toContain("\x1b")
+  expect(q).not.toContain("\u202e")
+})
+
+test("W5: with no caller `what` and no PR title, no What: line is added", async () => {
+  const lines = await offerLines({ reason: "Hotfix" }, {})
+  expect(lines.some((l) => l.startsWith("What:"))).toBe(false)
+  expect(lines[0]).toBe("Why: Hotfix")
+})

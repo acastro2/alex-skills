@@ -28,6 +28,59 @@ export function sanitizeReason(raw: string | undefined): string | undefined {
   if (!cleaned) return undefined
   return cleaned.length > MAX_REASON_LEN ? cleaned.slice(0, MAX_REASON_LEN).trimEnd() : cleaned
 }
+
+function cleanSingleLine(raw: unknown): string | undefined {
+  if (typeof raw !== "string" || !raw) return undefined
+  const cleaned = raw.replace(REASON_ANSI_RE, "").replace(REASON_UNSAFE_RE, " ").replace(/\s+/g, " ").trim()
+  return cleaned || undefined
+}
+
+function formatPrWhat(
+  j: {
+    title?: unknown
+    author?: unknown
+    changedFiles?: unknown
+    additions?: unknown
+    deletions?: unknown
+  } | null | undefined,
+): string | undefined {
+  const title = cleanSingleLine(j?.title)
+  if (!title) return undefined
+
+  const metaParts: string[] = []
+  const authorObj = j?.author && typeof j.author === "object" ? (j.author as { login?: unknown }) : null
+  const authorLogin = cleanSingleLine(authorObj?.login)
+  if (authorLogin) metaParts.push(authorLogin)
+
+  const changedFiles = typeof j?.changedFiles === "number" && Number.isFinite(j.changedFiles) && j.changedFiles >= 0 ? j.changedFiles : null
+  if (changedFiles !== null) metaParts.push(`${changedFiles} ${changedFiles === 1 ? "file" : "files"}`)
+
+  const additions = typeof j?.additions === "number" && Number.isFinite(j.additions) && j.additions >= 0 ? j.additions : null
+  const deletions = typeof j?.deletions === "number" && Number.isFinite(j.deletions) && j.deletions >= 0 ? j.deletions : null
+  if (additions !== null && deletions !== null) metaParts.push(`+${additions}/-${deletions}`)
+  else if (additions !== null) metaParts.push(`+${additions}`)
+  else if (deletions !== null) metaParts.push(`-${deletions}`)
+
+  const suffix = metaParts.length ? ` (${metaParts.join(", ")})` : ""
+  const maxTitleLen = MAX_REASON_LEN - suffix.length
+  if (maxTitleLen <= 0) return `${title}${suffix}`.slice(0, MAX_REASON_LEN).trimEnd()
+  const fittedTitle = title.length > maxTitleLen ? title.slice(0, maxTitleLen).trimEnd() : title
+  return `${fittedTitle}${suffix}`
+}
+
+function combineWhat(prWhat: string | undefined, callerWhat: string | undefined): string | undefined {
+  if (prWhat && callerWhat) {
+    const cleanPr = sanitizeReason(prWhat)
+    if (!cleanPr) return callerWhat
+    const sep = " | "
+    const remaining = MAX_REASON_LEN - cleanPr.length - sep.length
+    if (remaining <= 0) return cleanPr
+    const fittedCaller = callerWhat.length > remaining ? callerWhat.slice(0, remaining).trimEnd() : callerWhat
+    return sanitizeReason(fittedCaller ? `${cleanPr}${sep}${fittedCaller}` : cleanPr)
+  }
+  if (prWhat) return sanitizeReason(prWhat)
+  return callerWhat
+}
 const SUBCMD_WORD = /^[a-z][a-z0-9-]*$/
 const GH_BUILTINS = new Set([
   "api", "attestation", "browse", "cache", "gist", "gpg-key", "issue", "label", "org", "pr", "project",
@@ -1423,9 +1476,10 @@ function computeStateBinding(
   },
   run: Gh,
   runGit: Git,
-): { ok: true; tag: string | null; headSha?: string } | { ok: false; reason: string } {
+): { ok: true; tag: string | null; headSha?: string; prWhat?: string } | { ok: false; reason: string } {
   const parts: string[] = []
   let headSha: string | undefined
+  let prWhat: string | undefined
 
   if (opts.isGit && opts.gitParsed) {
     if (opts.gitParsed.action === "branch-delete") {
@@ -1462,10 +1516,23 @@ function computeStateBinding(
     }
     if (prRef) {
       const repoFlags = prRef.repo ? ["-R", prRef.repo] : []
-      const j = ghJson(prRef.repo, ["pr", "view", prRef.pr, ...repoFlags, "--json", "headRefOid"], run) as { headRefOid?: unknown } | null
+      const j = ghJson(
+        prRef.repo,
+        ["pr", "view", prRef.pr, ...repoFlags, "--json", "headRefOid,title,author,changedFiles,additions,deletions"],
+        run,
+      ) as {
+        headRefOid?: unknown
+        title?: unknown
+        author?: unknown
+        changedFiles?: unknown
+        additions?: unknown
+        deletions?: unknown
+      } | null
       if (typeof j?.headRefOid === "string" && /^[0-9a-f]{7,40}$/i.test(j.headRefOid)) {
         headSha = j.headRefOid
         parts.push(`sha:${headSha}`)
+        // Only treat PR metadata as verified when it came from a response bound to a valid head commit SHA.
+        prWhat = formatPrWhat(j)
       }
     }
     for (const f of extractPrBodyFiles(opts.args, opts.gh?.prSubcmd ?? null)) {
@@ -1479,7 +1546,7 @@ function computeStateBinding(
     }
   }
 
-  return { ok: true, tag: parts.length ? parts.join(",") : null, ...(headSha ? { headSha } : {}) }
+  return { ok: true, tag: parts.length ? parts.join(",") : null, ...(headSha ? { headSha } : {}), ...(prWhat ? { prWhat } : {}) }
 }
 
 interface ActiveWorkstream {
@@ -1543,7 +1610,7 @@ function multiMergeWarning(db: Database, ws: ActiveWorkstream): string | null {
 export async function approveCommand(
   server: Server | undefined,
   db: Database,
-  a: { session: string; command: string; reason?: string },
+  a: { session: string; command: string; reason?: string; what?: string },
   run: Gh = spawnGh,
   runGit: Git = spawnGit,
   runJudge: typeof judge = judge,
@@ -1552,6 +1619,7 @@ export async function approveCommand(
   if (!tok.ok) return { ok: false, message: `Refused: ${tok.reason}.` }
 
   const why = sanitizeReason(a.reason)
+  const callerWhat = sanitizeReason(a.what)
   let trimmed: string
   let argv: string[]
   let args: string[]
@@ -1615,10 +1683,12 @@ export async function approveCommand(
   const state = computeStateBinding({ isGit, gitParsed, args, gh, repo }, run, runGit)
   if (!state.ok) return { ok: false, message: `Refused: ${state.reason}.` }
   const makeTarget = (cmdText: string) => (state.tag ? `cmd ${cmdText} [${state.tag}]` : `cmd ${cmdText}`)
+  const whatLine = combineWhat(state.prWhat, callerWhat)
+  const headerBlock = [why ? `Why: ${why}` : null, whatLine ? `What: ${whatLine}` : null].filter(Boolean).join("\n")
 
-  // The why goes first: Alex reads the reason before the command (2026-12-03); a repeat merge in the same workstream asks why first.
+  // The why and what go first: Alex reads the reason and verified summary before the command; a repeat merge in the same workstream asks why first.
   const withWhy = (m: string) => {
-    const base = why ? `Why: ${why}\n\n${m}` : m // a blank line between blocks, so each reads apart
+    const base = headerBlock ? `${headerBlock}\n\n${m}` : m // a blank line between blocks, so each reads apart
     return multiMergeLine ? `${multiMergeLine}\n\n${base}` : base
   }
   const applyStrip = (info: StripDeleteBranchInfo): string => {
@@ -1876,6 +1946,7 @@ export async function approveCommand(
       ...(tokenId ? { token_id: tokenId } : {}),
       ...(repo ? { repo } : {}),
       ...(why ? { reason: why } : {}),
+      ...(whatLine ? { what: whatLine } : {}),
       ...(ws ? { workstream_id: ws.id } : {}),
       ...(autoMerged
         ? {
