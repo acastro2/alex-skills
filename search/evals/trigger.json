@@ -1,0 +1,122 @@
+[
+  {
+    "id": 1,
+    "query": "is Segment still its own company or did twilio swallow it? need a source i can paste into the vendor review doc",
+    "should_trigger": true,
+    "expect_skill": "search"
+  },
+  {
+    "id": 2,
+    "query": "whats the newest terraform-provider-aws version and did they change how default_tags works on aws_instance recently",
+    "should_trigger": true,
+    "expect_skill": "search"
+  },
+  {
+    "id": 3,
+    "query": "find me like 15 series A dev-tools startups in Brazil from this year with their founders, put it in a table",
+    "should_trigger": true,
+    "expect_skill": "search"
+  },
+  {
+    "id": 4,
+    "query": "can you read https://exa.ai/docs/search/decisions.md and tell me the limit on questions per request",
+    "should_trigger": true,
+    "expect_skill": "search"
+  },
+  {
+    "id": 5,
+    "query": "check if mailgun.com sells mainly to businesses, give me a probability not a vibe",
+    "should_trigger": true,
+    "expect_skill": "search"
+  },
+  {
+    "id": 6,
+    "query": "any news this week on the EU AI Act GPAI code of practice? legal keeps asking me",
+    "should_trigger": true,
+    "expect_skill": "search"
+  },
+  {
+    "id": 7,
+    "query": "how do I set retry config on the S3 client in aws sdk js v3, getting throttled on ListObjectsV2",
+    "should_trigger": true,
+    "expect_skill": "search"
+  },
+  {
+    "id": 8,
+    "query": "score how well Linear (linear.app) fits our ICP: dev tools, under 500 people, sells to eng teams",
+    "should_trigger": true,
+    "expect_skill": "search"
+  },
+  {
+    "id": 9,
+    "query": "research how Exa Agent pricing works and write it up as a cited markdown file in docs/research/exa-agent-pricing.md",
+    "should_trigger": true,
+    "expect_skill": "search"
+  },
+  {
+    "id": 10,
+    "query": "is Cisco Umbrella SWG still its own SKU or did they fold it into Secure Access? need the official source",
+    "should_trigger": true,
+    "expect_skill": "search"
+  },
+  {
+    "id": 11,
+    "query": "PR 812 summary: 3 files, adds a retry wrapper around the S3 client, no tests touched, CI green. is it ready to merge? give me a probability",
+    "should_trigger": false,
+    "expect_skill": "jev"
+  },
+  {
+    "id": 12,
+    "query": "what did we decide last week about the exa MCP url and which session was it",
+    "should_trigger": false,
+    "expect_skill": "archeologist"
+  },
+  {
+    "id": 13,
+    "query": "find the email from Marcos about the vendor review deadline",
+    "should_trigger": false,
+    "expect_skill": "m365"
+  },
+  {
+    "id": 14,
+    "query": "open the exa dashboard in my browser and check how many credits we have left",
+    "should_trigger": false,
+    "expect_skill": "browser-control"
+  },
+  {
+    "id": 15,
+    "query": "fix the failing selftest in search/evals/grade_routing.py, it throws KeyError on 'jev'",
+    "should_trigger": false,
+    "expect_skill": "coding"
+  },
+  {
+    "id": 16,
+    "query": "classify the 12 rows in tickets.csv into billing, bug, or feature request, with a confidence each",
+    "should_trigger": false,
+    "expect_skill": "jev"
+  },
+  {
+    "id": 17,
+    "query": "where in this repo do we call web_search_advanced_exa?",
+    "should_trigger": false,
+    "expect_skill": "none"
+  },
+  {
+    "id": 18,
+    "query": "what do I owe Ana this week",
+    "should_trigger": false,
+    "expect_skill": "desk"
+  },
+  {
+    "id": 19,
+    "query": "review my draft post in drafts/exa-decisions.md, is it ready to publish?",
+    "should_trigger": false,
+    "expect_skill": "reviewer"
+  },
+  {
+    "id": 20,
+    "query": "ask O'Reilly Answers what the books say about circuit breaker timeouts",
+    "should_trigger": false,
+    "expect_skill": "oreilly-answers"
+  }
+]
