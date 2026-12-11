@@ -389,11 +389,24 @@ export const TOOLS: Tool[] = [
           maxLength: 300,
           description: "Optional short single-line reason (<= 300 chars) shown to Alex above the command",
         },
+        what: {
+          type: "string",
+          maxLength: 300,
+          description:
+            "Optional short single-line summary (<= 300 chars) of what the command changes, shown as `What:` right below `Why:` (for PR merges, GitHub's verified PR title, author, and diff stats are fetched automatically and placed first).",
+        },
       },
       ["command"],
     ),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-    run: (a, c) => approveCommand(c.server, c.db, { session: c.session, command: str(a, "command", true), reason: str(a, "reason") }, c.run, c.runGit),
+    run: (a, c) =>
+      approveCommand(
+        c.server,
+        c.db,
+        { session: c.session, command: str(a, "command", true), reason: str(a, "reason"), what: str(a, "what") },
+        c.run,
+        c.runGit,
+      ),
   },
   {
     name: "wrap_up",
