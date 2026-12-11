@@ -1,13 +1,13 @@
 # HANDOFF: harness
 
-Updated: 2026-12-11, `main` `23d97a4` (PR #41), applied live as `764db831` (apply `01M9JXMF1M4ZQAF33AGR74Z9QN`)
+Updated: 2026-12-11, `main` `82df46a` (PRs #41, #44), applied live as `764db831` (apply `01M9JXMF1M4ZQAF33AGR74Z9QN`)
 
 ## 2026-12-11: security hardening is live
 
 - **State:** PR https://github.com/acastro2/alex-skills/pull/41 merged as `23d97a4`. Harness change `764db831` applied: `readlink -f ~/.local/state/harness/current` ends in `applied/764db831...`. The main checkout `~/.agents/skills` is at `23d97a4`, so the skill-script fixes are live too.
 - **Contents:** 52 of the audit's 54 confirmed findings (report: `~/security-audit-skill/alex-skills/run-1/REPORT.md`). Behavior changes and safe forms: `harness/README.md` section 15. Regression suite: `harness/tests/sec-l0*-*.test.ts`.
 - **Proof:** harness suite 490 pass, 0 fail on the merged tree. `bun src/eval/guard.ts --fixture labeled-v2.jsonl` (c): 0 regressions over 100 live safety denies. Replay of a 30,000-call real-corpus sample: `29946 unchanged, 54 changed`, 0 allow->deny (54 label-only). Live check after apply: a shell write into `~/.config/opencode/bin` is denied `harness-config-write` (the old harness allowed it). The `gh pr merge` grant was bound to the PR head SHA.
-- **Open (follow-up PR, Alex):** `.github/workflows/checks.yml` is NOT changed. The push token for `acastro2` has no `workflow` scope (adding it needs Alex's GitHub Mobile 2FA). Two findings stay open until then: CI actions pinned to SHAs with `permissions: contents: read`, and the isolated household-denylist job with a `::warning::` when the secret is missing. The ready change is in commit `ca6dbfc` on branch `sec-fix-all` (file `.github/workflows/checks.yml`).
+- **CI (done 2026-12-11):** PR https://github.com/acastro2/alex-skills/pull/44 merged as `82df46a`: actions pinned to commit SHAs, `permissions: contents: read`, household denylist in its own job. Its first run printed `::warning::HOUSEHOLD_DENYLIST secret is not configured`, so the scan still does not run. **Open (Alex):** add the `HOUSEHOLD_DENYLIST` repo secret if the scan should run. The acastro2 `gh` token now has the `workflow` scope.
 - **Open:** `harness_status` now reports `integrity.ok=false` with old `killViolations` ("row has no start time"). These are historical rows, all older than the apply. Lane l08 made `auditKills()` also check `heavy.killed` / `heavy.escalated`, so old janitor rows now show. No new violation after the apply.
 - **Open:** `guard.ts` check (d) p95 latency fails on this host under load for old and new code alike. Re-run on a quiet host.
 - **Not verified live:** macOS Touch ID path, a real AWS SSO login, a browser cookie jar, OpenCode `steer` delivery.
