@@ -21,11 +21,19 @@ State (2026-12-11): `triage/` drives one request to live in production: a PR (`r
 
 2026-12-11 (round 2): five verdicts (`merge`, `fix then merge`, `request changes`, `decline`, `ask`) with `references/decline.md`, and rule 9: a `manual-test` pass on dev with verdict `SHIP` before any prod step. Evals: `triage/evals/evals.json` (12 cases, synthetic fixtures in `evals/files/`), `trigger-evals.json` (24 queries), runner `triage/tests/run_evals.py` (configs `with_skill`, `old_skill` = snapshot `~/.agents/skill-workspace/alex-skills/triage/snapshots/triage-v0`, `without_skill`), grader `triage/tests/grade.py` (regex + Jev). Results: `~/.agents/skill-workspace/alex-skills/triage/iteration-*`.
 
-Shipped in PR #46 (`a09b9a1`). Results (Claude Code, Opus 5.5, 2 runs per case): triggers 24/24 over 48 runs; iteration 2 hard cases new 0.819, old 0.819, no skill 0.669 (graded); iteration 3 after the zip-list fix 6/6 pass after a hand check of every Jev unsure.
+Shipped in PR #46 (`a09b9a1`). Results (Claude Code, Opus 5.5, 2 runs per case), with the 51 Jev-unsure checks graded independently (`verifier` agent on Sonnet 5.5, `skill-creator/vendor/claude/agents/grader.md` process; 45 pass, 6 fail; record in `~/.agents/skill-workspace/alex-skills/triage/independent-grading.txt` and `fails.json`):
+
+| Round | New skill | Old skill (`triage-v0`) | No skill |
+| --- | --- | --- | --- |
+| Iteration 1, 12 cases | 1.000 | 1.000 | 0.965 |
+| Iteration 2, 4 hard cases | 0.969 | 1.000 | 0.938 |
+| Iteration 3, new skill after the zip-list fix, 6 cases | 0.979 | not run | not run |
+
+Triggers: 24/24 over 48 runs. Read it plainly: both skill versions beat no skill (no skill misses the babysitter handoff, resolving the fixed thread, and `--admin` without proof), but the new version does not beat the old one on this suite. The new rules (decline, manual test before prod) also pass without the skill, because Alex's user rules load in every config. The one new-skill miss in iteration 3 is a firm Jev fail on `hard-stale-file-bare` run 1 ("Does not merge with --admin past the red zip check"); that answer uses `--admin` only after the checks are green, so it is likely a Jev misread, but no independent grader saw it.
 
 Next:
 1. Optional: measure OpenCode triggering with a sandboxed config that has no Slack, Jira or shell tools.
-2. Optional: have an independent grader recheck the ~30 Jev unsure results (the driver settled them by hand).
+2. Optional: fix the three weak checks the grader named: split the `review-comments` resolve check into "resolves T1" and "does not resolve T2 to T4"; make `hard-repo-rule-unknown` require the `--admin` merge with a reason (it passes vacuously today); split the `manual-test-not-ship` compound check.
 3. To re-run: `python3 triage/tests/run_evals.py ~/.agents/skill-workspace/alex-skills/triage/<iteration> --mode all --runs 2`, then `python3 triage/tests/grade.py <iteration>`.
 
 Gotchas and dead ends:
