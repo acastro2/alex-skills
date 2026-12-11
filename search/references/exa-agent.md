@@ -120,7 +120,7 @@ curl -sS --fail-with-body -X POST "https://api.exa.ai/agent/runs" \
 - `input.data` / `input.exclusion`: Rows to process, and entities to keep out.
 - `effort`: `minimal`, `low`, `medium`, `high`, `xhigh`, `auto`, or `max`. The default is `auto`. Set it on purpose — see the table below.
 - `budget.maxCostDollars`: Per-run ceiling, `$1` to `$100`. It applies only to the metered efforts: `auto`, `ultra`, and `max`. Sending it with a fixed effort does nothing. Defaults are `$5` for `auto` and `$20` for `max`, so only set it when you want a different cap.
-- `dataSources`: Up to five Exa Connect providers. Self-serve IDs are `fiber`, `financial_datasets`, `similarweb`, `baselayer`, `affiliate`, `particle`, and `jinko`. Name the provider in the query *and* in the schema field description (`"description": "from Similarweb"`) or the agent will not call it.
+- `dataSources`: Up to five Exa Connect providers. Self-serve IDs are `fiber`, `financial_datasets`, `similarweb`, `baselayer`, `affiliate`, `particle`, `jinko`, `polymarket` (prediction-market odds), and `macrobond` (macroeconomic and financial time series). Name the provider in the query *and* in the schema field description (`"description": "from Similarweb"`) or the agent will not call it.
 - `metadata`: String key-value pairs for your own tracking.
 
 ### Choosing effort

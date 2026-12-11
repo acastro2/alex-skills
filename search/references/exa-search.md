@@ -10,15 +10,16 @@ Use `POST https://api.exa.ai/search` for semantic web retrieval, ranked results,
 
 Call the Exa MCP tools (the name prefix varies by host). Do not run `curl` there: the Claude Code sandbox blocks `api.exa.ai`.
 
-`web_search_advanced_exa` is opt-in: the MCP URL must list it in `?tools=` (Exa docs, "Available Tools"). The URL in this setup (`https://mcp.exa.ai/mcp`) does not, so the tool is missing here. Where it is missing, use the REST `POST /search` for filters, content, and freshness.
+In OpenCode (`~/.config/opencode/opencode.jsonc`), Exa's MCP URL is `https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa,web_search_advanced_exa,agent_tools`. Setting `?tools=` replaces the server defaults, so `agent_tools` must stay listed or `agent_run` and `agent_run_status` disappear. Claude Code's Exa config lives on the Mac and was not checked; if `web_search_advanced_exa` is missing there, use the same `?tools=` query string.
 
 | Need | MCP tool and parameters |
 | --- | --- |
 | A plain search | `web_search_exa`: `query` (describe the ideal page), `objective` (which pages should rank first and which facts to pull), `numResults` |
-| Filters | `web_search_advanced_exa`: `category` (`company`, `people`, `news`, `publication`, `financial report`, `personal site`), `includeDomains`, `excludeDomains`, `startPublishedDate`, `endPublishedDate`, `includeText`, `excludeText`, `additionalQueries`, `numResults` |
-| Content in the results | `web_search_advanced_exa`: `enableHighlights` with `highlightsMaxCharacters` and `highlightsQuery`, `textMaxCharacters`, `enableSummary` with `summaryQuery`, `subpages` |
-| Freshness | `web_search_advanced_exa`: `maxAgeHours` (`0` always fetches fresh content) |
-| Speed | `web_search_exa` has no `type` parameter. It always uses the server default. For `lite` or another type, use the REST `POST /search` |
+| Filters | `web_search_advanced_exa`: `category` (use the six known categories: `company`, `people`, `news`, `publication`, `financial report`, `personal site`; avoid deprecated `pdf` and `github`), `includeDomains`, `excludeDomains`, `startPublishedDate`, `endPublishedDate`, `includeText`, `excludeText`, `userLocation`, `moderation`, `additionalQueries`, `numResults` |
+| Content in the results | `web_search_advanced_exa`: `enableHighlights` with `highlightsMaxCharacters` and `highlightsQuery`, `textMaxCharacters`, `contextMaxCharacters`, `enableSummary` with `summaryQuery`, `subpages`, `subpageTarget` (do not use deprecated `startCrawlDate`, `endCrawlDate`, `highlightsNumSentences`, `highlightsPerUrl`) |
+| Freshness | `web_search_advanced_exa`: `maxAgeHours` (`0` always fetches fresh content), `livecrawlTimeout` |
+| Speed / `type` | `web_search_advanced_exa`: `type` (`auto` default, supports every parameter; `lite` cheap cached content supporting only `query`, `numResults`, `category`, `includeDomains`, `excludeDomains`, `startPublishedDate`, `endPublishedDate`, `userLocation`, `moderation`, `decisions`, `textMaxCharacters`, and highlights params; `fast` and `instant` are legacy, use `lite`). No `deep` in MCP |
+| Typed decisions | `web_search_advanced_exa`: `decisions`. See [Exa Decisions](exa-decisions.md). With `decisions`, results carry highlights instead of page text unless `textMaxCharacters`, `enableHighlights`, or `enableSummary` is set |
 
 The MCP has no `deep` search type and no `outputSchema`. For one answer built from several sources, or for structured output, use [Exa Agent](exa-agent.md) at `low` effort.
 
@@ -284,12 +285,13 @@ Treat streaming as SSE rather than JSON. Each `data:` frame contains an OpenAI-c
 | `results[].author` | string or null | Author when available. |
 | `results[].text` | string | Returned when `contents.text` is requested. |
 | `results[].highlights` | string[] | Returned when `contents.highlights` is requested. |
-| `results[].highlightScores` | number[] | Similarity scores for highlights. |
 | `results[].summary` | string | Returned when `contents.summary` is requested. |
 | `results[].subpages` | array | Nested result objects from subpage crawling. |
 | `results[].extras.links` | string[] | Extracted links when requested. |
 | `output.content` | string or object | Synthesized output when `outputSchema` is provided. |
 | `output.grounding` | array | Citations and confidence labels for synthesized fields. |
+| `warnings` | string[] | Request fields that had no effect, and what to send instead. |
+| `notices` | string[] | How results were produced, such as running without an unmatched `site:` operator. |
 | `costDollars.total` | number | Total request cost when returned. |
 | `searchTime` | number | Search latency when returned. |
 
@@ -301,6 +303,7 @@ Treat streaming as SSE rather than JSON. Each `data:` frame contains an OpenAI-c
 - Do not use `useAutoprompt`, `numSentences`, or `highlightsPerUrl` in new requests.
 - Use `contents.maxAgeHours` instead of `livecrawl`.
 - Use known categories only: `company`, `publication`, `news`, `personal site`, `financial report`, and `people`. Other strings are only category hints.
+- Exa indexes podcasts (3.2M episodes with transcripts) and places (211M) at no extra cost: ask for podcast or place content in `query`; no special category is needed.
 - Avoid invalid category/filter combinations. `company` and `people` do not support `startPublishedDate`, `endPublishedDate`, or `excludeDomains`. The `people` category does not support `includeDomains` either.
 - Pick one of `contents.highlights`, `contents.text`, or `contents.summary` by default. Stack modes only when the caller truly needs multiple views of each page.
 - Expect SSE only when `stream: true` is paired with `outputSchema`; otherwise `/search` returns its normal JSON response.
