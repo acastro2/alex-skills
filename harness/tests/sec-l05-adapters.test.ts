@@ -326,6 +326,11 @@ describe("l05: inspectExecute and guardExecute fail closed on non-literal bypass
       code: `const res = await fetch("https://api.example.com/items/" + itemId); return await res.json()`,
       want: "allow",
     },
+    {
+      name: "must-still-allow: literal non-opencode bracket namespace wrapped in helper",
+      code: `const call = (name, args) => tools["demo-svc"].call_tool({ name, args }); return await call("ping", {})`,
+      want: "allow",
+    },
   ]
 
   for (const c of cases) {

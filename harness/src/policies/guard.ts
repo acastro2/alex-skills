@@ -475,6 +475,7 @@ export function inspectExecute(code: string, depth = 0): ExecuteInspection {
 
   const portRe = loopbackPortRe()
   const portTokRe = dashboardPortTokenRe()
+  const mentionsGuarded = /\b(?:worktree_remove|force)\b/.test(code) || portTokRe.test(code)
   let hasLoopback = false
   let hasDashboardPort = false
 
@@ -552,7 +553,8 @@ export function inspectExecute(code: string, depth = 0): ExecuteInspection {
         }
       }
 
-      // Non-literal `tools.*` access: require direct dot-chain `tools.<ns>.<tool>(...)` calls.
+      // Non-literal `tools.*` access: fail closed only when it can reach a guarded tool
+      // (opencode namespace, computed/unknown namespace, or script mentions worktree_remove/force/dashboard port).
       if (
         isId(cur, "tools") &&
         !isPunct(prev, ".") &&
@@ -560,22 +562,37 @@ export function inspectExecute(code: string, depth = 0): ExecuteInspection {
         !((isPunct(prev, "{") || isPunct(prev, ",")) && isPunct(next, ":"))
       ) {
         let j = i + 1
-        const segs: string[] = []
-        while ((isPunct(toks[j], ".") || isPunct(toks[j], "?.")) && toks[j + 1]?.kind === "id") {
-          segs.push(toks[j + 1]!.value)
+        let ns: string | null = null
+        if ((isPunct(toks[j], ".") || isPunct(toks[j], "?.")) && toks[j + 1]?.kind === "id") {
+          ns = toks[j + 1]!.value
           j += 2
-        }
-        if (isPunct(toks[j], "[")) {
+        } else if (isPunct(toks[j], "[")) {
           const { inner, after } = sliceInside(toks, j, "[", "]")
-          const evalKey = evalStringExpr(inner, 0, constStrs, constNums)
-          if (evalKey?.value === "worktree_remove") forceWorktree = true
-          const singleLitStr = inner.length === 1 && inner[0]?.kind === "str"
-          if (!singleLitStr || callParenIndex(toks, after) < 0) {
-            opaqueTools = OPAQUE_TOOLS_MSG
+          if (inner.length === 1 && inner[0]?.kind === "str") {
+            ns = inner[0]!.value
+            j = after
           }
-        } else if (!(segs.length >= 2 && callParenIndex(toks, j) >= 0)) {
+        }
+        if (ns === null) {
           opaqueTools = OPAQUE_TOOLS_MSG
-          if (segs.includes("worktree_remove")) forceWorktree = true
+        } else if (ns === "opencode" || mentionsGuarded) {
+          const segs: string[] = []
+          while ((isPunct(toks[j], ".") || isPunct(toks[j], "?.")) && toks[j + 1]?.kind === "id") {
+            segs.push(toks[j + 1]!.value)
+            j += 2
+          }
+          if (isPunct(toks[j], "[")) {
+            const { inner, after } = sliceInside(toks, j, "[", "]")
+            const evalKey = evalStringExpr(inner, 0, constStrs, constNums)
+            if (evalKey?.value === "worktree_remove") forceWorktree = true
+            const singleLitStr = inner.length === 1 && inner[0]?.kind === "str"
+            if (!singleLitStr || callParenIndex(toks, after) < 0) {
+              opaqueTools = OPAQUE_TOOLS_MSG
+            }
+          } else if (!(segs.length >= 1 && callParenIndex(toks, j) >= 0)) {
+            opaqueTools = OPAQUE_TOOLS_MSG
+            if (segs.includes("worktree_remove")) forceWorktree = true
+          }
         }
       }
 
