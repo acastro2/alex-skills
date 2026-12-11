@@ -23,7 +23,7 @@ const REAL_WORK_TOOL = /^(?:mcp:harness:)?(?:harness_apply|approve_command|verif
 const OUTCOME_TIMEOUT_MS = 3000
 const OUTCOME_REFUSE_AT = 0.2
 const OUTCOME_Q =
-  "Does this proof show the outcome the user asked for, live in production and observed there (the deployed service, the applied change, the merged and live config, checked with a real call, a log of the user's own request, or the user's confirmation)? Answer no if the work is only local, only in a branch or an open PR, only in dev, or the proof only reads code, config or resource state."
+  "Does this proof show the outcome the user asked for, live in production and observed there (the deployed service, the applied change, the merged and live config, checked with a real call, a log of the user's own request, or the user's confirmation)? For a repo that has no production server, such as a skills, docs or local-tooling repo, production means: merged to the default branch on the remote, pulled into the live checkout the tools read (same commit as origin), and the changed thing run from that live checkout. Answer no if the work is only local, only in a branch or an open PR, only in dev, merged but not in the live checkout, or the proof only reads code, config or resource state. A service that deploys somewhere is never a no-production-server repo."
 const OUTCOME_REFUSE_MSG =
   "Not done: wrap up means the change is live in production and you saw it work there. Finishing locally, in a PR, or in dev is not a wrap-up. Ship it to prod (merge, apply, deploy, roll), run the real check there (the user's own request, its log, or a live call), put that output in proof, then call wrap_up again."
 const OUTCOME_FALLBACK_RE =
