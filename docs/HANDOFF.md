@@ -1,6 +1,18 @@
 # HANDOFF: alex-skills
 
-Updated: 2026-12-08 10:25 CST, top-11 Hydrogen skill eval fixes
+Updated: 2026-12-11, new `triage` skill
+
+## triage (new)
+
+State (2026-12-11): `triage/` drives one request to live in production: a PR (`references/github-pr.md`), review comments (`review-comments.md`), a Slack or Teams ask (`chat-request.md`), a Jira ticket (`jira.md`), then `ship-to-prod.md` (bt-hub TF gate and release path, prod proof with `btools-ro`). Built from the 2026-12-11 session that shipped bt-hub PR 2019 and bt-tfm-library PR 4, plus Exa run `agent_run_65b37da8351e4bc2844a97e72f17c80e` (gh-aw pr-finisher, ci-doctor, pr-review-response; Atlassian triage-issue). PR: https://github.com/acastro2/alex-skills/pull/43. Checks: `skillcheck` pass, pre-commit pass, Jev routing 6/6 at 0.98 or higher (description text only, not live host selection).
+
+Next:
+1. Merge PR 43, pull `main`, run `scripts/link_claude_skills.sh`.
+2. Optional: add `triage/evals/` (trigger evals against `reviewer`, `coding`, `desk`) and run them on OpenCode.
+
+Gotchas and dead ends:
+- Primary sources say admin bypass is a human exception; Alex's rule allows `--admin` in `bt-*` repos. The skill keeps his rule but never bypasses a red check the PR caused.
+- The bt-hub facts in `ship-to-prod.md` were verified 2026-12-11; re-check them when the workflows change.
 
 ## top-11 Hydrogen eval fixes
 
