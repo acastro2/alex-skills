@@ -107,7 +107,7 @@ Use this endpoint when the agent needs search results. If the agent already has 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `query` | string | Yes | - | Natural-language search query. Long, semantically rich descriptions work well. |
-| `type` | string | No | `auto` | Search method: `auto`, `lite`, `deep-lite`, `deep`, or `deep-reasoning`. |
+| `type` | string | No | `auto` | Search method: `auto`, `lite`, `deep-lite`, or `deep`. `fast`, `instant` and `deep-reasoning` are legacy: use `lite` for the first two and `deep` for the last. |
 | `numResults` | integer | No | `10` | Number of results to return. Use small values for agent loops; maximum is 100. |
 | `category` | string | No | - | Known categories: `company`, `publication`, `news`, `personal site`, `financial report`, or `people`. Other strings are only category hints. |
 | `includeDomains` | string[] | No | - | Only return results from these domains, paths, or wildcard patterns. Max 1200. |
@@ -181,11 +181,10 @@ Search `type` controls the retrieval and synthesis mode. Pick the mode for the w
 | `lite` | Low-latency, low-cost chat, voice, autocomplete, and agent loops | Cached retrieval with a reduced parameter set. It does not fetch pages at query time. |
 | `deep-lite` | Lightweight research or synthesis | Adds more planning and synthesis than `auto` while staying lighter than full `deep`. |
 | `deep` | Multi-step research, comparisons, and synthesis-heavy retrieval | Higher latency; better when the query needs exploration across several sources. |
-| `deep-reasoning` | Hard research tasks with high ambiguity or complex tradeoffs | Highest latency and reasoning depth. |
 
-With `type: "lite"`, supported parameters are `query` (a single string), `objective`, `userIdentifier`, `metadata`, `category`, `numResults`, `contents.highlights`, `contents.text`, `contents.snapshotAsOf`, `userLocation`, `includeDomains`, `excludeDomains`, `startPublishedDate`, `endPublishedDate`, `moderation`, and `compliance`. Other documented search parameters are rejected, including `outputSchema`, `systemPrompt`, `stream`, and freshness options such as `contents.maxAgeHours`. When the call needs a live fetch, use `auto`.
+With `type: "lite"`, supported parameters are `query` (a single string), `objective`, `userIdentifier`, `metadata`, `category`, `numResults`, `contents.highlights`, `contents.text`, `contents.snapshotAsOf`, `userLocation`, `includeDomains`, `excludeDomains`, `startPublishedDate`, `endPublishedDate`, `moderation`, `compliance`, and `decisions`. Other documented search parameters are rejected, including `outputSchema`, `systemPrompt`, `stream`, and freshness options such as `contents.maxAgeHours`. When the call needs a live fetch, use `auto`.
 
-Use `auto` unless latency or reasoning depth is the primary constraint. Use `lite` for time-sensitive or cost-sensitive calls. Use `deep`, `deep-lite`, or `deep-reasoning` when the query needs multi-step source discovery, comparison, or synthesis.
+Use `auto` unless latency or reasoning depth is the primary constraint. Use `lite` for time-sensitive or cost-sensitive calls. Use `deep` or `deep-lite` when the query needs multi-step source discovery, comparison, or synthesis. For long-running research, use [Exa Agent](exa-agent.md).
 
 ### Mode-only examples
 
@@ -304,6 +303,8 @@ Treat streaming as SSE rather than JSON. Each `data:` frame contains an OpenAI-c
 - Use `contents.maxAgeHours` instead of `livecrawl`.
 - Use known categories only: `company`, `publication`, `news`, `personal site`, `financial report`, and `people`. Other strings are only category hints.
 - Exa indexes podcasts (3.2M episodes with transcripts) and places (211M) at no extra cost: ask for podcast or place content in `query`; no special category is needed.
-- Avoid invalid category/filter combinations. `company` and `people` do not support `startPublishedDate`, `endPublishedDate`, or `excludeDomains`. The `people` category does not support `includeDomains` either.
+- Avoid invalid category/filter combinations: they return `400`. `company` and `people` do not support `startPublishedDate` or `endPublishedDate`. `people` also does not support `excludeDomains`; `company` does.
+- Search has no offset or cursor. `numResults` returns up to 100 results. For more, run narrower requests (more specific queries, publication-date windows or `includeDomains` lists) and merge by `url`. Date windows drop pages with no publication date and domain lists drop every other site, so keep one request without those filters in the merge.
+- A bare company name can match several companies. Resolve it by searching the name together with what the company does, and keep the homepage URL of the match. Before attaching a result to the company, check that its highlights or text name the company, by legal or brand name, in a context that matches what the company does.
 - Pick one of `contents.highlights`, `contents.text`, or `contents.summary` by default. Stack modes only when the caller truly needs multiple views of each page.
 - Expect SSE only when `stream: true` is paired with `outputSchema`; otherwise `/search` returns its normal JSON response.
