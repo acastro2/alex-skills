@@ -10,19 +10,26 @@
 import type { Database } from "bun:sqlite"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
+import { claudeToolName } from "./src/adapters/normalize.ts"
 import { checkShell } from "./src/shell/rules"
 import { DESTRUCTIVE, shellCtx } from "./src/shell/ctx"
+import { toolKind } from "./src/turn.ts"
 
 export interface LiteCall {
-  tool: "shell" | "edit" | "write"
+  tool: "shell" | "edit" | "write" | "harness" | "subagent" | "browse" | "fetch"
+  toolName?: string
   command?: string
   path?: string
+  input?: Record<string, unknown>
   cwd: string
   background?: boolean
   run_in_background?: boolean
 }
 
 export const PUSH_UNAVAILABLE = "harness unavailable: push after it recovers"
+export const HARNESS_MCP_UNAVAILABLE = "harness unavailable: harness MCP calls are blocked until the core recovers."
+export const SPAWN_UNAVAILABLE = "harness unavailable: subagent spawns are blocked until the core recovers."
+export const FALLBACK_ERROR = "harness unavailable: fallback guard failed; retry after recovery."
 
 /** The call a Claude Code PreToolUse payload describes, or null for a tool no pure rule covers. */
 export function claudeCall(input: any): LiteCall | null {
@@ -36,6 +43,15 @@ export function claudeCall(input: any): LiteCall | null {
   }
   if (input?.tool_name === "Write" && typeof i?.file_path === "string") return { tool: "write", path: i.file_path, cwd }
   if ((input?.tool_name === "Edit" || input?.tool_name === "MultiEdit") && typeof i?.file_path === "string") return { tool: "edit", path: i.file_path, cwd }
+  if (typeof input?.tool_name === "string" && input.tool_name) {
+    const canonical = claudeToolName(input.tool_name)
+    const kind = toolKind(canonical)
+    const rawInput = i && typeof i === "object" ? (i as Record<string, unknown>) : {}
+    if (kind === "harness") return { tool: "harness", toolName: canonical, input: rawInput, cwd }
+    if (kind === "subagent") return { tool: "subagent", toolName: canonical, input: rawInput, cwd }
+    if (kind === "browse") return { tool: "browse", toolName: canonical, input: rawInput, cwd }
+    if (kind === "fetch") return { tool: "fetch", toolName: canonical, input: rawInput, cwd }
+  }
   return null
 }
 
@@ -66,6 +82,11 @@ function liteDb(real: Database | null): Database {
 
 /** The deny message of the first pure rule the call breaks, or null. Never throws. */
 export async function liteCheck(call: LiteCall): Promise<string | null> {
+  if (call.tool === "harness") return HARNESS_MCP_UNAVAILABLE
+  if (call.tool === "subagent") {
+    if (typeof call.input?.sessionID === "string" && call.input.sessionID) return null
+    return SPAWN_UNAVAILABLE
+  }
   try {
     if (call.tool === "shell" && typeof call.command === "string") {
       // The destructive rules never switch off here: no ledger read, no kill switch.
@@ -84,9 +105,12 @@ export async function liteCheck(call: LiteCall): Promise<string | null> {
       import("./src/policies/worktree.ts"),
     ])
     const shell = call.tool === "shell"
+    const browseOrFetch = call.tool === "browse" || call.tool === "fetch"
     const shellInput: Record<string, unknown> = { command: call.command, cwd: call.cwd }
     if (call.background === true) shellInput.background = true
     if (call.run_in_background === true || call.background === true) shellInput.run_in_background = true
+    const toolName = browseOrFetch ? (call.toolName ?? (call.tool === "fetch" ? "webfetch" : "mcp:browse:eval")) : call.tool
+    const input = shell ? shellInput : browseOrFetch ? (call.input ?? {}) : { path: call.path }
     const ev: any = {
       v: 1,
       event: "tool.before",
@@ -94,17 +118,18 @@ export async function liteCheck(call: LiteCall): Promise<string | null> {
       session: "guard-lite",
       cwd: call.cwd,
       time: Date.now(),
-      toolName: call.tool,
-      input: shell ? shellInput : { path: call.path },
+      toolName,
+      input,
     }
     const env = { db: liteDb(real), ev, turn: 0 }
-    for (const guard of shell ? [guardShell, guardPagePort, guardWorktree] : [guardPath, guardWorktree]) {
+    const guards = shell ? [guardShell, guardPagePort, guardWorktree] : browseOrFetch ? [guardPagePort] : [guardPath, guardWorktree]
+    for (const guard of guards) {
       const out = guard(env)
       if (out?.decision.outcome === "deny") return out.decision.message ?? ""
     }
     return null
   } catch {
-    return null
+    return FALLBACK_ERROR
   } finally {
     try {
       real?.close()

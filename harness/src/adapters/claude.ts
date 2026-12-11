@@ -97,19 +97,19 @@ function toResult(name: EventName, stdin: any, d: Decision): HookResult {
 
 /**
  * Failure-mode check for a call the core could not decide: the pure rules of guard-lite.ts (destructive shell, ledger-write,
- * harness-self, harness-config-write, page-port, main-checkout-write) and a push to the default branch. A deny message, or null.
- * A missing guard-lite module = allow.
+ * harness-self, harness-config-write, page-port, main-checkout-write, harness MCP, subagent spawn) and a push to the default branch.
+ * Fails closed when guard-lite cannot run.
  */
 export async function failureCheck(call: LiteCall): Promise<string | null> {
   try {
     const { unavailableCheck } = await import("../../guard-lite.ts")
     return await unavailableCheck(call)
   } catch {
-    return null
+    return "harness unavailable: fallback guard failed; retry after recovery."
   }
 }
 
-/** Failure mode: a tool call that breaks a pure rule is still denied; every other event and call passes. */
+/** Failure mode: pure rules, harness MCP, subagent spawns, and page-port fail closed; other events pass. */
 async function failureMode(name: EventName, stdin: any): Promise<HookResult> {
   if (name !== "tool.before") return SILENT
   try {
@@ -118,7 +118,7 @@ async function failureMode(name: EventName, stdin: any): Promise<HookResult> {
     const msg = call ? await failureCheck(call) : null
     return msg === null ? SILENT : denyOutput(msg)
   } catch {
-    return SILENT
+    return denyOutput("harness unavailable: fallback guard failed; retry after recovery.")
   }
 }
 

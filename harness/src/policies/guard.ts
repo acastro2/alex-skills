@@ -3,6 +3,7 @@ import { homedir } from "node:os"
 import { checkShell } from "../shell/rules.ts"
 import { checkPath } from "../shell/paths.ts"
 import { shellCtx } from "../shell/ctx.ts"
+import { guardEgress } from "./egress.ts"
 import { guardPagePort } from "./pageport.ts"
 import { guardPrBody } from "./prbody.ts"
 import { hit, allow, type Env, type Out } from "./util.ts"
@@ -11,6 +12,8 @@ import { guardWorktree } from "./worktree.ts"
 
 const SHELL_RULES = ["recursive-delete", "merge-in-shell", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "local-iac", "long-wait", "opaque-exec"]
 export const FORCE_WORKTREE_MSG = "Force-removing a worktree discards modified and untracked files. Remove without `force: true`, or ask Alex."
+export const OPAQUE_TOOLS_MSG = "Code Mode `execute` must call `tools.<namespace>.<tool>(...)` directly with literal names (no aliasing or computed bracket access)."
+const PAGE_PORT_MSG = "The harness page is Alex's. Agents read state through the `harness_status` MCP tool."
 
 // shellCtx runs 3 git calls. Cache per cwd for a few seconds: the OpenCode plugin lives for hours.
 const CTX_TTL_MS = 5000
@@ -259,7 +262,7 @@ function sliceInside(tokens: Tok[], openIdx: number, open: string, close: string
   return { inner: tokens.slice(openIdx + 1, end), after }
 }
 
-function renderTpl(parts: TplPart[], constStrs: Map<string, string>): string {
+function renderTpl(parts: TplPart[], constStrs: Map<string, string>, constNums?: Map<string, string>): string {
   let out = ""
   for (const p of parts) {
     if ("str" in p) {
@@ -269,7 +272,9 @@ function renderTpl(parts: TplPart[], constStrs: Map<string, string>): string {
     const e = p.expr
     if (e.length === 1 && e[0]?.kind === "id" && constStrs.has(e[0].value)) {
       out += constStrs.get(e[0].value)!
-    } else if (e.length === 1 && e[0]?.kind === "str") {
+    } else if (e.length === 1 && e[0]?.kind === "id" && constNums?.has(e[0].value)) {
+      out += constNums.get(e[0].value)!
+    } else if (e.length === 1 && (e[0]?.kind === "str" || e[0]?.kind === "num")) {
       out += e[0].value
     } else {
       out += "$VAR"
@@ -294,27 +299,39 @@ function skipOperand(tokens: Tok[], start: number): number {
   return i
 }
 
-function readStringPiece(tokens: Tok[], i: number, constStrs: Map<string, string>): { value: string; next: number } | null {
+function readStringPiece(
+  tokens: Tok[],
+  i: number,
+  constStrs: Map<string, string>,
+  constNums?: Map<string, string>,
+  allowNum = false,
+): { value: string; next: number } | null {
   const t = tokens[i]
   if (!t) return null
   if (t.kind === "str") return { value: t.value, next: i + 1 }
-  if (t.kind === "tpl") return { value: renderTpl(t.parts, constStrs), next: i + 1 }
-  if (t.kind === "id" && constStrs.has(t.value)) {
+  if (t.kind === "tpl") return { value: renderTpl(t.parts, constStrs, constNums), next: i + 1 }
+  if (allowNum && t.kind === "num") return { value: t.value, next: i + 1 }
+  if (t.kind === "id" && (constStrs.has(t.value) || (allowNum && constNums?.has(t.value)))) {
     const after = tokens[i + 1]
     if (!isPunct(after, ".") && !isPunct(after, "?.") && !isPunct(after, "(") && !isPunct(after, "[")) {
-      return { value: constStrs.get(t.value)!, next: i + 1 }
+      return { value: (constStrs.get(t.value) ?? constNums?.get(t.value))!, next: i + 1 }
     }
   }
   return null
 }
 
-function evalStringExpr(tokens: Tok[], start: number, constStrs: Map<string, string>): { value: string; next: number } | null {
-  const first = readStringPiece(tokens, start, constStrs)
+function evalStringExpr(
+  tokens: Tok[],
+  start: number,
+  constStrs: Map<string, string>,
+  constNums?: Map<string, string>,
+): { value: string; next: number } | null {
+  const first = readStringPiece(tokens, start, constStrs, constNums, false)
   if (!first) return null
   let value = first.value
   let i = first.next
   while (isPunct(tokens[i], "+")) {
-    const piece = readStringPiece(tokens, i + 1, constStrs)
+    const piece = readStringPiece(tokens, i + 1, constStrs, constNums, true)
     if (piece) {
       value += piece.value
       i = piece.next
@@ -397,13 +414,75 @@ function callParenIndex(tokens: Tok[], afterName: number): number {
   return -1
 }
 
-export function inspectExecute(code: string, depth = 0): { commands: string[]; forceWorktree: boolean } {
+const LOOPBACK_HOST_RE = /(?:\blocalhost\b|\b127(?:\.\d{1,3}){3}\b|\b0\.0\.0\.0\b|::1)/i
+const NET_CALL_NAMES = new Set(["fetch", "Request", "WebSocket", "connect"])
+
+function dashboardPortList(): string[] {
+  const key = process.env.HARNESS_PORT?.trim() || ""
+  return [...new Set([key, "4317", "4316"].filter((p) => /^\d+$/.test(p)))]
+}
+
+function loopbackPortRe(): RegExp {
+  const list = dashboardPortList()
+  return new RegExp(`(?:localhost|127(?:\\.\\d{1,3}){3}|\\[?::1\\]?|0\\.0\\.0\\.0)[:/ \\t]+(?:${list.join("|")})(?!\\d)`, "i")
+}
+
+function dashboardPortTokenRe(): RegExp {
+  const list = dashboardPortList()
+  return new RegExp(`(?<!\\d)(?:${list.join("|")})(?!\\d)`)
+}
+
+/**
+ * Fail-closed check for worktree_remove arguments: only a direct `{ ... }` object literal
+ * with no spread, no computed property keys, and either no `force` property or literal `force: false`.
+ */
+function isSafeWorktreeRemoveArgs(args: Tok[][]): boolean {
+  if (args.length === 0) return true
+  if (args.length > 1) return false
+  const arg = args[0]!
+  if (!arg.length || !isPunct(arg[0], "{") || skipBalanced(arg, 0, "{", "}") !== arg.length) return false
+  const { inner } = sliceInside(arg, 0, "{", "}")
+  const entries = splitTopArgs(inner)
+  for (const entry of entries) {
+    if (!entry.length) continue
+    if (isPunct(entry[0], "...") || isPunct(entry[0], "[")) return false
+    const key = entry[0]!
+    if (key.kind !== "id" && key.kind !== "str") return false
+    if (key.value === "force") {
+      if (!(entry.length === 3 && isPunct(entry[1], ":") && isId(entry[2], "false"))) return false
+    }
+  }
+  return true
+}
+
+export interface ExecuteInspection {
+  commands: string[]
+  forceWorktree: boolean
+  pagePort?: boolean
+  opaqueTools?: string
+}
+
+export function inspectExecute(code: string, depth = 0): ExecuteInspection {
   const { tokens } = lex(code)
   const constStrs = new Map<string, string>()
+  const constNums = new Map<string, string>()
   const constBools = new Map<string, boolean>()
   const forceObjs = new Set<string>()
   const commands: string[] = []
   let forceWorktree = false
+  let pagePort = false
+  let opaqueTools: string | undefined
+
+  const portRe = loopbackPortRe()
+  const portTokRe = dashboardPortTokenRe()
+  let hasLoopback = false
+  let hasDashboardPort = false
+
+  const noteText = (s: string) => {
+    if (portRe.test(s)) pagePort = true
+    if (LOOPBACK_HOST_RE.test(s)) hasLoopback = true
+    if (portTokRe.test(s)) hasDashboardPort = true
+  }
 
   const addCmd = (cmd: string) => {
     const trimmed = cmd.trim()
@@ -414,16 +493,25 @@ export function inspectExecute(code: string, depth = 0): { commands: string[]; f
     for (let i = 0; i < toks.length; i++) {
       const t = toks[i]!
       if (t.kind === "tpl") {
-        for (const p of t.parts) if ("expr" in p) collectBindings(p.expr)
+        for (const p of t.parts) {
+          if ("str" in p) noteText(p.str)
+          else collectBindings(p.expr)
+        }
         continue
       }
+      if (t.kind === "str" || t.kind === "num") noteText(t.value)
       if (!isId(t, "const") && !isId(t, "let") && !isId(t, "var")) continue
       const name = toks[i + 1]
       if (name?.kind !== "id" || !isPunct(toks[i + 2], "=")) continue
       const valIdx = i + 3
-      const str = evalStringExpr(toks, valIdx, constStrs)
+      const str = evalStringExpr(toks, valIdx, constStrs, constNums)
       if (str) {
         constStrs.set(name.value, str.value)
+        noteText(str.value)
+        continue
+      }
+      if (toks[valIdx]?.kind === "num" && !isPunct(toks[valIdx + 1], "+") && !isPunct(toks[valIdx + 1], "-")) {
+        constNums.set(name.value, toks[valIdx]!.value)
         continue
       }
       if (isBoolTrue(toks, valIdx, constBools)) {
@@ -448,8 +536,57 @@ export function inspectExecute(code: string, depth = 0): { commands: string[]; f
       const next = toks[i + 1]
 
       if (cur.kind === "tpl") {
+        noteText(renderTpl(cur.parts, constStrs, constNums))
         for (const p of cur.parts) if ("expr" in p) scan(p.expr)
         continue
+      }
+
+      // Check any string expression for resolved loopback+port or dynamic "worktree_remove" construction.
+      if (cur.kind === "str" || (cur.kind === "id" && constStrs.has(cur.value))) {
+        const expr = evalStringExpr(toks, i, constStrs, constNums)
+        if (expr) {
+          noteText(expr.value)
+          if (expr.value.includes("worktree_remove") && expr.next > i + 1) {
+            forceWorktree = true
+          }
+        }
+      }
+
+      // Non-literal `tools.*` access: require direct dot-chain `tools.<ns>.<tool>(...)` calls.
+      if (
+        isId(cur, "tools") &&
+        !isPunct(prev, ".") &&
+        !isPunct(prev, "?.") &&
+        !((isPunct(prev, "{") || isPunct(prev, ",")) && isPunct(next, ":"))
+      ) {
+        let j = i + 1
+        const segs: string[] = []
+        while ((isPunct(toks[j], ".") || isPunct(toks[j], "?.")) && toks[j + 1]?.kind === "id") {
+          segs.push(toks[j + 1]!.value)
+          j += 2
+        }
+        if (isPunct(toks[j], "[")) {
+          const { inner, after } = sliceInside(toks, j, "[", "]")
+          const evalKey = evalStringExpr(inner, 0, constStrs, constNums)
+          if (evalKey?.value === "worktree_remove") forceWorktree = true
+          const singleLitStr = inner.length === 1 && inner[0]?.kind === "str"
+          if (!singleLitStr || callParenIndex(toks, after) < 0) {
+            opaqueTools = OPAQUE_TOOLS_MSG
+          }
+        } else if (!(segs.length >= 2 && callParenIndex(toks, j) >= 0)) {
+          opaqueTools = OPAQUE_TOOLS_MSG
+          if (segs.includes("worktree_remove")) forceWorktree = true
+        }
+      }
+
+      // Non-call reference to `worktree_remove` (aliasing, destructuring, `.call`, etc.) fails closed.
+      if (isId(cur, "worktree_remove") && callParenIndex(toks, i + 1) < 0) {
+        forceWorktree = true
+      }
+      if (cur.kind === "str" && cur.value === "worktree_remove") {
+        const directBracketCall = isPunct(prev, "[") && isPunct(next, "]") && callParenIndex(toks, i + 2) >= 0
+        const inSearchCall = isId(toks[i - 2], "search") && isPunct(prev, "(")
+        if (!directBracketCall && !inSearchCall) forceWorktree = true
       }
 
       // 1) Object literal keys: `command: "..."` (and shorthand `{ command }`) and nested `code: "..."` (e.g. automation action type "code").
@@ -457,26 +594,28 @@ export function inspectExecute(code: string, depth = 0): { commands: string[]; f
         const key = cur.kind === "id" || cur.kind === "str" ? cur.value : null
         if (key === "command") {
           if (isPunct(next, ":")) {
-            const expr = evalStringExpr(toks, i + 2, constStrs)
+            const expr = evalStringExpr(toks, i + 2, constStrs, constNums)
             if (expr) addCmd(expr.value)
           } else if (cur.kind === "id" && (!next || isPunct(next, ",") || isPunct(next, "}")) && constStrs.has("command")) {
             addCmd(constStrs.get("command")!)
           }
         } else if (key === "code" && depth < 2) {
           let nested: string | null = null
-          if (isPunct(next, ":")) nested = evalStringExpr(toks, i + 2, constStrs)?.value ?? null
+          if (isPunct(next, ":")) nested = evalStringExpr(toks, i + 2, constStrs, constNums)?.value ?? null
           else if (cur.kind === "id" && (!next || isPunct(next, ",") || isPunct(next, "}")) && constStrs.has("code")) nested = constStrs.get("code")!
           if (nested) {
             const inner = inspectExecute(nested, depth + 1)
             for (const c of inner.commands) addCmd(c)
             if (inner.forceWorktree) forceWorktree = true
+            if (inner.pagePort) pagePort = true
+            if (inner.opaqueTools && !opaqueTools) opaqueTools = inner.opaqueTools
           }
         }
       }
 
       // 2) Tagged template shell call: `` $`...` `` / `` Bun.$`...` ``
       if (isId(cur, "$") && (next?.kind === "tpl" || next?.kind === "str")) {
-        addCmd(next.kind === "str" ? next.value : renderTpl(next.parts, constStrs))
+        addCmd(next.kind === "str" ? next.value : renderTpl(next.parts, constStrs, constNums))
       }
 
       // 3) Call name via identifier or bracket string (`tools.shell(...)`, `tools["shell"](...)`, `worktree_remove(...)`)
@@ -496,6 +635,20 @@ export function inspectExecute(code: string, depth = 0): { commands: string[]; f
       const paren = callParenIndex(toks, afterName)
       if (paren < 0) continue
 
+      if (NET_CALL_NAMES.has(callName)) {
+        const { inner } = sliceInside(toks, paren, "(", ")")
+        const args = splitTopArgs(inner)
+        const a0 = args[0]
+        if (a0 && a0.length) {
+          const resolved = evalStringExpr(a0, 0, constStrs, constNums)
+          if (resolved && resolved.next === a0.length && !resolved.value.includes("$VAR")) {
+            noteText(resolved.value)
+          } else if (hasLoopback) {
+            pagePort = true
+          }
+        }
+      }
+
       const isShellCall =
         SHELL_CALLS.has(callName) ||
         (callName === "exec" && (!isPunct(prev, ".") && !isPunct(prev, "?.") || (receiver?.kind === "id" && EXEC_RECEIVERS.has(receiver.value))))
@@ -503,7 +656,7 @@ export function inspectExecute(code: string, depth = 0): { commands: string[]; f
         const { inner } = sliceInside(toks, paren, "(", ")")
         const args = splitTopArgs(inner)
         if (args.length) {
-          const a0 = evalStringExpr(args[0]!, 0, constStrs)
+          const a0 = evalStringExpr(args[0]!, 0, constStrs, constNums)
           if (a0) {
             const a1 = args[1] ? evalStringArray(args[1], 0, constStrs) : null
             addCmd(a1 ? joinArgv([a0.value, ...a1.items]) : a0.value)
@@ -517,17 +670,18 @@ export function inspectExecute(code: string, depth = 0): { commands: string[]; f
       if (callName === "worktree_remove") {
         const { inner } = sliceInside(toks, paren, "(", ")")
         const args = splitTopArgs(inner)
-        for (const arg of args) {
-          if (arg.length === 1 && arg[0]?.kind === "id" && forceObjs.has(arg[0].value)) forceWorktree = true
-          else if (objectHasForceTrue(arg, constBools, forceObjs)) forceWorktree = true
-        }
+        if (!isSafeWorktreeRemoveArgs(args)) forceWorktree = true
       }
     }
   }
 
   collectBindings(tokens)
   scan(tokens)
-  return { commands, forceWorktree }
+  if (hasLoopback && hasDashboardPort) pagePort = true
+  const out: ExecuteInspection = { commands, forceWorktree }
+  if (pagePort) out.pagePort = true
+  if (opaqueTools) out.opaqueTools = opaqueTools
+  return out
 }
 
 export function guardExecute(env: Env): Out | null {
@@ -543,16 +697,24 @@ export function guardExecute(env: Env): Out | null {
   }
   const portDeny = note(guardPagePort({ ...env, ev: { ...env.ev, toolName: "mcp:browse:eval", input: { code } } }))
   if (portDeny) return portDeny
-  const { commands, forceWorktree } = inspectExecute(code)
+  const { commands, forceWorktree, pagePort, opaqueTools } = inspectExecute(code)
+  if (pagePort) {
+    const denied = note(hit(env, "page-port", PAGE_PORT_MSG))
+    if (denied) return denied
+  }
   for (const command of commands) {
     const shellEnv: Env = { ...env, ev: { ...env.ev, toolName: "shell", input: { command, cwd: env.ev.cwd } } }
-    for (const guard of [guardShell, guardPagePort, guardPush, guardPrBody, guardWorktree]) {
+    for (const guard of [guardShell, guardPagePort, guardPush, guardPrBody, guardWorktree, guardEgress]) {
       const denied = note(guard(shellEnv))
       if (denied) return denied
     }
   }
   if (forceWorktree) {
     const denied = note(hit(env, "destructive-git", FORCE_WORKTREE_MSG))
+    if (denied) return denied
+  }
+  if (opaqueTools) {
+    const denied = note(hit(env, "opaque-exec", opaqueTools))
     if (denied) return denied
   }
   return advised

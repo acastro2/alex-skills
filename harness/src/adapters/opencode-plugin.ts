@@ -358,16 +358,43 @@ export default {
       try {
         d = await ask("tool.before", { sessionID: e.sessionID, tool: e.tool, input })
       } catch {
+        await syncCurrent()
         if (e.tool === "execute" && typeof input.code === "string" && input.code.trim()) {
-          await syncCurrent()
-          const { commands, forceWorktree } = activeInspectExecute(input.code)
+          const portMsg = await activeFailureCheck({ tool: "browse", toolName: "mcp:browse:eval", input: { code: input.code }, cwd })
+          if (portMsg !== null) throw new Error(portMsg)
+          const { commands, forceWorktree, pagePort, opaqueTools } = activeInspectExecute(input.code)
+          if (pagePort) throw new Error("The harness page is Alex's. Agents read state through the `harness_status` MCP tool.")
           for (const command of commands) {
             const msg = await activeFailureCheck({ tool: "shell", command, cwd })
             if (msg !== null) throw new Error(msg)
           }
           if (forceWorktree) throw new Error(FORCE_WORKTREE_MSG)
+          if (opaqueTools) throw new Error(opaqueTools)
+          return
         }
-        return // fail open: only the destructive shell rules fail closed, and they run in guardRawShell and evaluate
+        if (e.tool.startsWith("harness_")) {
+          const msg = await activeFailureCheck({ tool: "harness", toolName: `mcp:harness:${e.tool.slice("harness_".length)}`, input, cwd })
+          if (msg !== null) throw new Error(msg)
+          return
+        }
+        if (e.tool === "subagent" || e.tool === "subtask") {
+          const msg = await activeFailureCheck({ tool: "subagent", toolName: e.tool, input, cwd })
+          if (msg !== null) throw new Error(msg)
+          return
+        }
+        if (e.tool.startsWith("browse_")) {
+          const msg = await activeFailureCheck({ tool: "browse", toolName: `mcp:browse:${e.tool.slice("browse_".length)}`, input, cwd })
+          if (msg !== null) throw new Error(msg)
+          return
+        }
+        if (e.tool === "webfetch" || /fetch/i.test(e.tool)) {
+          const sep = e.tool.indexOf("_")
+          const toolName = e.tool === "webfetch" ? "webfetch" : sep > 0 ? `mcp:${e.tool.slice(0, sep)}:${e.tool.slice(sep + 1)}` : e.tool
+          const msg = await activeFailureCheck({ tool: "fetch", toolName, input, cwd })
+          if (msg !== null) throw new Error(msg)
+          return
+        }
+        return
       }
       // OpenCode cannot change the input here; a thrown error stops the call and the agent reads the message.
       if (d.outcome === "deny") throw new Error(d.message ?? "Blocked by the harness.")
