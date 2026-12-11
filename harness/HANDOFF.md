@@ -5,7 +5,8 @@ Updated: 2026-12-11, `main` `82df46a` (PRs #41, #44), applied live as `764db831`
 ## 2026-12-11: verify drops undeclared new test files (`verify-drops-new-tests`)
 
 - **What changed:** Unified `TEST_GLOBS` in `harness/src/proof/verify.ts` (re-exported by `harness/src/policies/worker.ts`) to match the `general` deny list in `~/.config/opencode/opencode.jsonc`. `verify()` now drops test files present at head but absent at base during worker re-runs unless declared in `testsIntended` (`TESTS-CHANGED:`). `summaryOf()` reports `Tests changed by worker:` (up to 5 paths) when non-empty and omits `VERIFIER_NEXT` for `docs only` bundles. `spawn.ts` contract text now states workers run tests freely and never write or edit test files.
-- **State:** Committed on branch `verify-drops-new-tests` (not pushed or applied live yet).
+- **State:** On `main` as `be7cf5b`, applied live (apply `01M9K7C063DXW12KWYBT56F031`). Live proof: a worker that added `tests/test_cheat.py` through shell got verdict red (bundle `01M9K7KAEKRXP3S60A3D7WEVJG`) with `Tests changed by worker: tests/test_cheat.py`.
+- **Gotcha:** a worker contract needs a `WORKTREE:` line. Without it verify runs in the parent session's repo, and an acceptance `cd` into another repo runs the live files unprotected.
 
 ## 2026-12-11: security hardening is live
 
