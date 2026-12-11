@@ -243,7 +243,7 @@ describe("pushGate", () => {
   test("allows a green bundle to main", async () => {
     commit({ "b.txt": "b" })
     expect((await ver({ commands: ["test -f b.txt"] })).verdict).toBe("green")
-    expect(push("git push origin main")).toBeNull()
+    expect(push("git push origin HEAD:main")).toBeNull()
   })
 
   test("a later red does not hide an earlier green for the same commit", async () => {
@@ -252,7 +252,7 @@ describe("pushGate", () => {
     const red = await ver({ commands: ["exit 1"] }) // a worker's stale acceptance, same head
     expect(red.verdict).toBe("red")
     expect(red.headSha).toBe(g(repo, "rev-parse", "HEAD"))
-    expect(push("git push origin main")).toBeNull()
+    expect(push("git push origin HEAD:main")).toBeNull()
   })
 
   test("allows a .canon-only push with no bundle and denies mixed .canon + code", () => {
