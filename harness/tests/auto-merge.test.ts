@@ -242,7 +242,8 @@ test("Layer 1 hard rejections fall back to asking Alex without calling Jev", asy
   expect(nonAllow.needs_question).toBe(true)
   expect(judgeCalls).toBe(0)
   expect(otherCalls.some((a) => a[0] === "pr" && a[1] === "diff")).toBe(false)
-  expect(otherCalls.some((a) => a[0] === "pr" && a[1] === "view" && a.join(" ").includes("headRefOid"))).toBe(false)
+  // auto-merge's PR metadata read (isDraft,...); the approve_command head-SHA binding read is expected
+  expect(otherCalls.some((a) => a[0] === "pr" && a[1] === "view" && a.join(" ").includes("isDraft"))).toBe(false)
 
   // 2. Sensitive paths
   const sensitivePaths = [
