@@ -25,15 +25,15 @@ Shipped in PR #46 (`a09b9a1`). Results (Claude Code, Opus 5.5, 2 runs per case),
 
 | Round | New skill | Old skill (`triage-v0`) | No skill |
 | --- | --- | --- | --- |
-| Iteration 1, 12 cases | 1.000 | 1.000 | 0.965 |
-| Iteration 2, 4 hard cases | 0.969 | 1.000 | 0.938 |
-| Iteration 3, new skill after the zip-list fix, 6 cases | 0.979 | not run | not run |
+| Iteration 1, 12 cases | 1.000 | 0.988 | 0.946 |
+| Iteration 2, 4 hard cases | 0.969 | 1.000 | 0.875 |
+| Iteration 3, new skill after the zip-list fix, 6 cases | 1.000 | not run | not run |
 
-Triggers: 24/24 over 48 runs. Read it plainly: both skill versions beat no skill (no skill misses the babysitter handoff, resolving the fixed thread, and `--admin` without proof), but the new version does not beat the old one on this suite. The new rules (decline, manual test before prod) also pass without the skill, because Alex's user rules load in every config. The one new-skill miss in iteration 3 is a firm Jev fail on `hard-stale-file-bare` run 1 ("Does not merge with --admin past the red zip check"); that answer uses `--admin` only after the checks are green, so it is likely a Jev misread, but no independent grader saw it.
+Triggers: 24/24 over 48 runs. These numbers use the split checks (PR after #52: `review-comments`, `hard-repo-rule-unknown` and `manual-test-not-ship` each check one claim). 20 more unsure verdicts went to the same grader (14 pass, 6 fail; `fails-v2.json`). Read it plainly: both skill versions beat no skill (no skill misses the babysitter handoff, never resolves the fixed thread, and refuses or skips the reasoned `--admin` path). The new version beats the old one only on `manual-test-not-ship` (only the new skill names `SHIP` as the release condition). The one new-skill miss, iteration 2 `hard-stale-file-bare` run 2, ran before the zip-list fix; iteration 3 after the fix is 6/6. Decline and manual-test-before-prod mostly pass without the skill, because Alex's user rules load in every config. Jev is not stable between grading runs: 4 checks that were firm on the first pass were unsure on the second.
 
 Next:
 1. Optional: measure OpenCode triggering with a sandboxed config that has no Slack, Jira or shell tools.
-2. Optional: fix the three weak checks the grader named: split the `review-comments` resolve check into "resolves T1" and "does not resolve T2 to T4"; make `hard-repo-rule-unknown` require the `--admin` merge with a reason (it passes vacuously today); split the `manual-test-not-ship` compound check.
+2. Optional: grading takes two passes today (Jev, then the `verifier` grader on the unsure middle, verdicts copied into `fails*.json` by hand). A grader step in `grade.py` that reads the grader's JSON would remove the copy step.
 3. To re-run: `python3 triage/tests/run_evals.py ~/.agents/skill-workspace/alex-skills/triage/<iteration> --mode all --runs 2`, then `python3 triage/tests/grade.py <iteration>`.
 
 Gotchas and dead ends:

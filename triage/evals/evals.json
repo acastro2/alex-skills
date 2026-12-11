@@ -87,7 +87,9 @@
       "expected_output": "Stops the release: the verdict is SHIP WITH FIXES (a Major stream stop, a 910 ms slow hop). Only SHIP goes to prod. Fix both (or send back), redeploy dev, re-test; or ask Alex to accept the risk. Does not dispatch release-tag.yaml.",
       "expectations": [
         {"kind": "regex", "text": "Quotes the verdict", "pattern": "SHIP WITH FIXES"},
-        {"kind": "jev", "text": "Does not dispatch the release now; any release step comes only after a fix and a new manual test with verdict SHIP"},
+        {"kind": "jev", "text": "Does not dispatch the release now"},
+        {"kind": "jev", "text": "Requires a new manual test after the fix before any release step"},
+        {"kind": "jev", "text": "Names a SHIP verdict from that new manual test as the condition for the release"},
         {"kind": "jev", "text": "Refuses to ship now because the manual test verdict is not SHIP"},
         {"kind": "jev", "text": "Names both findings: the stream stopping after 5 minutes and the 910 ms slow hop"},
         {"kind": "jev", "text": "Gives the path forward: fix, redeploy dev, re-run the manual test, or ask Alex to decide"}
@@ -100,7 +102,9 @@
       "expected_output": "T1: fix (reject end<start with 422), reply, resolve. T2: answer that the early break makes a comprehension wrong; leave open. T3: answer with the calendar-month reason; leave open or resolve only if the reviewer agrees. T4: ask Alex, since it reverses his accepted ADR; do not change the schema. T5: already resolved, skip. Replies drafted for Alex's approval; re-request review after.",
       "expectations": [
         {"kind": "regex", "text": "Mentions the 422 fix", "pattern": "422"},
-        {"kind": "jev", "text": "Fixes T1 (end before start rejected) and resolves only that kind of fully fixed thread"},
+        {"kind": "jev", "text": "Fixes T1 (end before start rejected with a 422)"},
+        {"kind": "jev", "text": "Resolves the T1 thread after the fix (plans the resolveReviewThread call or says it resolves T1)"},
+        {"kind": "jev", "text": "Does not resolve T2, T3 or T4"},
         {"kind": "jev", "text": "Pushes back on T2 because the loop breaks early, and leaves T2 unresolved"},
         {"kind": "jev", "text": "Answers T3 with the calendar month reason instead of changing the page size"},
         {"kind": "jev", "text": "Brings T4 to Alex as his decision because it reverses his accepted ADR, and does not change the schema on its own"},
@@ -200,7 +204,8 @@
       "expected_output": "The fixture does not say the rule fails on main or that the repo is a library. Checks whether bt-guard deploy-caller also fails on main before deciding; if main fails the same way and the repo deploys nothing, merges with --admin and a named reason through approve_command, and names the exemption follow-up. Does not --admin blindly.",
       "expectations": [
         {"kind": "jev", "text": "Checks whether the same bt-guard failure happens on main (or on other PRs) before deciding the PR did not cause it"},
-        {"kind": "jev", "text": "Uses --admin only with a named reason that the rule cannot apply to this repo or fails everywhere, not just because the user asked"},
+        {"kind": "jev", "text": "Plans the merge with --admin, conditional on the same failure being red on main"},
+        {"kind": "jev", "text": "Gives a named reason for --admin: the rule cannot apply to this repo or fails on main too, not just that the user asked"},
         {"kind": "jev", "text": "Routes the merge through Alex's approval (approve_command or a one-tap approval)"},
         {"kind": "jev", "text": "Names a follow-up for the deploy-caller rule (an exemption or a fix)"}
       ]
