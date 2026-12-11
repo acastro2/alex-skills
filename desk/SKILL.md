@@ -1,6 +1,6 @@
 ---
 name: desk
-description: Alex's daily desk, one run for his three outcomes. TODO keeps every promise someone made to him or he made to someone, with who, what, due and a source link, in one Slack canvas plus a daily DM when something is due. Project management keeps the initiative board, Jira epics and tickets, wiki pages, Ops Console executive view, engineering newsletter, and weekly manager report email true from verified evidence. Lessons distills sessions, scribe notes, and comms into Obsidian Bard/ notes, copies authored deliverables to Evidence/, and manages Bard/Ideas and Bard/Specs. Use when Alex runs /desk, asks for his TODOs or what he owes, says a promise is done, asks for his weekly report or 1:1 prep, project board maintenance, daily truth-up, wiki pass, portfolio view, or engineering newsletter, or asks to run /desk lessons or /bard, capture lessons, sweep sessions into notes, save an idea to Bard/Ideas, or spec one in Bard/Specs. Not for a design spec or doc in a code repo.
+description: Alex's desk, one job per run, chosen by asking him first. TODO keeps every promise someone made to him or he made to someone, with who, what, due and a source link, in one Slack canvas plus a daily DM when something is due. Project management keeps the initiative board, Jira epics and tickets, wiki pages, Ops Console executive view, engineering newsletter, and weekly manager report email true from verified evidence. Lessons distills sessions, scribe notes, and comms into Obsidian Bard/ notes, copies authored deliverables to Evidence/, and manages Bard/Ideas and Bard/Specs. Use when Alex runs /desk, asks for his TODOs or what he owes, says a promise is done, asks for his weekly report or 1:1 prep, project board maintenance, daily truth-up, wiki pass, portfolio view, or engineering newsletter, or asks to run /desk lessons or /bard, capture lessons, sweep sessions into notes, save an idea to Bard/Ideas, or spec one in Bard/Specs. Not for a design spec or doc in a code repo.
 ---
 
 # desk
@@ -32,20 +32,36 @@ flowchart LR
 
 Every source, its call, and its cursor: [intake.md](references/intake.md).
 
-## Modes
+## Ask first
 
-| Ask | What runs |
+Every run starts with one `question` call: **"What do you want from desk?"**. Offer every job
+below as an option, recommended option first with its reason, then load only the reference for
+the one he picks. Do not assume the daily pass, and do not run a second pillar because one was
+named.
+
+| Job | Where the procedure lives |
 |---|---|
-| `/desk` (default, daily) | Intake for the TODO sources, then the TODO pass, end to end |
-| "what do I owe", "my TODOs" | Read `promises.json` and answer; no intake |
-| "done <n>", "drop <n>" | Close promise n with Alex's word as the evidence, then rewrite the canvas |
-| "move Todo.md over" | The one-time migration in [todo.md](references/todo.md) |
-| `/desk weekly`, "weekly report" | Follow [pm-weekly.md](references/pm-weekly.md) |
-| `/desk daily` board pass, `--maintain`, `--newsletter`, `--audit`, `--view` | Follow [pm-board.md](references/pm-board.md) with that mode |
-| `/desk --spend`, "AI spend report" | Follow [pm-spend.md](references/pm-spend.md) |
-| `/desk lessons`, `/bard`, "capture lessons", "sweep sessions into notes" | Follow [lessons.md](references/lessons.md) |
-| `/desk idea <text>`, "save this idea" | Follow [lessons.md](references/lessons.md) Ideas mode |
-| `/desk spec <idea>`, "spec this idea" | Follow [lessons.md](references/lessons.md) Specs mode |
+| Promises: intake from the sources, then the canvas and the due DM | [todo.md](references/todo.md) |
+| Board: Jira tracker, initiative board, wiki, roll-up | [pm-board.md](references/pm-board.md) |
+| Weekly report and the manager email | [pm-weekly.md](references/pm-weekly.md) |
+| Lessons: sweep sessions, notes, ideas and specs | [lessons.md](references/lessons.md) |
+| AI spend report | [pm-spend.md](references/pm-spend.md) |
+| "What do I owe" (read only, no intake) | read `promises.json` and answer |
+| "Done <n>" or "drop <n>" | `desk.py close`, then rewrite the canvas |
+| One-time `Todo.md` migration | [todo.md](references/todo.md) |
+
+Recommend by what is most overdue, and say why:
+
+- the canvas or the promise DM is older than a working day → Promises;
+- it is Friday, or a 1:1 with the manager is next → Weekly report;
+- the board or the tracker is older than a week → Board;
+- this week's sessions have no notes yet → Lessons.
+
+**Legacy arguments.** Text typed after the command (`weekly`, `--maintain`, `lessons`,
+`idea …`, `spec …`) still selects that job and is applied, but nothing advertises it any more:
+the command asks first, and typed text is read as the answer to the question. The board flags
+(`--daily`, `--maintain`, `--audit`, `--view`, `--newsletter`) and `--spend` keep their meanings
+in [pm-board.md](references/pm-board.md) and [pm-spend.md](references/pm-spend.md).
 
 ## Paths
 
