@@ -165,8 +165,9 @@ async function pollPrs(db: Database, gh: Runner, send: Deliver, now: number): Pr
       const step = db
         .query(
           `select s.text from workstream_steps s join workstreams ws on ws.id = s.workstream_id
-           where ws.owner_session_id = ? and (s.state is null or s.state not in ('done', 'completed'))
-           order by s.position limit 1`,
+           where ws.owner_session_id = ? and coalesce(ws.state, '') != 'done'
+             and (s.state is null or s.state not in ('done', 'completed'))
+           order by ws.updated_at desc, ws.id desc, s.position, s.id limit 1`,
         )
         .get(w.session_id) as { text: string } | null
       next = step?.text ?? null

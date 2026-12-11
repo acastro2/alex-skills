@@ -306,11 +306,28 @@ export function workstreamUpdate(db: Database, a: WorkstreamUpdate) {
 }
 
 export function closeSessionWorkstreams(db: Database, session: string): string[] {
-  const rows = db
-    .query("select id from workstreams where owner_session_id = ? and coalesce(state, '') != 'done' order by updated_at, id")
-    .all(session) as { id: string }[]
-  for (const r of rows) workstreamUpdate(db, { session, workstreamId: r.id, state: "done" })
-  return rows.map((r) => r.id)
+  const { ids, repos } = db
+    .transaction(() => {
+      const rows = db
+        .query("select id, repo from workstreams where owner_session_id = ? and coalesce(state, '') != 'done' order by updated_at, id")
+        .all(session) as { id: string; repo: string | null }[]
+      if (!rows.length) return { ids: [] as string[], repos: new Set<string>() }
+      touch(db, session)
+      const now = Date.now()
+      const repos = new Set<string>()
+      for (const r of rows) {
+        db.query("update workstreams set state = 'done', updated_at = ? where id = ?").run(now, r.id)
+        db.query(
+          "update workstream_steps set state = 'done', done_at = ? where workstream_id = ? and (state is null or state not in ('done', 'completed'))",
+        ).run(now, r.id)
+        append(db, { session_id: session, event: "workstream.updated", data: { workstream_id: r.id, state: "done" } })
+        if (r.repo) repos.add(r.repo)
+      }
+      return { ids: rows.map((r) => r.id), repos }
+    })
+    .immediate()
+  for (const repo of repos) writeLive(db, repo)
+  return ids
 }
 
 export function keepProcess(
