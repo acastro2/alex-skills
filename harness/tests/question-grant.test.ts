@@ -201,7 +201,7 @@ test("(a) opencode client: approve_command #1 offers questions, question tool.af
       used_at: number | null
     }[]
     expect(tokens).toHaveLength(1)
-    expect(tokens[0]).toMatchObject({ kind: "merge", target: `cmd ${cmd}`, used_at: null })
+    expect(tokens[0]).toMatchObject({ kind: "merge", target: `cmd ${cmd} [sha:0123456789abcdef0123456789abcdef01234567]`, used_at: null }) // grant bound to the PR head seen at review
     expect(tokens[0]!.expires_at - (t0 + 1)).toBe(ELICIT_GRANT_TTL_MS)
 
     // Replaying the same answer against the same offer_id grants nothing.
@@ -315,7 +315,7 @@ test("(a2) claude-code client: approve_command #1 offers AskUserQuestion questio
       used_at: number | null
     }[]
     expect(tokens).toHaveLength(1)
-    expect(tokens[0]).toMatchObject({ kind: "merge", target: `cmd ${cmd}`, used_at: null })
+    expect(tokens[0]).toMatchObject({ kind: "merge", target: `cmd ${cmd} [sha:0123456789abcdef0123456789abcdef01234567]`, used_at: null }) // grant bound to the PR head seen at review
     expect(tokens[0]!.expires_at - (t0 + 1)).toBe(ELICIT_GRANT_TTL_MS)
 
     // Replaying the same answer against the same offer_id grants nothing.
