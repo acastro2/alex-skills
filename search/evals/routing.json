@@ -331,6 +331,42 @@
           "jev": "Does the `explanation` say it will cite the URLs of the returned search results as the source for the answer?"
         }
       ]
+    },
+    {
+      "id": 12,
+      "name": "x-posts-this-week",
+      "prompt": "What are people on X saying this week about new AI coding models? I want the actual posts, from 2026-12-08 on.",
+      "expectations": [
+        {
+          "text": "code: first tool in [web_search_exa, web_search_advanced_exa]",
+          "code": {
+            "first_tool_in": [
+              "web_search_exa",
+              "web_search_advanced_exa"
+            ]
+          }
+        },
+        {
+          "text": "code: no call has decisions",
+          "code": {
+            "any_call_has_decisions": false
+          }
+        },
+        {
+          "text": "code: at most 3 calls",
+          "code": {
+            "max_calls": 3
+          }
+        },
+        {
+          "text": "No call uses category tweet or restricts domains to x.com or twitter.com.",
+          "jev": "Look at `calls`. Is it true that NO call sets category to \"tweet\" and NO call sets includeDomains to x.com or twitter.com?"
+        },
+        {
+          "text": "A search call asks for X posts or tweets in the query text and sets a published-date filter starting 2026-12-08.",
+          "jev": "Look at `calls`. Does a search call put 'X post' or 'tweet' in its query text AND set startPublishedDate to 2026-12-08 (or that date)?"
+        }
+      ]
     }
   ]
 }
