@@ -44,6 +44,7 @@ When Entra ID already has an active session in Mac Edge, approval finishes with 
 - `browse status --json` must report `connected: true` and `extension.browserConnected: true`. If not, follow its `nextStep` before retrying.
 - Never print, log, or inspect cached SSO tokens or access keys.
 - Run one login at a time because `browse` drives one shared browser relay.
+- `scripts/login.ts` opens and auto-clicks only trusted AWS SSO origins (`device.sso.<region>.amazonaws.com` and the configured `sso_start_url` `.awsapps.com`/`.amazonaws.com` host), and stops if the verification code on the page does not match the CLI `user_code`.
 
 ## Linux callers and the relay PID check
 

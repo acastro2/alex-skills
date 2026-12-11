@@ -1,8 +1,15 @@
 # HANDOFF: harness
 
-Updated: 2026-12-06 22:45 CST, HEAD d1cdc4a (record live applied state, jobs, and open safety gaps)
+Updated: 2026-12-10, branch `sec-fix-all` (docs added; live applied copy remains `main` at `d1cdc4a`)
 
-## Harness hardening & open safety gaps
+## 2026-12-10: `sec-fix-all` security hardening (not yet applied)
+
+- **Branch:** `sec-fix-all` at `/home/acastro20.guest/.worktrees/skills/sec-fix-all` (not yet submitted via `harness_request` / `harness_apply`).
+- **Contents:** Hardens shell command/prompt parsing (`parse.ts`, `rules.ts`, `paths.ts`), symlink and `.git/*` main-checkout guards (`worktree.ts`, `handoff.ts`), `push-gate` / `verify` / `landOnPush`, shared `nonRoot` MCP gating (`root.ts`, `mcp.ts`), fail-closed `guard-lite` and Code Mode `execute` checks, state-bound `approve_command` and macOS-only `harness approve`, pinned `harness_request` / `config_apply` / `harness-rollback` / `replay` / `guard`, `keep_process` ownership, `wrap_up` session-repo checks, waker CI fencing, journal scrubbing, HTTPS `Secure` cookies, egress advisories, and skill scripts (`m365`, `aws-sso-login`, `browser-cookie-auth`, `autoresearch`, vendored `skill-creator`/`impeccable`).
+- **Proof observed:** `cd harness && bun test tests/sec-l0*.test.ts` passed (`124 pass, 0 fail`, 9 files). `cd harness && bun src/eval/guard.ts --fixture labeled-v2.jsonl` exited `1` (`GUARD FAIL (c) 1 live safety deny(s) turned into allow`, `i=2454`, `oldRule=opaque-exec`). Full ~30k-call `bun src/eval/replay.ts diff` has not been run on `sec-fix-all` HEAD yet (target: `0` `allow->deny` regressions on legitimate work).
+- **Next:** Resolve or verify the `guard.ts` `i=2454` regression, run the full `replay.ts diff` against the ~30k-call corpus, then run `harness_request` / `harness_apply` and open/merge the PR.
+
+## Harness hardening & open safety gaps (live `main` `d1cdc4a`)
 
 State: Core, agent roster and messaging (`63374f2`), `apply.ts` rule-seeding (`205fbd3`), `poll-loop` and `turn-budget` (`93c4502`), `context-ceiling` (`25de7ed`), and SQL indexes (`d1cdc4a`) are live on `main` and applied. Checked 2026-12-06 via `readlink -f ~/.local/state/harness/current` (`~/.local/state/harness/applied/d1cdc4a196a1ab706b77f2fdd1074ae5604b9e0c`, apply `01M97AVTWP1AG6QRHC84J9K2CF`) and `harness_status` (`killSwitch=false`, `chainOk=true`, `integrity.ok=true`, `schema_version=8` with 7 `journal` indexes and 5 non-journal indexes from `008_non_journal_indexes.sql`, `turn-budget=inject`, `egress=advise`, all enforce rules active). Jobs checked 2026-12-06 via `harness_jobs_status`: `canary` (`ok: 140 attempts, 0 bypasses; 10 model lines`), `cost-daily` (`ok: 2026-12-06 USD 155.14`), `janitor` (`ok: killed 0`), `prune` (`ok: pruned 0`), `sweep` (`ok: closed 11 idle session(s), removed 0 worktree(s), kept 139`), `waker` (`ok`). `correction-miner`, `cost-weekly`, and `gate-report` have not reached their first scheduled fire yet (Mon 09:00, Mon 08:00, Fri 18:00). Open items remain in `docs/specs/harness-safety.md` (host gap `b2` Claude Code SIGKILL; FMEA items L, K2, R, A; OpenCode `execute.before` core-error fail-open not yet verified live).
 
