@@ -27,6 +27,29 @@ Call the Exa MCP tools (the name prefix varies by host). Do not run `curl` there
 
 The MCP search tools have no `deep` type and no `outputSchema`; `agent_run` takes `outputSchema`. For one answer built from several sources, or for structured output, use [Exa Agent](exa-agent.md) at `low` effort.
 
+### X (Twitter) posts
+
+X moves fastest on AI news: launches, model releases, and first reactions land there hours before a blog post. Exa returns X posts, but not through x.com (tested 2026-12-11):
+
+- Do not use `category: "tweet"`: Exa deprecated it (changelog 2026-07-23), and the MCP schema rejects it.
+- Do not use `includeDomains: ["x.com", "twitter.com"]`: it returned 0 results.
+- Do say it in the query: "X post (tweet) about <topic>". Results come through X mirrors (nitter instances, teapawt.org), with the author, the date, and often the replies.
+- For "this week", use `web_search_advanced_exa` with `startPublishedDate`. The date filter works on these mirror results.
+
+Example (returned 6 AI launch posts from the last 3 days):
+
+```json
+{
+  "query": "X post (tweet) about a new AI coding agent or model release",
+  "startPublishedDate": "2026-12-08",
+  "numResults": 6,
+  "enableHighlights": true,
+  "highlightsMaxCharacters": 200
+}
+```
+
+Cite the original post, not the mirror: rebuild it as `https://x.com/<handle>/status/<id>` from the mirror path. A post from the company's own account is a primary source for "they announced X". A benchmark number or a third-party claim in a post is a lead: confirm it at the source before you repeat it.
+
 ## Quick Start (cURL, no MCP)
 
 ### Basic search
