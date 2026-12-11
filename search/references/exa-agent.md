@@ -1,5 +1,11 @@
 # Exa Agent
 
+- [MCP usage](#in-claude-code-and-opencode-use-the-mcp) · [Plan the run first](#plan-the-run-first)
+- [Create a run](#create-a-run) · [Request controls](#request-controls) · [Choosing effort](#choosing-effort) · [Ultra](#ultra)
+- [Poll a run](#poll-a-run) · [`completed` does not mean correct](#completed-does-not-mean-correct) · [Read the citations](#read-the-citations)
+- [Continue a completed run](#continue-a-completed-run) · [Stream events](#stream-events) · [List, cancel, delete](#list-cancel-delete)
+- [Handle errors](#handle-errors) · [Zero Data Retention teams](#zero-data-retention-teams) · [Official references](#official-references)
+
 **The `curl` blocks below are for a host without the Exa MCP**, and for what each API field means. There, set up the key first: see **Exa authentication** in `../SKILL.md`.
 
 > **MCP hosts (Claude Code / OpenCode):** Most of this file is raw REST `curl` polling, streaming, and SSE docs for non-MCP hosts. On an MCP host, read only the MCP table, **Plan the run first**, **`completed` does not mean correct**, **Read the citations**, and **Zero Data Retention teams**—skip the `curl` blocks unless writing a bulk script.
@@ -22,10 +28,10 @@ Call the Exa MCP tool `agent_run` (the name prefix varies by host). Do not run `
 | `input.data`, `input.exclusion` | Rows to enrich, and entities to keep out |
 | `budget.maxCostDollars`, `budget.maxDurationSeconds` | Caps for `auto` and `ultra` only (duration: `ultra` only) |
 | `previousRunId` | Continue a completed run with its context |
-| `runId` | Check or keep waiting on a run that is still running. Never start a duplicate run |
+| `runId` | Optional on `agent_run` (without `query`), but prefer `agent_run_status` with `runId` to check a running run. Never start a duplicate run |
 | `dataSources`, `systemPrompt` | Exa Connect providers, and extra guidance for the agent |
 
-The MCP tool waits for the run and returns its output. A long run comes back still running: call `agent_run` again with its `runId`. The MCP has no stop call; to stop an `ultra` run early, set `budget.maxDurationSeconds` up front. The checks in **`completed` does not mean correct** below apply to MCP results too.
+The MCP tool waits for the run and returns its output. If `agent_run` comes back still `running`, poll with `agent_run_status` and the returned `runId` instead of calling `agent_run` again (never start a duplicate run). The MCP has no stop call; to stop an `ultra` run early, set `budget.maxDurationSeconds` up front. The checks in **`completed` does not mean correct** below apply to MCP results too.
 
 ## Plan the run first
 
@@ -118,14 +124,14 @@ curl -sS --fail-with-body -X POST "https://api.exa.ai/agent/runs" \
 - `systemPrompt`: Source preferences, novelty rules, and duplication rules. Behaviour guidance, not the question.
 - `outputSchema`: Validated JSON in `output.structured`. Use a top-level object. Supports JSON Schema draft-07, 2019-09, and 2020-12 through `$schema`, plus the `phone` format. Put `maxItems` on arrays so the worst-case cost is predictable.
 - `input.data` / `input.exclusion`: Rows to process, and entities to keep out.
-- `effort`: `minimal`, `low`, `medium`, `high`, `xhigh`, `auto`, or `max`. The default is `auto`. Set it on purpose — see the table below.
-- `budget.maxCostDollars`: Per-run ceiling, `$1` to `$100`. It applies only to the metered efforts: `auto`, `ultra`, and `max`. Sending it with a fixed effort does nothing. Defaults are `$5` for `auto` and `$20` for `max`, so only set it when you want a different cap.
+- `effort`: `minimal`, `low`, `medium`, `high`, `xhigh`, `auto`, or `ultra`. The default is `auto`. Set it on purpose — see the table below.
+- `budget.maxCostDollars`: Accepts `$1` to `$100`. For `auto` and `ultra`, caps total run cost (defaults: `$5` for `auto`, `$20` for `ultra`). For fixed efforts, caps contact-enrichment calls using the budget left after the fixed request price, without limiting research or reasoning steps (no default cap; an explicit cap must cover the fixed request price).
 - `dataSources`: Up to five Exa Connect providers. Self-serve IDs are `fiber`, `financial_datasets`, `similarweb`, `baselayer`, `affiliate`, `particle`, `jinko`, `polymarket` (prediction-market odds), and `macrobond` (macroeconomic and financial time series). Name the provider in the query *and* in the schema field description (`"description": "from Similarweb"`) or the agent will not call it.
 - `metadata`: String key-value pairs for your own tracking.
 
 ### Choosing effort
 
-Fixed efforts cost a flat price per request. `auto` and `max` are metered against their cap.
+Fixed efforts cost a flat price per request. `auto` and `ultra` are metered against their cap.
 
 | effort | price | use it for |
 | --- | --- | --- |
@@ -135,9 +141,9 @@ Fixed efforts cost a flat price per request. `auto` and `max` are metered agains
 | `high` | $0.50 | larger schemas, stricter completeness |
 | `xhigh` | $1.00 | complex schemas, many fields, hard verification |
 | `auto` | metered, $5 cap | list building and any task whose scope you cannot predict |
-| `max` | metered, $20 cap | beta — biggest list builds and deepest multi-source research |
+| `ultra` | metered, $20 cap | largest list builds and deepest multi-source research |
 
-Search calls add `$0.005` each, contact enrichment adds `$0.02` per email and `$0.07` per phone number, and Connect providers bill per call. Read the real number from `costDollars` after the run.
+Metered runs (`auto`, `ultra`) bill actual usage up to their cap: `$0.10` per Agent Compute Unit (ACU) and `$0.005` per search call. Contact enrichment bills `$0.02` per email and `$0.07` per phone number, and Connect providers bill per call. Read the real number from `costDollars` after the run.
 
 ### Ultra
 
@@ -149,20 +155,6 @@ curl -sS --fail-with-body -X POST "https://api.exa.ai/agent/runs" \
   -H "x-api-key: $EXA_API_KEY" \
   --data "$(jq -n '{query: "...", effort: "ultra", budget: {maxCostDollars: 20, maxDurationSeconds: 3600}}')" | jq -r '.id'
 ```
-
-The `max` effort below predates `ultra`. Exa's API reference still documents it, but the MCP `agent_run` tool lists only `ultra`, so prefer `ultra`.
-
-`max` is public beta and needs an extra header, so it fails as a plain `effort` value:
-
-```bash
-curl -sS --fail-with-body -X POST "https://api.exa.ai/agent/runs" \
-  -H "Content-Type: application/json" \
-  -H "Exa-Beta: agent-max-effort-2026-07-27" \
-  -H "x-api-key: $EXA_API_KEY" \
-  --data "$(jq -n '{query: "...", effort: "max"}')"
-```
-
-The beta token is dated and Exa can change it. If a `max` run returns `INVALID_REQUEST`, check the current token in the Agent overview docs before debugging anything else.
 
 ## Poll a run
 
@@ -229,8 +221,8 @@ RUN_JSON="$(curl -sS --fail-with-body "https://api.exa.ai/agent/runs/$RUN_ID" \
 
 jq -r '
   "stopReason=\(.stopReason)",
-  (if .stopReason == "budget_reached"
-   then "WARNING: hit the spend cap - the result set is probably short"
+  (if .stopReason != "schema_satisfied"
+   then "WARNING: stopped with \(.stopReason) - the result set may be incomplete"
    else empty end),
   ([.output.structured | paths(. == null) | map(tostring) | join(".")] as $n
    | if ($n | length) > 0
@@ -239,7 +231,7 @@ jq -r '
 ' <<<"$RUN_JSON"
 ```
 
-The four stop reasons are `schema_satisfied`, `budget_reached`, `error`, and `cancelled`.
+Documented stop reasons are `schema_satisfied`, `budget_reached`, `time_limit_reached`, `iteration_limit_reached`, `token_limit_reached`, `stopped`, `error`, and `cancelled` (open enum — accept unrecognized values). Every reason except `error` and `cancelled` ends with `status: "completed"`.
 
 ### Check coverage before you report
 
@@ -397,7 +389,7 @@ Do not quietly swap Agent work for a plain search after an Agent error. Fix the 
 
 ## Zero Data Retention teams
 
-If ZDR is enabled for the team, three things in this skill stop working: `previousRunId` is rejected, events are not stored so replay returns nothing, and a create call with `dataSources` returns `400`. Consume ZDR output from the live SSE stream, or poll within ten minutes of completion — after that the result is deleted.
+If ZDR is enabled for the team, three limits apply: `previousRunId` returns `400`, events are not stored so replay returns nothing, and `dataSources` allows only ZDR-eligible Exa Connect providers (`fiber`, `baselayer`, `macrobond`, `jinko`; any other provider returns `400`). Consume ZDR output from the live SSE stream, or poll within ten minutes of completion — after that the result is deleted.
 
 ## Official references
 

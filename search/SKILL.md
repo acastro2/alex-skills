@@ -1,6 +1,6 @@
 ---
 name: search
-description: "Search and research the public web and current library or API docs instead of answering from memory. Use Context7 for library, framework, SDK, CLI, and cloud-service docs; use Exa for web search, page extraction, and multi-step research agents. Trigger on any request to search, research, look up, find, source, or verify a public fact or a current version: API syntax, configuration, version migrations, setup and library-specific debugging; finding pages, news, companies, people, papers, or products; reading and extracting known URLs; and research that needs more than one search, such as building a list from open-ended criteria, enriching rows with new fields, a sourced answer with citations, or a research write-up captured as a cited Markdown file. Use it whenever a public fact may have changed since training or the user needs a public source, even when they never say search or research."
+description: "Search and research the public web and current library or API docs instead of answering from memory. Use Context7 for library, framework, SDK, CLI, and cloud-service docs; use Exa for web search, page extraction, and multi-step research agents. Trigger on any request to search, research, look up, find, source, or verify a public fact or a current version: API syntax, configuration, version migrations, setup and library-specific debugging; finding pages, news, companies, people, papers, or products; reading and extracting known URLs; typed yes/no, pick, or score on a public company, person, or fact from web results (Exa Decisions; jev for local evidence); and research that needs more than one search, such as building a list from open-ended criteria, enriching rows with new fields, a sourced answer with citations, or a research write-up captured as a cited Markdown file. Use it whenever a public fact may have changed since training or the user needs a public source, even when they never say search or research."
 ---
 
 # Search
@@ -49,11 +49,11 @@ graph TD
   C7 -->|no entry| S
   D -->|no| U{Have the URLs?}
   U -->|yes, read them| CT[Exa Contents]
-  U -->|no| A{List, table, hops, citations, follow-up?}
-  A -->|yes| AG[Exa Agent]
-  A -->|no| J{Yes/no, pick, or score about one entity or fact?}
+  U -->|no| J{Yes/no, pick, or score about one entity or fact?}
   J -->|yes| ED[Exa Decisions]
-  J -->|no| S[Exa Search]
+  J -->|no| A{List, table, hops, multi-fact citations, follow-up?}
+  A -->|yes| AG[Exa Agent]
+  A -->|no| S[Exa Search]
   S --> E{Third search, same question?}
   E -->|yes| AG
 ```
@@ -62,15 +62,15 @@ Walk it in order. The first match wins. **Load ONLY the matched reference(s); sk
 
 1. **Docs for a library, framework, SDK, CLI, or cloud service?** Use [Context7](references/context7.md). Its snippets are versioned; the web is full of old answers. If Context7 has no entry for it, or the question is about the library rather than its API (which library to pick, a release date, a deprecation notice), go to Exa Search.
 2. **You already have the URLs and need their content?** Use [Exa Contents](references/exa-contents.md).
-3. **Is the answer a list, a table, or several hops, or does it need a citation per fact, or is it a follow-up?** Use [Exa Agent](references/exa-agent.md). Any one of these is enough:
+3. **A yes/no, pick, or score about one named entity or fact?** Use [Exa Decisions](references/exa-decisions.md) (`web_search_advanced_exa` with `decisions`). Exa answers typed questions from the top search highlights at no charge beyond the search type's price.
+4. **Is the answer a list, a table, or several hops, or does it need a citation per fact, or is it a follow-up?** Use [Exa Agent](references/exa-agent.md). Any one of these is enough:
    - The answer is a **list** of things that match criteria: "find companies that...", "which vendors...", "all the papers on...".
    - The answer is a **table**: several fields per item, or rows the user gave you to fill in ("add the CEO and funding for each of these").
    - It needs **more than one hop**: find X, then find Y about each X.
-   - Each fact needs **its own citation**, or the output must match a schema.
+   - Each fact across several items or fields needs its own citation, or the output must match a custom JSON schema. For a yes/no, pick, or score about one entity, use Exa Decisions instead.
    - It is a **follow-up** on earlier research: "find ten more", "now add their pricing". Continue the earlier run with `previousRunId`. If that is rejected (teams with Zero Data Retention cannot use it), start a new run and pass the earlier results in `input.exclusion` or `input.data`.
    - You would need to **open more than about three pages** to answer well.
-4. **A yes/no, pick, or score about one named entity or fact?** Use [Exa Decisions](references/exa-decisions.md) (`web_search_advanced_exa` with `decisions`). Exa answers typed questions from the top search highlights at no charge beyond the search type's price.
-5. **Otherwise**, use [Exa Search](references/exa-search.md): a fact, a page, recent news, or one synthesized answer. When that one answer needs several sources: through the MCP, use Exa Agent with explicit `effort` (MCP defaults to `effort: low`; use `low` or `medium` for multi-source synthesis, and reserve `ultra`—which replaces beta `max`—for maximum completeness), because the MCP search has `auto` and `lite` (via `web_search_advanced_exa`), still no `deep` type; through the raw API, use `type: "deep"`. The line between the two: `deep` search returns one answer in prose; Agent returns one record per item, with fields and citations you can check.
+5. **Otherwise**, use [Exa Search](references/exa-search.md): a fact, a page, recent news, or one synthesized answer. When that one answer needs several sources: through the MCP, use Exa Agent with explicit `effort` (MCP defaults to `effort: low`; use `low` or `medium` for multi-source synthesis, and reserve `ultra` for maximum completeness), because the MCP search has `auto` and `lite` (via `web_search_advanced_exa`), still no `deep` type; through the raw API, use `type: "deep"`. The line between the two: `deep` search returns one answer in prose; Agent returns one record per item, with fields and citations you can check.
 6. **Escalate.** If you are about to run a third Exa Search for the same question, stop and start an Agent run with what you learned. A third search means the job has more than one step.
 
 ### Why an Exa Agent run beats a search loop
@@ -82,7 +82,7 @@ What it costs (from [exa-agent.md](references/exa-agent.md), last updated 2026-1
 - Research on one entity uses a fixed effort at a flat price: `low` USD 0.025, `medium` USD 0.10, up to `xhigh` USD 1.00.
 - Lists and any task whose size you cannot predict use `auto`, which is metered with a default cap of USD 5. Set `budget.maxCostDollars` on purpose, and put `maxItems` on arrays in the schema.
 - `ultra` is the highest effort, for large list builds and deep research: metered up to USD 20 by default, and it can run for hours. Use it only when the user asks for maximum completeness, and set `budget.maxDurationSeconds` (300 to 10800).
-- `minimal`, `high`, and the beta `max` tier exist too; `max` needs an extra `Exa-Beta` header. The full table is in [exa-agent.md](references/exa-agent.md).
+- `minimal` and `high` exist too. The full table is in [exa-agent.md](references/exa-agent.md).
 
 (Prices are written as USD because Claude Code replaces a dollar sign followed by a digit in this file with the skill's arguments.)
 
@@ -104,7 +104,7 @@ Why: in Claude Code the Bash sandbox blocks `api.exa.ai` (`curl` fails with "Cou
 | Web search | `web_search_exa` for plain search; `web_search_advanced_exa` for `type` (`auto`/`lite`), category/domain/date/text filters, highlights, summaries, freshness (`maxAgeHours`), subpages, or `decisions` | `curl` `POST /search` with a specific `type` or filters | No `deep` in MCP. For `deep`, use REST `POST /search`, or Exa Agent at `low` effort |
 | Typed answer about an entity | `web_search_advanced_exa` with `decisions` | `curl` `POST /search` with `decisions` | One subject per request; see [exa-decisions.md](references/exa-decisions.md) |
 | Read known URLs | Exa `web_fetch_exa` | `curl` `POST /contents` | |
-| Agent run | Exa `agent_run` | `curl` `POST /agent/runs` | The MCP defaults to `effort: low`, the API to `auto`: always set `effort`. Resume with `runId`; do not start a duplicate run |
+| Agent run | Exa `agent_run` (and `agent_run_status` to poll) | `curl` `POST /agent/runs` | The MCP defaults to `effort: low`, the API to `auto`: always set `effort`. Poll a running run with `agent_run_status` and `runId`; do not start a duplicate run |
 
 OpenCode's Exa MCP URL (`~/.config/opencode/opencode.jsonc`) is `https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa,web_search_advanced_exa,agent_tools`. An explicit `tools` list replaces the defaults, so it must name `agent_tools` too or `agent_run` and `agent_run_status` disappear. Claude Code's Exa config is on the Mac and was not checked; if `web_search_advanced_exa` is missing there, add the same `?tools=` list to its Exa MCP URL.
 

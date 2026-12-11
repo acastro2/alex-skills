@@ -1,5 +1,11 @@
 # Exa Search
 
+- [MCP usage](#in-claude-code-and-opencode-use-the-mcp) · [Quick Start (cURL)](#quick-start-curl-no-mcp) · [Endpoint](#endpoint)
+- [Parameters](#parameters) · [Core request parameters](#core-request-parameters) · [Content parameters](#content-parameters-nested-under-contents)
+- [Search Types](#search-types) · [Structured Output](#structured-output)
+- [Streaming](#streaming) · [Response Fields](#response-fields)
+- [Critical Pitfalls](#critical-pitfalls)
+
 **The `curl` blocks below are for a host without the Exa MCP**, and for what each API field means. There, set up the key first: see **Exa authentication** in `../SKILL.md`.
 
 > **MCP hosts (Claude Code / OpenCode):** Most of this file (everything after **In Claude Code and OpenCode: use the MCP**) is raw REST `curl` and `/search` field reference for non-MCP hosts. For routine `web_search_exa` calls on an MCP host, skip this file.
@@ -10,18 +16,16 @@ Use `POST https://api.exa.ai/search` for semantic web retrieval, ranked results,
 
 Call the Exa MCP tools (the name prefix varies by host). Do not run `curl` there: the Claude Code sandbox blocks `api.exa.ai`.
 
-In OpenCode (`~/.config/opencode/opencode.jsonc`), Exa's MCP URL is `https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa,web_search_advanced_exa,agent_tools`. Setting `?tools=` replaces the server defaults, so `agent_tools` must stay listed or `agent_run` and `agent_run_status` disappear. Claude Code's Exa config lives on the Mac and was not checked; if `web_search_advanced_exa` is missing there, use the same `?tools=` query string.
-
 | Need | MCP tool and parameters |
 | --- | --- |
 | A plain search | `web_search_exa`: `query` (describe the ideal page), `objective` (which pages should rank first and which facts to pull), `numResults` |
-| Filters | `web_search_advanced_exa`: `category` (use the six known categories: `company`, `people`, `news`, `publication`, `financial report`, `personal site`; avoid deprecated `pdf` and `github`), `includeDomains`, `excludeDomains`, `startPublishedDate`, `endPublishedDate`, `includeText`, `excludeText`, `userLocation`, `moderation`, `additionalQueries`, `numResults` |
-| Content in the results | `web_search_advanced_exa`: `enableHighlights` with `highlightsMaxCharacters` and `highlightsQuery`, `textMaxCharacters`, `contextMaxCharacters`, `enableSummary` with `summaryQuery`, `subpages`, `subpageTarget` (do not use deprecated `startCrawlDate`, `endCrawlDate`, `highlightsNumSentences`, `highlightsPerUrl`) |
+| Filters | `web_search_advanced_exa`: `category` (use the six known categories: `company`, `people`, `news`, `publication`, `financial report`, `personal site`; avoid deprecated `pdf` and `github`), `includeDomains`, `excludeDomains`, `startPublishedDate`, `endPublishedDate`, `userLocation`, `moderation`, `additionalQueries`, `numResults` (do not use deprecated `includeText`, `excludeText`, `startCrawlDate`, `endCrawlDate`) |
+| Content in the results | `web_search_advanced_exa`: `enableHighlights` with `highlightsMaxCharacters` and `highlightsQuery`, `textMaxCharacters`, `contextMaxCharacters`, `enableSummary` with `summaryQuery`, `subpages`, `subpageTarget` (do not use deprecated `highlightsNumSentences`, `highlightsPerUrl`) |
 | Freshness | `web_search_advanced_exa`: `maxAgeHours` (`0` always fetches fresh content), `livecrawlTimeout` |
 | Speed / `type` | `web_search_advanced_exa`: `type` (`auto` default, supports every parameter; `lite` cheap cached content supporting only `query`, `numResults`, `category`, `includeDomains`, `excludeDomains`, `startPublishedDate`, `endPublishedDate`, `userLocation`, `moderation`, `decisions`, `textMaxCharacters`, and highlights params; `fast` and `instant` are legacy, use `lite`). No `deep` in MCP |
 | Typed decisions | `web_search_advanced_exa`: `decisions`. See [Exa Decisions](exa-decisions.md). With `decisions`, results carry highlights instead of page text unless `textMaxCharacters`, `enableHighlights`, or `enableSummary` is set |
 
-The MCP has no `deep` search type and no `outputSchema`. For one answer built from several sources, or for structured output, use [Exa Agent](exa-agent.md) at `low` effort.
+The MCP search tools have no `deep` type and no `outputSchema`; `agent_run` takes `outputSchema`. For one answer built from several sources, or for structured output, use [Exa Agent](exa-agent.md) at `low` effort.
 
 ## Quick Start (cURL, no MCP)
 
@@ -119,15 +123,16 @@ Use this endpoint when the agent needs search results. If the agent already has 
 | `additionalQueries` | string[] | No | - | Extra query variants for deep-search variants. Use alongside the main `query`. |
 | `systemPrompt` | string | No | - | Instructions for synthesized output and deep-search planning, such as source preferences. |
 | `outputSchema` | object | No | - | JSON Schema controlling `output.content`. Adds synthesized output and grounding. |
+| `decisions` | object | No | - | Typed yes/no, choice, or score questions answered from the search results. See [Exa Decisions](exa-decisions.md). |
 | `stream` | boolean | No | `false` | If `true`, returns SSE instead of a single JSON response. |
 | `compliance` | string | No | - | Enterprise-only compliance mode, such as `hipaa`, when enabled for the account. |
 
-### Differences from the old advanced MCP tool
+### Deprecated filter fields
 
-The old MCP tool exposed fields that the current REST OpenAPI does not support:
+These fields exist in both the REST OpenAPI and MCP schemas, but are deprecated:
 
-- `startCrawlDate` and `endCrawlDate` are deprecated and ignored.
-- `includeText` and `excludeText` are not REST request fields. Put text constraints in the query. If they must be exact, request page text and filter the returned results locally.
+- `startCrawlDate` and `endCrawlDate` are deprecated and ignored (setting them adds an `IGNORED_FIELD` warning).
+- `includeText` and `excludeText` are deprecated and use approximate word-level matching. Put text constraints in `query`, or request page text and filter the returned results locally for exact matches.
 
 ### Content parameters nested under `contents`
 
@@ -270,7 +275,7 @@ curl -sS -N -X POST "https://api.exa.ai/search" \
   }'
 ```
 
-Treat streaming as SSE rather than JSON. Each `data:` frame contains an OpenAI-compatible chat completion chunk; read partial text from `choices[0].delta.content` and handle completion or error frames defensively.
+Treat streaming as SSE rather than JSON. Each `data:` frame is a `SearchStreamChunk` JSON object discriminated by `type`: `text-delta` (partial text in `delta`), `grounding`, `results`, `stream-reset`, `done` (final `output`, `decisions`, `searchTime`, `costDollars`), or `error` (`error.message`). The stream ends with `data: [DONE]`.
 
 ## Response Fields
 
