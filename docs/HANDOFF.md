@@ -10,6 +10,8 @@ Evals: `search/evals/routing.json` (11 cases), `run_routing.py`, `grade_routing.
 
 Do not: run `claude -p` evals without `--setting-sources project` (user hooks leak in and hide calls).
 
+skill-creator pass (2026-12-11): trigger evals `search/evals/run_triggers.py` (new 19/20, recall 0.90, precision 1.00; old 18/20). Benchmark and static viewer via `to_benchmark.py` (output in `~/.agents/skill-workspace/alex-skills/search/benchmark/`). Cursor-model routing via `run_routing_opencode.py`. Open gaps: Q5 still picks `jev` 1 in 3; Q7 library-docs never triggers `search`; 23 of 37 routing assertions do not tell versions apart.
+
 Next:
 1. Check Claude Code's Exa MCP URL on the Mac. If `web_search_advanced_exa` is missing there, add the same `?tools=` list.
 
