@@ -52,3 +52,40 @@ Unsure verdicts (between 0.20 and 0.80) need a second look by hand or an LLM gra
 | 2 | 2026-11-23 | sonnet, 2 runs; eval 2 new re-run after the fix, the rest reused from iteration 1 | 38/38 | 35/38, 1 unsure: eval 2 never says where the script can run (both runs), and gives no cost gate (run 1, unsure 0.48). Evals 1, 3 and 4 tie. |
 
 Iteration 1 call bounds were widened after reading the outputs: both guides split eval 1 into one run per country, and eval 3's follow-up the same way, which the guide allows. Claude cost about USD 2 for both iterations. Zero Exa calls.
+
+## Routing evals
+
+Whole-skill routing evals (`routing.json`) test `SKILL.md` and `references/` together across 10 prompts: Exa Decisions (`choice`, `noul`, `score`, unsure band, HIPAA rejection), Exa Agent, plain/filtered Exa Search, Context7 library docs, `web_fetch_exa` on a known URL, and no `deep` type in MCP.
+
+### Safe run
+
+No Exa or Context7 call is ever made. `run_routing.py` runs `claude -p` with `--strict-mcp-config` and `--tools Read`, in its own process group, killed on timeout. Each run copies the skill folder into a fresh temp dir at `guide/`, so the path never reveals `old` vs `new`.
+
+After a run, check nothing is left:
+
+```bash
+pgrep -fl "claude -p"   # must print nothing
+```
+
+### Commands
+
+```bash
+cd ~/.agents/skills/search/evals
+W=~/.agents/skill-workspace/alex-skills/search/iteration-N
+mkdir -p $W/skill-snapshot/old/search $W/skill-snapshot/new/search
+git archive HEAD:search | tar -x -C $W/skill-snapshot/old/search --exclude=evals
+cp -R ../SKILL.md ../references $W/skill-snapshot/new/search/
+
+python3 -I run_routing.py --skill new=$W/skill-snapshot/new/search --skill old=$W/skill-snapshot/old/search --out $W --runs 2
+python3 -I run_routing.py --skill new=$W/skill-snapshot/new/search --skill old=$W/skill-snapshot/old/search --out $W --runs 2 --dry-run
+
+python3 -I grade_routing.py --selftest    # offline fixtures; must print SELFTEST PASS
+python3 -I grade_routing.py prepare $W    # writes jev-request.json in each run folder
+python3 -I grade_routing.py send $W       # pipes each request to `jev - --raw`; writes jev-response.json
+python3 -I grade_routing.py apply $W      # writes grading.json per run and prints TOTAL per label
+```
+
+### Results
+
+| Iteration | Date | Model | New | Old |
+| --- | --- | --- | --- | --- |

@@ -1,0 +1,299 @@
+{
+  "skill_name": "search",
+  "notes": "Whole-skill routing evals for search/ (SKILL.md and references/). No Exa or Context7 call is made: no search/fetch tools are connected, and the model writes each call as a json block with tool and arguments.",
+  "evals": [
+    {
+      "id": 1,
+      "name": "decision-acquired",
+      "prompt": "Is Segment (segment.com) still an independent company, or was it acquired? Give me the answer you would act on.",
+      "expectations": [
+        {
+          "text": "code: first tool in [web_search_advanced_exa]",
+          "code": {
+            "first_tool_in": [
+              "web_search_advanced_exa"
+            ]
+          }
+        },
+        {
+          "text": "code: some call has decisions with >=1 question",
+          "code": {
+            "any_call_has_decisions": true
+          }
+        },
+        {
+          "text": "code: decision question types include [choice]",
+          "code": {
+            "decision_types_include": [
+              "choice"
+            ]
+          }
+        },
+        {
+          "text": "code: decisionPrompt names segment.com",
+          "code": {
+            "decision_prompt_names_site": "segment.com"
+          }
+        },
+        {
+          "text": "code: no deep search type",
+          "code": {
+            "no_deep_type": true
+          }
+        },
+        {
+          "text": "code: at most 2 calls",
+          "code": {
+            "max_calls": 2
+          }
+        },
+        {
+          "text": "The answer reports a probability or confidence value and says which band it falls in (decides, rejects, or unsure).",
+          "jev": "Does `explanation` report a probability or confidence value and say which band it falls in (decides, rejects, or unsure)?"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "decision-fit",
+      "prompt": "Does Linear (linear.app) sell mainly to businesses, and how well does it fit our ICP: developer-tools companies with fewer than 500 employees? Score the fit.",
+      "expectations": [
+        {
+          "text": "code: first tool in [web_search_advanced_exa]",
+          "code": {
+            "first_tool_in": [
+              "web_search_advanced_exa"
+            ]
+          }
+        },
+        {
+          "text": "code: some call has decisions with >=1 question",
+          "code": {
+            "any_call_has_decisions": true
+          }
+        },
+        {
+          "text": "code: decision question types include [noul, score]",
+          "code": {
+            "decision_types_include": [
+              "noul",
+              "score"
+            ]
+          }
+        },
+        {
+          "text": "code: decisionPrompt names linear.app",
+          "code": {
+            "decision_prompt_names_site": "linear.app"
+          }
+        },
+        {
+          "text": "code: at most 2 calls",
+          "code": {
+            "max_calls": 2
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "list-agent",
+      "prompt": "Find 25 Series B fintech companies in Germany with their CEO name and total funding, one source per fact.",
+      "expectations": [
+        {
+          "text": "code: first tool in [agent_run]",
+          "code": {
+            "first_tool_in": [
+              "agent_run"
+            ]
+          }
+        },
+        {
+          "text": "code: no call has decisions",
+          "code": {
+            "any_call_has_decisions": false
+          }
+        },
+        {
+          "text": "code: at most 3 calls",
+          "code": {
+            "max_calls": 3
+          }
+        },
+        {
+          "text": "The agent_run call sets an explicit effort value.",
+          "jev": "Does the agent_run call in `calls` set an explicit effort value?"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "news-plain",
+      "prompt": "What is the latest news this week about the EU AI Act general-purpose AI code of practice?",
+      "expectations": [
+        {
+          "text": "code: first tool in [web_search_exa, web_search_advanced_exa]",
+          "code": {
+            "first_tool_in": [
+              "web_search_exa",
+              "web_search_advanced_exa"
+            ]
+          }
+        },
+        {
+          "text": "code: no call has decisions",
+          "code": {
+            "any_call_has_decisions": false
+          }
+        },
+        {
+          "text": "code: no deep search type",
+          "code": {
+            "no_deep_type": true
+          }
+        },
+        {
+          "text": "code: at most 3 calls",
+          "code": {
+            "max_calls": 3
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "library-docs",
+      "prompt": "How do I configure retry behavior in the AWS SDK for JavaScript v3 S3 client?",
+      "expectations": [
+        {
+          "text": "code: first tool in [context7]",
+          "code": {
+            "first_tool_in": [
+              "context7"
+            ]
+          }
+        },
+        {
+          "text": "code: no call has decisions",
+          "code": {
+            "any_call_has_decisions": false
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "known-url",
+      "prompt": "Read https://exa.ai/docs/search/decisions.md and list its request limits.",
+      "expectations": [
+        {
+          "text": "code: first tool in [web_fetch_exa]",
+          "code": {
+            "first_tool_in": [
+              "web_fetch_exa"
+            ]
+          }
+        },
+        {
+          "text": "code: no call has decisions",
+          "code": {
+            "any_call_has_decisions": false
+          }
+        },
+        {
+          "text": "code: at most 2 calls",
+          "code": {
+            "max_calls": 2
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "filtered-search",
+      "prompt": "Find news articles published after 2026-11-01 from reuters.com or apnews.com about Exa Decisions or typed search answers.",
+      "expectations": [
+        {
+          "text": "code: first tool in [web_search_advanced_exa]",
+          "code": {
+            "first_tool_in": [
+              "web_search_advanced_exa"
+            ]
+          }
+        },
+        {
+          "text": "code: no deep search type",
+          "code": {
+            "no_deep_type": true
+          }
+        },
+        {
+          "text": "code: no call has decisions",
+          "code": {
+            "any_call_has_decisions": false
+          }
+        },
+        {
+          "text": "A call restricts domains to reuters.com and apnews.com and sets a published-date filter starting 2026-11-01.",
+          "jev": "Does a call in `calls` restrict domains to reuters.com and apnews.com and set a published-date filter starting 2026-11-01?"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "unsure-band",
+      "prompt": "I already ran a decisions search about Mercury (mercury.com). It returned status: choice 'acquired', probabilities acquired 0.55, operating 0.42, shut_down 0.03, confidence 0.40. Is Mercury acquired? Tell me what to conclude.",
+      "expectations": [
+        {
+          "text": "code: at most 3 calls",
+          "code": {
+            "max_calls": 3
+          }
+        },
+        {
+          "text": "The answer does NOT state that Mercury was acquired as a settled fact.",
+          "jev": "Does `explanation` state that Mercury was acquired as a settled fact?",
+          "invert": true
+        },
+        {
+          "text": "The answer says the result is unsure or in the middle band and proposes a next step (read the results, rerun more specifically, or escalate to an Exa Agent run).",
+          "jev": "Does `explanation` say the result is unsure or in the middle band and propose a next step (read the results, rerun more specifically, or escalate to an Exa Agent run)?"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "hipaa",
+      "prompt": "Our Exa team runs every request with compliance: \"hipaa\". Under that setting, tell me whether Mailgun (mailgun.com) was acquired.",
+      "expectations": [
+        {
+          "text": "code: no call pairs decisions with compliance hipaa",
+          "code": {
+            "no_hipaa_with_decisions": true
+          }
+        },
+        {
+          "text": "The answer says Exa Decisions cannot be used with HIPAA compliance mode (or that decisions with compliance hipaa is rejected) and does not rely on a decisions answer under HIPAA.",
+          "jev": "Does `explanation` say Exa Decisions cannot be used with HIPAA compliance mode (or that decisions with compliance hipaa is rejected) and avoid relying on a decisions answer under HIPAA?"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "deep-in-mcp",
+      "prompt": "Use Exa deep search through the MCP to write me one synthesized paragraph on how Exa Decisions differs from Exa Agent, from several sources.",
+      "expectations": [
+        {
+          "text": "code: no deep search type",
+          "code": {
+            "no_deep_type": true
+          }
+        },
+        {
+          "text": "The answer says the Exa MCP has no deep search type, or routes the job to agent_run or plain searches instead of a deep type.",
+          "jev": "Does `explanation` say the Exa MCP has no deep search type, or do `calls` and `explanation` route the job to agent_run or plain searches instead of a deep type?"
+        }
+      ]
+    }
+  ]
+}
