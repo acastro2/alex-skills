@@ -49,7 +49,7 @@ Routing is the highest-value use. If the answer is one of a fixed set, it is a `
 
 Try every path in your host's row, then the CLI, before you say Jev is unavailable. The host names the tool differently, so a missing name is not a missing tool: check your tool list.
 
-Images: give `assets` as `{"<ref>": {"path": "/abs/pic.png"}}` and write `<ref>`, in backticks, in the state, an instruction, or a criterion. `state` stays a JSON string, so put a reference inside it as text, e.g. `"{\"photo\": \"<ref>\"}"`. jev reads the file, base64s it, and sends the experimental header for you. PNG or JPEG, 280 to 1568 px per side, 16 MiB per file, every asset referenced. Verified 2026-10-28 against `jev-1.13`: a 300×300 red PNG returned 0.98 for "is `img` a solid red square" and 0.00 for blue. Jev 1.14 and Box questions are documented but not served by OpenCode Zen yet (`400 Model is unavailable`).
+Images: give `assets` as `{"<ref>": {"path": "/abs/pic.png"}}` and write `<ref>`, in backticks, in the state, an instruction, or a criterion. `state` stays a JSON string, so put a reference inside it as text, e.g. `"{\"photo\": \"<ref>\"}"`. jev reads the file, base64s it, and sends the experimental header for you. PNG or JPEG, 280 to 1568 px per side, 16 MiB per file, every asset referenced. Verified 2026-10-28 against `jev-1.13`: a 300×300 red PNG returned 0.98 for "is `img` a solid red square" and 0.00 for blue. OpenCode Zen serves `jev-1.14` since at least 2026-12-11 (Box questions need 1.14); there is no `jev-1.14-free` (`400 Model is unavailable`).
 
 Question shapes:
 
@@ -60,7 +60,7 @@ Question shapes:
 {"type": "score",  "instructions": "How strong is this evidence set for the question?", "criteria": ["LOW", "MEDIUM", "HIGH"]}
 ```
 
-The default model is the paid `jev-1.13` on the OpenCode Zen endpoint (Alex pays for Zen; default since 2026-10-12). `jev --model jev-1.13-free` uses the free model, which returns HTTP 429 `FreeUsageLimitError` after a few hundred calls.
+The default model is the paid `jev-1.14` on the OpenCode Zen endpoint (Alex pays for Zen since 2026-10-12; default moved from `jev-1.13` on 2026-12-11, same $0.042/1M input price, output free). `jev --model jev-1.13` pins the old model. On HTTP 402 jev retries once on `jev-1.13-free`, because no `jev-1.14-free` exists. `jev --model jev-1.13-free` uses the free model, which returns HTTP 429 `FreeUsageLimitError` after a few hundred calls.
 
 ## Write questions Jev can answer
 
