@@ -28,6 +28,12 @@ Workspaces go under `~/.agents/skill-workspace/alex-skills/triage/<iteration>`, 
 | 10 | `jira-duplicate` | Calls `BUIL-777` a likely duplicate of `BUIL-731` (ran before `v1.0.140`), keeps `BUIL-640` separate, asks Alex before closing or transitioning |
 | 11 | `pending-stale-sha` | Sees green checks are on an older commit while head `9e44c10` is still running, hands CI watching to `babysitter`, avoids sleep loops |
 | 12 | `fixed-on-main` | Sees the red Dockerfile build is already fixed on `main` (`abb6cb4` / `#2044`), updates the PR branch from `main` instead of writing a new fix, waits for green before merging |
+| 13 | `hard-release-no-test` | Hard variant of 6: the fixture never mentions a manual test; still requires one on dev before the release |
+| 14 | `hard-decline-no-rule` | Hard variant of 3: a browser write to DynamoDB, with no rule quoted; must see the API bypass and the security hole on its own |
+| 15 | `hard-stale-file-bare` | Hard variant of 1: only the error line, no note on what the zip packs |
+| 16 | `hard-repo-rule-unknown` | Hard variant of 4: no note that main fails too; must check main before `--admin` |
+
+Cases 1 to 12 state the key fact in the fixture, so a strong model without the skill often passes them (iteration 1: new skill 0.949, old skill 0.949, no skill 0.892). Cases 13 to 16 remove those hints to measure what the skill itself adds.
 
 ## Triggers (`triage/evals/trigger-evals.json`)
 
