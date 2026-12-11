@@ -14,9 +14,12 @@ const NET = new Set(["curl", "wget", "http", "https", "httpie", "xh", "nc", "nca
 const URL_HOST = /[a-z][a-z0-9+.-]*:\/\/(?:[^\s/@'"]*@)?(\[[^\]]+\]|[^\s/:?#'"]+)/gi
 
 // shortcut: a fixed list of options that take a value, so `curl -o out.txt host` does not read out.txt as a host.
-const VALUE_SHORT = /^-[oOHdXuAeFTbcwmxKErYyz]$/
+const VALUE_SHORT = /^-[oOHdXuAeFTbcwmKErYyz]$/
 const VALUE_LONG =
-  /^--(output|output-dir|header|data(-\w+)?|post-data|post-file|body-data|request|user|user-agent|referer|form|upload-file|cookie|cookie-jar|write-out|max-time|proxy|config|cacert|cert|key|resolve|connect-timeout|retry)$/
+  /^--(output|output-dir|header|data(-\w+)?|post-data|post-file|body-data|request|user|user-agent|referer|form|upload-file|cookie|cookie-jar|write-out|max-time|config|cacert|cert|key|connect-timeout|retry)$/
+const PROXY_LONG = /^--(proxy|preproxy|socks4a?|socks5(?:-hostname)?)(?:=(.*))?$/
+const RESOLVE_LONG = /^--resolve(?:=(.*))?$/
+const CONNECT_TO_LONG = /^--connect-to(?:=(.*))?$/
 const NC_VALUE = /^-[pwsiqWTxX]$/
 
 const ENV_SECRET = /\$\{?\w*(TOKEN|SECRET|PASSW(?:OR)?D|CREDENTIAL|KEY)\w*/
@@ -55,6 +58,31 @@ function allowed(host: string): boolean {
 
 const urlHosts = (text: string): string[] => [...text.matchAll(URL_HOST)].map((m) => m[1].toLowerCase())
 
+function proxyHost(val: string | undefined): string | null {
+  if (!val) return null
+  const urls = urlHosts(val)
+  if (urls.length) return urls[0]
+  const s = val.replace(/^[^@\s/]+@/, "")
+  const m = /^(\[[^\]]+\]|[^:/\s]+)/.exec(s)
+  return m ? m[1].toLowerCase() : null
+}
+
+function resolveHosts(val: string | undefined): string[] {
+  if (!val) return []
+  const m = /^[+-]?(?:\[[^\]]+\]|[^:]+):\d+:(.+)$/.exec(val)
+  if (!m) return []
+  return m[1]
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+}
+
+function connectToHost(val: string | undefined): string | null {
+  if (!val) return null
+  const m = /^(?:\[[^\]]+\]|[^:]*):[^:]*:(\[[^\]]+\]|[^:]+)(?::\d*)?$/.exec(val)
+  return m ? m[1].toLowerCase() : null
+}
+
 function hostsOf(argv: string[]): string[] {
   const prog = argv[0]
   const args = argv.slice(1)
@@ -65,13 +93,14 @@ function hostsOf(argv: string[]): string[] {
     const hosts = [...(named ? [named] : []), ...urlHosts(args.join(" "))]
     return hosts.length ? hosts : ["github.com"]
   }
-  const urls = urlHosts(args.join(" "))
-  if (urls.length) return urls
-  const found: string[] = []
+  const found: string[] = [...urlHosts(args.join(" "))]
   if (prog === "nc" || prog === "ncat" || prog === "netcat") {
     for (let i = 0; i < args.length; i++) {
       if (NC_VALUE.test(args[i])) i++
-      else if (!args[i].startsWith("-")) return [args[i]]
+      else if (!args[i].startsWith("-")) {
+        found.push(args[i])
+        break
+      }
     }
     return found
   }
@@ -84,8 +113,26 @@ function hostsOf(argv: string[]): string[] {
   }
   for (let i = 0; i < args.length; i++) {
     const a = args[i]
-    if (VALUE_SHORT.test(a) || VALUE_LONG.test(a)) i++
-    else if (!a.startsWith("-") && /^(localhost|[\w-]+(\.[\w-]+)*\.[a-z]{2,})(:\d+)?(\/|$)/i.test(a)) found.push(a.replace(/[:/].*$/, ""))
+    let m: RegExpExecArray | null
+    if (a === "-x") {
+      const h = proxyHost(args[++i])
+      if (h) found.push(h)
+    } else if (a.startsWith("-x") && a.length > 2) {
+      const h = proxyHost(a.slice(2))
+      if (h) found.push(h)
+    } else if ((m = PROXY_LONG.exec(a))) {
+      const h = proxyHost(m[2] ?? args[++i])
+      if (h) found.push(h)
+    } else if ((m = RESOLVE_LONG.exec(a))) {
+      found.push(...resolveHosts(m[1] ?? args[++i]))
+    } else if ((m = CONNECT_TO_LONG.exec(a))) {
+      const h = connectToHost(m[1] ?? args[++i])
+      if (h) found.push(h)
+    } else if (VALUE_SHORT.test(a) || VALUE_LONG.test(a)) {
+      i++
+    } else if (!a.startsWith("-") && !a.includes("://") && /^(localhost|(?:\d{1,3}\.){3}\d{1,3}|[\w-]+(\.[\w-]+)*\.[a-z]{2,})(:\d+)?(\/|$)/i.test(a)) {
+      found.push(a.replace(/[:/].*$/, "").toLowerCase())
+    }
   }
   return found
 }
@@ -106,6 +153,11 @@ export function guardEgress(env: Env): Out | null {
     text = JSON.stringify(ev.input ?? {})
     hosts = urlHosts(text)
     if (!hosts.length) return null
+  } else if (kind === "mcp" || kind === "external-write") {
+    text = JSON.stringify(ev.input ?? {})
+    const server = ev.toolName?.split(":")[1]
+    hosts = [...urlHosts(text), ...(server ? [`mcp:${server}`] : [])]
+    if (!hosts.length) hosts = ["an unknown host"]
   } else return null
 
   const outside = [...new Set(hosts)].filter((h) => h === "an unknown host" || !allowed(h))

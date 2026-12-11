@@ -69,7 +69,12 @@ export function createApp(opts: AppOptions): App {
   const { db } = opts;
   const clock = opts.clock ?? Date.now;
   const scheme = opts.scheme ?? "http";
-  const auth = new Auth(db, clock, opts.sharedPasskey ? (typeof opts.sharedPasskey === "string" ? opts.sharedPasskey : sharedPasskeyPath()) : null);
+  const auth = new Auth(
+    db,
+    clock,
+    opts.sharedPasskey ? (typeof opts.sharedPasskey === "string" ? opts.sharedPasskey : sharedPasskeyPath()) : null,
+    scheme === "https",
+  );
   const encoder = new TextEncoder();
 
   // One poller for every open stream. It runs only while a stream is open.

@@ -90,6 +90,7 @@ export class Auth {
     private db: Database,
     private clock: () => number = Date.now,
     private sharedFile: string | null = null,
+    private secure = false,
   ) {
     if (sharedFile) loadShared(db, sharedFile);
   }
@@ -152,8 +153,9 @@ export class Auth {
     }
   }
 
-  cookieHeader(t: string, maxAgeMs = SESSION_MAX_MS, req?: Request): string {
-    return `${cookieName(req)}=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(maxAgeMs / 1000)}`;
+  cookieHeader(t: string, maxAgeMs = SESSION_MAX_MS, req?: Request, secure = this.secure): string {
+    const isSecure = secure || (req ? new URL(req.url).protocol === "https:" : false);
+    return `${cookieName(req)}=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(maxAgeMs / 1000)}${isSecure ? "; Secure" : ""}`;
   }
 
   private put(c: Challenge): string {
