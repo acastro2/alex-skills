@@ -24,17 +24,29 @@ const NC_VALUE = /^-[pwsiqWTxX]$/
 
 const ENV_SECRET = /\$\{?\w*(TOKEN|SECRET|PASSW(?:OR)?D|CREDENTIAL|KEY)\w*/
 const AUTH_HEADER = /\bauthorization["']?\s*[:=]/i
+const BEARER_TOKEN = /\bBearer\s+(?:\$\{?\w+|\S{16,})/i
+const PEM_HEADER = /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/
 const DOTFILE_DATA = /(?:--(?:data(?:-binary|-raw|-ascii|-urlencode)?|form|post-file)|-d|-F)\s*=?\s*["']?(?:\w+=)?@(?:\S*\/)?\.[A-Za-z_][\w.-]*|(?:--upload-file|-T)\s*=?\s*["']?(?:\S*\/)?\.[A-Za-z_][\w.-]*/
 const TOKEN_PREFIX = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abp]-[\w-]{10,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})/
-const LONG_WORD = /[A-Za-z0-9_-]{40,}/g
+const ASSIGNED_SECRET =
+  /\b[A-Z0-9_]*(?:TOKEN|SECRET|PASSW(?:OR)?D|CREDENTIAL|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY)\b["']?\s*[:=]\s*["']?([A-Za-z0-9/+._-]{16,})["']?/gi
+const UUID_OR_SHA = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{40})$/i
+const PUBLIC_TLD =
+  "(?:com|org|net|io|dev|app|ai|co|gov|edu|mil|info|biz|me|us|uk|ca|de|fr|jp|br|au|in|eu|cloud|tools|site|xyz|tech|gg|sh|ly|to|cc|tv|pro|run|so|page|link|live|online|store|work|systems|services|network|digital|solutions|example|test|arpa)"
+const BARE_HOST = new RegExp(`^(?:localhost|(?:\\d{1,3}\\.){3}\\d{1,3}|[\\w-]+(?:\\.[\\w-]+)*\\.${PUBLIC_TLD})(?::\\d+)?(?:/|$)`, "i")
 
-function tokenLike(text: string): boolean {
-  if (TOKEN_PREFIX.test(text)) return true
-  for (const w of text.match(LONG_WORD) ?? []) {
-    // Mixed case plus a digit. A git hash (hex) or a lowercase slug is not a token.
-    if (/[a-z]/.test(w) && /[A-Z]/.test(w) && /\d/.test(w)) return true
+function hasAssignedSecret(text: string): boolean {
+  for (const m of text.matchAll(ASSIGNED_SECRET)) {
+    const v = m[1]
+    if (!v || v.startsWith("/") || UUID_OR_SHA.test(v)) continue
+    const classes = (/[a-z]/.test(v) ? 1 : 0) + (/[A-Z]/.test(v) ? 1 : 0) + (/\d/.test(v) ? 1 : 0)
+    if (classes >= 2) return true
   }
   return false
+}
+
+function tokenLike(text: string): boolean {
+  return TOKEN_PREFIX.test(text) || PEM_HEADER.test(text) || BEARER_TOKEN.test(text) || hasAssignedSecret(text)
 }
 
 // What kind of secret the text carries. Names only, never the value.
@@ -130,11 +142,44 @@ function hostsOf(argv: string[]): string[] {
       if (h) found.push(h)
     } else if (VALUE_SHORT.test(a) || VALUE_LONG.test(a)) {
       i++
-    } else if (!a.startsWith("-") && !a.includes("://") && /^(localhost|(?:\d{1,3}\.){3}\d{1,3}|[\w-]+(\.[\w-]+)*\.[a-z]{2,})(:\d+)?(\/|$)/i.test(a)) {
+    } else if (!a.startsWith("-") && !a.includes("://") && BARE_HOST.test(a)) {
       found.push(a.replace(/[:/].*$/, "").toLowerCase())
     }
   }
   return found
+}
+
+// Only MCP tools that send data off the machine; local opencode/harness tools are never egress.
+function egressMcpTarget(toolName: string, text: string): string[] | null {
+  if (!toolName.startsWith("mcp:")) return null
+  const parts = toolName.split(":")
+  const server = (parts[1] ?? "").toLowerCase()
+  const tool = parts.slice(2).join(":").toLowerCase()
+  if ((server === "browse" && tool === "navigate") || (server === "opencode" && tool === "browse_navigate")) {
+    const urls = urlHosts(text)
+    return urls.length ? urls : null
+  }
+  if (server === "opencode") {
+    if (tool.startsWith("exa_") || /(^|_)(webfetch|websearch|web_fetch|web_search)/.test(tool)) {
+      return [...urlHosts(text), `mcp:${tool}`]
+    }
+    if (tool.startsWith("slack_") && /(send|post|canvas|schedule)/.test(tool)) {
+      return [...urlHosts(text), "mcp:slack"]
+    }
+    return null
+  }
+  if (server === "slack" || server.includes("slack")) {
+    return /(send|post|canvas|schedule)/.test(tool) ? [...urlHosts(text), `mcp:${server}`] : null
+  }
+  if (server === "exa" || server.includes("exa") || /(^|_)(webfetch|websearch|web_fetch|web_search)/.test(tool)) {
+    return [...urlHosts(text), `mcp:${server}`]
+  }
+  if (/(microsoft_365|m365|google)/.test(server)) {
+    return /(create|edit|update|add|send|post|publish|delete|upload|write|append|replace|insert|modify)/.test(tool)
+      ? [...urlHosts(text), `mcp:${server}`]
+      : null
+  }
+  return null
 }
 
 export function guardEgress(env: Env): Out | null {
@@ -155,9 +200,9 @@ export function guardEgress(env: Env): Out | null {
     if (!hosts.length) return null
   } else if (kind === "mcp" || kind === "external-write") {
     text = JSON.stringify(ev.input ?? {})
-    const server = ev.toolName?.split(":")[1]
-    hosts = [...urlHosts(text), ...(server ? [`mcp:${server}`] : [])]
-    if (!hosts.length) hosts = ["an unknown host"]
+    const targets = egressMcpTarget(ev.toolName ?? "", text)
+    if (!targets) return null
+    hosts = targets
   } else return null
 
   const outside = [...new Set(hosts)].filter((h) => h === "an unknown host" || !allowed(h))
