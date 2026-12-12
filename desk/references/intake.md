@@ -10,10 +10,10 @@ Phase 1 reads the TODO sources below. Phase 2 and 3 add Jira-for-PM, wiki, trans
 |---|---|---|---|
 | Slack DMs and group DMs | window | `slack_search_public_and_private`, `channel_types: im,mpim`, `filters: after:<day before cursor>`, then `slack_read_channel` per DM with a hit | `slack`, newest message ts as ISO time |
 | Slack mentions and threads | window | `slack_search_public_and_private`, `keywords: ["<@U…>"]` (Alex's id from `slack_search_users`), then `slack_read_thread` per hit | `slack` (same cursor) |
-| Teams chats and mail | window | One `ask-claude` subagent per run (brief below). OpenCode has no M365 tools on this host | `m365`, newest `createdDateTime` returned |
+| Teams chats and mail | window | Prefer `m365` CLI (`m365 --json`, read-only) when installed and signed in (`m365 --json doctor`); fall back to one `ask-claude` subagent when `m365` is unavailable (e.g. Linux host without cached token). Keep `ask-claude` for Teams meeting transcripts | `m365`, newest `createdDateTime` returned |
 | Jira | snapshot | `searchJiraIssuesUsingJql`: `assignee = currentUser() AND statusCategory != Done AND (updated >= "<cursor yyyy-MM-dd HH:mm>" OR duedate <= 14d)`, then `getJiraIssue` `expand: changelog` per hit; keep a hit only when someone other than Alex changed it after the cursor, or it is due | `jira`, run start as ISO time |
 | GitHub review requests | snapshot | `gh api -X GET search/issues -f q="is:pr is:open user-review-requested:@me org:<org>"` per work org (`gh api user/orgs --jq '.[].login'`), bot authors dropped. Personal requests only: `--review-requested=@me` also returns team (CODEOWNERS) requests, 60+ on 2026-12-04 against 0 personal | none (snapshot) |
-| Meeting notes | window | scribe notes in `<vault>/Scribe/Meetings/Transcripts/` newer than the cursor: action items that name Alex | `scribe`, newest note's meeting time |
+| Meeting notes | window | scribe notes in `<vault>/Scribe/Meetings/Transcripts/` newer than the cursor: action items that name Alex (`mine`) or delegations Alex gave someone else (`waiting`). Use `vault://Scribe/Meetings/Transcripts/<filename>` as `source_url` | `scribe`, newest note's meeting time |
 
 **Slack facts (verified 2026-11-11):** `after:` excludes the day you type, so search from the day before
 and drop older messages by timestamp in code. There is no `to:` modifier. Read the whole thread before
@@ -27,7 +27,25 @@ work: it belongs to the PM pillar, not the TODO list. Read `reporter` in the JQL
 changelog only for tickets someone else reported. `expand: changelog` returns full description diffs (about
 60 KB for one ticket on 2026-12-04), so never fetch it for every hit.
 
-## The M365 brief for `ask-claude`
+## M365 intake: `m365` CLI first, `ask-claude` fallback
+
+Check `command -v m365` and run `m365 --json doctor` first.
+
+- **When `m365` is available** (`auth` is `ok` and `mail` / `teams` surfaces report `ok`): read Teams chats
+  and mail directly with read-only `m365 --json` commands (no `ask-claude` round-trip):
+  1. `m365 --json teams chats --limit 25`, then `m365 --json teams messages <chat-id> --limit 50` for chats
+     updated since the `m365` cursor (including 1:1s with Alex's manager and skip-level).
+  2. `m365 --json mail search --after <cursor ISO> --limit 50` (remember `mail search` takes one axis at a
+     time; filter by company sender domain and skip alerts/invites in code), then `m365 --json mail read <id>`
+     for candidate asks or commitments.
+  3. Report any surface that returned `fail:` in the coverage line and do not advance the `m365` cursor on a
+     partial read.
+- **When `m365` is unavailable** (binary missing, `no_token`, or Linux host without a cached token): fall back
+  to the `ask-claude` brief below.
+- **Teams meeting transcripts** always stay on `ask-claude` (via `scribe`): `m365` does not hold
+  `OnlineMeetingTranscript.Read.All`.
+
+### Fallback M365 brief for `ask-claude`
 
 Claude starts fresh, so send every fact. Fill the window from the `m365` cursor (first run: 7 days back).
 

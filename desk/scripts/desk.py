@@ -3,13 +3,14 @@
 
 Two files, both under <vault>/Desk/ (private, Obsidian-synced, never in a repo):
   state.json     {"cursors": {source: value}, "canvas_id": str | null}
-  promises.json  [ {id, who, what, due, source_url, kind, created, status, closed_on, evidence, pinged_on} ]
+  promises.json  [ {id, who, what, due, source_url, kind, direction, created, status, closed_on, evidence, pinged_on} ]
 
 Rules kept here, not in prose:
   - a cursor never moves back (an older value re-reads a window and re-files its promises)
   - one promise per source link (the same message never becomes two promises)
   - a closed promise keeps its record and the evidence that closed it
-  - the canvas "Now" list holds at most NOW_CAP promises; the rest go to "Later"
+  - the canvas "Now" list holds at most NOW_CAP promises (direction="mine"); the rest go to "Later"
+  - waiting-on items (direction="waiting") live in their own "# Waiting on" section and go stale after STALE_WORKING_DAYS working days or when overdue
   - a due promise is DMed at most once per day
 """
 from __future__ import annotations
@@ -24,6 +25,9 @@ from pathlib import Path
 
 NOW_CAP = 7
 NOW_DAYS = 7  # due within this many days counts as Now
+STALE_WORKING_DAYS = 3
+DIRECTIONS = ("mine", "waiting")
+SOURCE_SCHEMES = ("http://", "https://", "vault://", "obsidian://")
 
 
 class DeskError(Exception):
@@ -86,9 +90,36 @@ def set_canvas(state_path: Path, canvas_id: str) -> dict:
     return state
 
 
-def add(promises_path: Path, who: str, what: str, source_url: str, kind: str, due: str | None, today: date) -> dict:
-    if not source_url.startswith("http"):
-        raise DeskError("a promise needs the link to its source message")
+def _direction(item: dict) -> str:
+    return item.get("direction", "mine")
+
+
+def _working_days_between(start: date, end: date) -> int:
+    if end <= start:
+        return 0
+    days = 0
+    cur = start + timedelta(days=1)
+    while cur <= end:
+        if cur.weekday() < 5:
+            days += 1
+        cur += timedelta(days=1)
+    return days
+
+
+def add(
+    promises_path: Path,
+    who: str,
+    what: str,
+    source_url: str,
+    kind: str,
+    due: str | None,
+    today: date,
+    direction: str = "mine",
+) -> dict:
+    if direction not in DIRECTIONS:
+        raise DeskError(f"direction must be one of {', '.join(DIRECTIONS)}, got {direction!r}")
+    if not source_url.startswith(SOURCE_SCHEMES):
+        raise DeskError("a promise needs a source link starting with http://, https://, vault://, or obsidian://")
     if due:
         date.fromisoformat(due)
     items = _read(promises_path, [])
@@ -102,6 +133,7 @@ def add(promises_path: Path, who: str, what: str, source_url: str, kind: str, du
         "due": due,
         "source_url": source_url,
         "kind": kind,
+        "direction": direction,
         "created": today.isoformat(),
         "status": "open",
         "closed_on": None,
@@ -132,8 +164,8 @@ def _sort_key(item: dict) -> tuple:
 
 
 def split(items: list[dict], today: date) -> tuple[list[dict], list[dict]]:
-    """Now = overdue or due within NOW_DAYS, soonest first, capped. Everything else open is Later."""
-    open_items = sorted((i for i in items if i["status"] == "open"), key=_sort_key)
+    """Now = overdue or due within NOW_DAYS, soonest first, capped. Everything else open (mine) is Later."""
+    open_items = sorted((i for i in items if i["status"] == "open" and _direction(i) == "mine"), key=_sort_key)
     horizon = today + timedelta(days=NOW_DAYS)
     soon = [i for i in open_items if i["due"] and date.fromisoformat(i["due"]) <= horizon]
     now = soon[:NOW_CAP]
@@ -141,16 +173,35 @@ def split(items: list[dict], today: date) -> tuple[list[dict], list[dict]]:
     return now, later
 
 
-def _line(item: dict, today: date) -> str:
+def stale_waiting(items: list[dict], today: date) -> list[dict]:
+    """Open waiting-on items that are overdue or created at least STALE_WORKING_DAYS working days ago."""
+    hits = []
+    for i in items:
+        if i["status"] != "open" or _direction(i) != "waiting":
+            continue
+        overdue = bool(i["due"] and date.fromisoformat(i["due"]) < today)
+        stale = _working_days_between(date.fromisoformat(i["created"]), today) >= STALE_WORKING_DAYS
+        if overdue or stale:
+            hits.append(i)
+    return hits
+
+
+def _line(item: dict, today: date, stale: bool = False) -> str:
     due = ""
+    overdue = False
     if item["due"]:
         d = date.fromisoformat(item["due"])
-        due = " · **overdue**" if d < today else (" · **today**" if d == today else f" · due {d:%a %b %-d}")
+        overdue = d < today
+        due = " · **overdue**" if overdue else (" · **today**" if d == today else f" · due {d:%a %b %-d}")
+    if stale and not overdue:
+        due += " · **stale**"
     return f"- [ ] {item['what']} — *{item['who']}*{due} · [source]({item['source_url']})"
 
 
 def canvas(items: list[dict], today: date) -> str:
     now, later = split(items, today)
+    waiting = sorted((i for i in items if i["status"] == "open" and _direction(i) == "waiting"), key=_sort_key)
+    stale_ids = {i["id"] for i in stale_waiting(items, today)}
     week_ago = today - timedelta(days=7)
     done = [i for i in items if i["status"] == "done" and i["closed_on"] and date.fromisoformat(i["closed_on"]) >= week_ago]
     parts = [f"Updated {today:%a %b %-d}. Only promises: someone asked you, or you promised someone."]
@@ -158,6 +209,9 @@ def canvas(items: list[dict], today: date) -> str:
     parts += [_line(i, today) for i in now] or ["Nothing due this week."]
     parts += ["", f"# Later ({len(later)})"]
     parts += [_line(i, today) for i in later] or ["Nothing."]
+    if waiting:
+        parts += ["", f"# Waiting on ({len(waiting)})"]
+        parts += [_line(i, today, stale=i["id"] in stale_ids) for i in waiting]
     if done:
         parts += ["", f"# Done this week ({len(done)})"]
         parts += [f"- [x] {i['what']} — *{i['who']}*" for i in done[-5:]]
@@ -186,9 +240,11 @@ def main(argv: list[str] | None = None) -> int:
     for flag in ("--who", "--what", "--source-url", "--kind"):
         a.add_argument(flag, required=True)
     a.add_argument("--due", default=None)
+    a.add_argument("--direction", choices=DIRECTIONS, default="mine")
     cl = sub.add_parser("close"); cl.add_argument("id", type=int); cl.add_argument("--evidence", required=True); cl.add_argument("--dropped", action="store_true")
     sub.add_parser("canvas")
-    sub.add_parser("list")
+    ls = sub.add_parser("list"); ls.add_argument("--direction", choices=DIRECTIONS, default=None)
+    sub.add_parser("stale")
     d = sub.add_parser("due"); d.add_argument("--mark", action="store_true")
     args = p.parse_args(argv)
 
@@ -203,14 +259,16 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "canvas-id":
             out = set_canvas(state_path, args.canvas_id)
         elif args.cmd == "add":
-            out = add(promises_path, args.who, args.what, args.source_url, args.kind, args.due, today)
+            out = add(promises_path, args.who, args.what, args.source_url, args.kind, args.due, today, direction=args.direction)
         elif args.cmd == "close":
             out = close(promises_path, args.id, args.evidence, args.dropped, today)
         elif args.cmd == "canvas":
             print(canvas(_read(promises_path, []), today), end="")
             return 0
         elif args.cmd == "list":
-            out = [i for i in _read(promises_path, []) if i["status"] == "open"]
+            out = [i for i in _read(promises_path, []) if i["status"] == "open" and (args.direction is None or _direction(i) == args.direction)]
+        elif args.cmd == "stale":
+            out = stale_waiting(_read(promises_path, []), today)
         else:
             out = due_now(promises_path, today, args.mark)
     except DeskError as error:
