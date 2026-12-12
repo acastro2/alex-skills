@@ -139,6 +139,15 @@ const hasAudio = (f) => {
   }
 };
 
+const probeDuration = (f) => {
+  const out = execFileSync("ffprobe", [
+    "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", f,
+  ]).toString().trim();
+  const n = Number.parseFloat(out);
+  if (!Number.isFinite(n) || n <= 0) throw new Error(`could not probe duration for ${f}`);
+  return n;
+};
+
 const parts = [];
 for (const [i, sc] of spec.scenes.entries()) {
   const name = String(i + 1).padStart(2, "0") + "-" + slug(sc.id ?? sc.kind);
@@ -160,8 +169,9 @@ for (const [i, sc] of spec.scenes.entries()) {
     const src = resolve(root, sc.source);
     if (!existsSync(src)) throw new Error(`missing source for ${sc.id}: ${src}`);
     const speed = sc.speed && sc.speed > 0 ? sc.speed : 1;
-    const dur = (sc.dur ?? 8) / speed;
     const ss = sc.in ?? 0;
+    const srcDur = sc.dur ?? Math.max(0.1, probeDuration(src) - ss);
+    const dur = srcDur / speed;
     const cap = sc.caption || sc.label ? png(svgCaption(sc), name + "-cap.png") : null;
 
     const chain = [
@@ -186,7 +196,8 @@ for (const [i, sc] of spec.scenes.entries()) {
     } else {
       args.push("-vf", chain.join(","), "-map", "0:v");
     }
-    args.push("-map", keepAudio ? "0:a" : "1:a", "-t", String(dur), ...ENC, dest);
+    const silentIdx = cap ? 2 : 1;
+    args.push("-map", keepAudio ? "0:a" : `${silentIdx}:a`, "-t", String(dur), ...ENC, dest);
     ff(args);
     continue;
   }
