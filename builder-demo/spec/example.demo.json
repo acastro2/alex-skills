@@ -6,6 +6,7 @@
     {
       "id": "open",
       "kind": "card",
+      "label": "BUILDER TOOLS",
       "title": "Builder Hub",
       "sub": "One endpoint for every engineering system",
       "seconds": 2.5
@@ -32,8 +33,9 @@
     {
       "id": "close",
       "kind": "card",
+      "label": "NEXT",
       "title": "builder.tools",
-      "sub": "",
+      "sub": "Artifacts, agents, and the tool gateway",
       "seconds": 2
     }
   ]

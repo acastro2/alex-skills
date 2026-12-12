@@ -20,13 +20,18 @@ const W = spec.size?.[0] ?? 1920;
 const H = spec.size?.[1] ?? 1080;
 const FPS = spec.fps ?? 30;
 const b = {
-  bg: "#111111",
+  // ops-console-design, dark theme, brand "chamberlain" (the desk blue)
+  bg: "#0D0E0F",
+  dot: "#25272A",
   surface: "#151719",
-  stroke: "#2A2E33",
-  fg: "#FFFFFF",
-  dim: "#EAEAE7",
+  sunken: "#090A0B",
+  fg: "#E3E5E8",
   muted: "#8D939B",
-  accent: "#DA4800",
+  line: "#454A52",
+  soft: "#2A2D32",
+  signal: "#5CA2F0",
+  ink: "#69AFFE",
+  onSignal: "#111111",
   mono: "JetBrains Mono, DejaVu Sans Mono",
   sans: "Inter, DejaVu Sans",
   ...(spec.brand || {}),
@@ -52,13 +57,30 @@ function wrap(text, max) {
 
 function svgCard(sc) {
   const title = sc.title ?? "";
-  const size = title.length > 22 ? 66 : title.length > 14 ? 80 : 96;
+  const size = title.length > 22 ? 64 : title.length > 14 ? 76 : 88;
+  const x = W * 0.073;
+  const base = H / 2 + 18;
+  const eyebrowY = base - size - 78;
+  const cursW = Math.round(size * 0.5);
+  const cursX = Math.round(x + (2 + title.length) * 0.6 * size + 12);
+  const eyebrow = (sc.label ?? "").toUpperCase();
+  const head = eyebrow
+    ? `<circle cx="${x + 4}" cy="${eyebrowY - 4}" r="4" fill="${b.signal}"/>
+  <text x="${x + 18}" y="${eyebrowY}" font-family="${b.mono}" font-size="19"
+        letter-spacing="2.4" fill="${b.muted}">${esc(eyebrow)}</text>`
+    : "";
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">
+  <defs><pattern id="d" width="22" height="22" patternUnits="userSpaceOnUse">
+    <circle cx="1" cy="1" r="1" fill="${b.dot}"/></pattern></defs>
   <rect width="${W}" height="${H}" fill="${b.bg}"/>
-  <rect x="${W * 0.073}" y="${H / 2 - 150}" width="112" height="6" fill="${b.accent}"/>
-  <text x="${W * 0.073}" y="${H / 2 + 10}" font-family="${b.mono}" font-size="${size}"
-        font-weight="bold" fill="${b.fg}">${esc(title)}</text>
-  <text x="${W * 0.073 + 4}" y="${H / 2 + 86}" font-family="${b.sans}" font-size="34"
+  <rect width="${W}" height="${H}" fill="url(#d)"/>
+  ${head}
+  <text x="${x}" y="${base}" font-family="${b.mono}" font-size="${size}"
+        font-weight="500" letter-spacing="${(-0.03 * size).toFixed(1)}"
+        fill="${b.fg}">&gt; ${esc(title)}</text>
+  <rect x="${cursX}" y="${base - Math.round(size * 0.76)}" width="${cursW}"
+        height="${Math.round(size * 0.76)}" fill="${b.signal}"/>
+  <text x="${x + 4}" y="${base + 74}" font-family="${b.sans}" font-size="32"
         fill="${b.muted}">${esc(sc.sub ?? "")}</text>
 </svg>`;
 }
@@ -66,17 +88,19 @@ function svgCard(sc) {
 function svgCaption(sc) {
   const label = (sc.label ?? "").toUpperCase();
   const lines = wrap(sc.caption ?? "", 52);
-  const boxH = 108 + lines.length * 42;
+  const boxH = 104 + lines.length * 44;
+  const x = W * 0.073;
   const y0 = H - boxH - 64;
   const body = lines
-    .map((l, i) => `<text x="${W * 0.073 + 40}" y="${y0 + 92 + i * 42}"
-        font-family="${b.sans}" font-size="34" fill="${b.dim}">${esc(l)}</text>`)
+    .map((l, i) => `<text x="${x + 40}" y="${y0 + 92 + i * 44}"
+        font-family="${b.sans}" font-size="32" fill="${b.fg}">${esc(l)}</text>`)
     .join("");
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">
-  <rect x="${W * 0.073}" y="${y0}" width="1160" height="${boxH}" rx="8"
-        fill="${b.surface}" fill-opacity="0.94" stroke="${b.stroke}"/>
-  <text x="${W * 0.073 + 40}" y="${y0 + 46}" font-family="${b.mono}" font-size="21"
-        letter-spacing="3" fill="${b.accent}">${esc(label)}</text>
+  <rect x="${x}" y="${y0}" width="1180" height="${boxH}" rx="3"
+        fill="${b.surface}" fill-opacity="0.96" stroke="${b.line}"/>
+  <rect x="${x}" y="${y0}" width="3" height="${boxH}" fill="${b.signal}"/>
+  <text x="${x + 40}" y="${y0 + 44}" font-family="${b.mono}" font-size="20"
+        letter-spacing="3" fill="${b.ink}">${esc(label)}</text>
   ${body}
 </svg>`;
 }

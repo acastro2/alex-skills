@@ -29,6 +29,21 @@ Text, labels and logos go in `card` scenes, rendered from SVG. Third-party logos
 are never generated: every image model in the bake-off invented them. Composite
 the real SVG assets.
 
+## Brand and theme
+
+These videos use `ops-console-design` with the `chamberlain` preset, which is the blue
+`desk` already uses. Dark theme by default: signal `#5CA2F0`, signal ink `#69AFFE`,
+ground `#0D0E0F`, surface `#151719`, dot grid `#25272A` at 22px pitch, text `#E3E5E8`,
+muted `#8D939B`, line `#454A52`. For a paper or slide export, switch to the light
+values: signal `#00539B` on ground `#EAEAE7`. Any token can be overridden per demo
+under `brand` in `demo.json`.
+
+A `card` is a Console hero: mono 500 display prefixed `> ` with a signal block cursor,
+an optional uppercase eyebrow with a signal LED, and an Inter sub line. A caption is a
+panel: 3px radius, 1px solid line, 3px signal bar at the left, mono uppercase label,
+Inter sentence-case body. Flat means no gradients and no blurred shadows, and only 3px
+or pill radii.
+
 ## Write it
 
 ```json
