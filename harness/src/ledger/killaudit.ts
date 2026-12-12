@@ -81,7 +81,7 @@ export function auditKills(db: Database): { ok: boolean; violations: KillViolati
     .query("select seq, session_id, event, data_json from journal where event in ('process.killed', 'heavy.killed', 'heavy.escalated') order by seq")
     .all() as Row[]) {
     const d = parse(r.data_json)
-    if (r.event === "heavy.killed" && num(d.startMs) === null && firstStartMsSeq !== null && r.seq < firstStartMsSeq) continue
+    if ((r.event === "heavy.killed" || r.event === "heavy.escalated") && num(d.startMs) === null && firstStartMsSeq !== null && r.seq < firstStartMsSeq) continue
     const reason = check(db, r, d)
     if (reason) violations.push({ seq: r.seq, session: r.session_id, pid: num(d.pid), reason })
   }
