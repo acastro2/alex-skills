@@ -30,11 +30,14 @@ export const spawnGit: Git = (args, env) => {
   }
 }
 
-// Alex has two GitHub identities. A personal repo (owner acastro2) must run as acastro2; on the work
-// account the same call fails as an Enterprise Managed User (seen live 4 times on 2026-11-30).
+// Alex has two GitHub identities. A personal repo (owner acastro2) must run as acastro2 and
+// ChamberlainGroup org repos must run as alexandre-castro_myqops; on the wrong account calls fail
+// as an Enterprise Managed User (seen live 4 times on 2026-11-30).
 export const accountFor = (repo: string): string | null => {
   const owner = repo.split("/")[0]?.toLowerCase() ?? ""
-  return owner === "acastro2" ? "acastro2" : null
+  if (owner === "acastro2") return "acastro2"
+  if (owner === "chamberlaingroup-myq-shared" || owner === "chamberlaingroup") return "alexandre-castro_myqops"
+  return null
 }
 
 /** The env that makes `gh` speak as that user, or undefined for the default account. Never logs the token. */

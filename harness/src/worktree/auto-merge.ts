@@ -47,6 +47,7 @@ const AUTO_MERGE_QUESTIONS: Record<string, NoulQuestion> = {
 }
 
 const FACTOR_KEYS = ["blast_radius", "logic_change", "reversibility"] as const
+const VETO_FACTOR_KEYS = ["blast_radius", "reversibility"] as const
 
 export function isBuilderToolsRepo(repo: string): boolean {
   return BT_REPO_RE.test(repo)
@@ -319,7 +320,7 @@ export async function evaluateAutoMerge(db: Database, input: AutoMergeInput): Pr
     return { decision: "skip", reason: "jev_incomplete", p: p!, factors, complete: complete! }
   }
 
-  if (p! > AUTO_MERGE_MAX_RISK || FACTOR_KEYS.some((k) => factors[k]! > AUTO_MERGE_MAX_FACTOR)) {
+  if (p! > AUTO_MERGE_MAX_RISK || VETO_FACTOR_KEYS.some((k) => factors[k]! > AUTO_MERGE_MAX_FACTOR)) {
     return { decision: "skip", reason: "jev_risk", p: p!, factors, complete: complete! }
   }
 

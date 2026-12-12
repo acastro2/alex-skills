@@ -471,3 +471,23 @@ test("resets stop-finish nudge budget after wake.delivered or question.answered 
   expect(afterAnswer.outcome).toBe("deny")
   expect(afterAnswer.ruleId).toBe("stop-finish")
 })
+
+test("stop-links does not repeat after an earlier reply in the same turn already posted a URL after the outward change", async () => {
+  const s = "links-repeat"
+  const now = 3_000_000
+  upsertSession(db, { id: s, tool: "opencode", created_at: now })
+  append(db, { session_id: s, turn: 1, time: now, event: "prompt", prompt_text: "Push and watch CI" })
+  // Outward change (git push)
+  append(db, { session_id: s, turn: 1, time: now + 1, event: "tool.after", data: { tool: "shell", arg: "git push origin feat", failed: false } })
+  // First reply includes URL -> allowed (not stop-links)
+  const first = await stop("Pushed: https://github.com/acastro2/alex-skills/commit/abc1234. Your decision?", { session: s, time: now + 2 })
+  expect(first.outcome).toBe("allow")
+  // Follow-up reply in the same turn with no new outward change -> must NOT trigger stop-links again
+  const followup = await stop("Checks are green now. Your decision?", { session: s, time: now + 3 })
+  expect(followup.outcome).toBe("allow")
+  // A NEW outward change after that reply DOES require a URL again
+  append(db, { session_id: s, turn: 1, time: now + 4, event: "tool.after", data: { tool: "shell", arg: "gh pr create --title test", failed: false } })
+  const secondMissing = await stop("Opened the PR. Your decision?", { session: s, time: now + 5 })
+  expect(secondMissing.outcome).toBe("deny")
+  expect(secondMissing.ruleId).toBe("stop-links")
+})
