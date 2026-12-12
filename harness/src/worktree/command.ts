@@ -13,6 +13,7 @@ import { tmpdir } from "node:os"
 import { shellCtx } from "../shell/ctx.ts"
 import { checkShell } from "../shell/rules.ts"
 import { evaluateAutoMerge, isAutoMergeRepo, withMatchHeadCommit } from "./auto-merge.ts"
+import { evaluateDeployAuto, type PlanCounts } from "./deploy-auto.ts"
 import { REPO_RE, runGhForRepo, spawnGh, spawnGit, type Gh, type Git } from "./merge.ts"
 
 const MAX_COMMAND_LEN = 1000
@@ -801,10 +802,10 @@ const GRAPHQL_SENSITIVE_RE = /\b(?:mergePullRequest|enablePullRequestAutoMerge|a
 const API_WRITE_METHODS = new Set(["POST", "PUT", "PATCH"])
 const API_VALUE_SHORTS = new Set(["X", "H", "f", "F", "q", "t", "p", "R"])
 const API_VALUE_LONGS = new Set(["--method", "--header", "--raw-field", "--field", "--input", "--jq", "--template", "--hostname", "--cache", "--preview", "--repo"])
-const ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g
-const GHA_TS_RE = /^\ufeff?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+/
-const PLAN_COUNTS_RE = /\bPlan:\s*(\d+\s+to\s+add,\s*\d+\s+to\s+change,\s*\d+\s+to\s+destroy)\b/
-const NO_CHANGES_RE = /\bNo changes\./
+export const ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g
+export const GHA_TS_RE = /^\ufeff?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+/
+export const PLAN_COUNTS_RE = /\bPlan:\s*(\d+\s+to\s+add,\s*\d+\s+to\s+change,\s*\d+\s+to\s+destroy)\b/
+export const NO_CHANGES_RE = /\bNo changes\./
 const PLAN_RESOURCE_RE = /^#\s+\S+.*\b(?:will be created|will be updated in-place|will be destroyed|must be replaced)\b/
 const DEPLOY_JOB_RE = /plan|apply|tofu|terraform|deploy/i
 const IAC_JOB_RE = /tofu|terraform|plan/i
@@ -813,9 +814,9 @@ const LOG_EXPIRED_RE = /BlobNotFound|\b(?:404|410)\b/i
 type GateEvent = "ci.gate" | "deploy.gate" | "review.gate"
 type StripDeleteBranchInfo = { baseBranch: string; pr: number; repo: string }
 type CiGateResult =
-  | { kind: "green"; pr?: number; repo?: string | null; stripDeleteBranch?: StripDeleteBranchInfo; statusLines?: string[]; envLabel?: string }
+  | { kind: "green"; pr?: number; repo?: string | null; stripDeleteBranch?: StripDeleteBranchInfo; statusLines?: string[]; envLabel?: string; jevP?: number | null; jevSource?: "jev" | "fallback" | null }
   | { kind: "refuse"; message: string }
-  | { kind: "warn"; statusLines: string[]; stripDeleteBranch?: StripDeleteBranchInfo; envLabel?: string }
+  | { kind: "warn"; statusLines: string[]; stripDeleteBranch?: StripDeleteBranchInfo; envLabel?: string; jevP?: number | null; jevSource?: "jev" | "fallback" | null }
 
 function formatJevLine(
   emoji: "🟢" | "🟡" | "🔴",
@@ -959,11 +960,13 @@ async function evalGateBand(
   for (const [k, f] of Object.entries(factors)) qs[k] = f.question
 
   let p: number | null = null
+  let jevSource: "jev" | "fallback" | null = null
   const factorValues: Record<string, number> = {}
   const scored: Array<[string, number]> = []
   try {
     const res = await runJudge(qs, state, { timeoutMs: CI_JUDGE_TIMEOUT_MS, failFast: true })
     const ans = res.matters
+    if (ans?.source === "jev" || ans?.source === "fallback") jevSource = ans.source
     if (ans?.source === "jev" && typeof ans.value === "number" && Number.isFinite(ans.value)) p = ans.value
     for (const [k, f] of Object.entries(factors)) {
       const fa = res[k]
@@ -989,10 +992,20 @@ async function evalGateBand(
   }
   if (p !== null && p <= CI_UNRELATED_P) {
     recordGate(db, session, event, passDecision, rowData)
-    return { kind: "warn", statusLines: fmt.pass(p, (summary) => formatJevLine("🟢", summary, p!.toFixed(2), scored)) }
+    return {
+      kind: "warn",
+      statusLines: fmt.pass(p, (summary) => formatJevLine("🟢", summary, p!.toFixed(2), scored)),
+      jevP: p,
+      jevSource,
+    }
   }
   recordGate(db, session, event, "unsure", rowData)
-  return { kind: "warn", statusLines: fmt.unsure(scoreStr, (summary) => formatJevLine("🟡", summary, scoreStr, scored)) }
+  return {
+    kind: "warn",
+    statusLines: fmt.unsure(scoreStr, (summary) => formatJevLine("🟡", summary, scoreStr, scored)),
+    jevP: p,
+    jevSource,
+  }
 }
 
 function resolvePrTarget(repo: string | null, prTarget: string | null, run: Gh): { pr: string; repo: string | null } | null {
@@ -1780,6 +1793,7 @@ export async function approveCommand(
   let approvedMessage = buildPrompt([])
   let tokenId: string | undefined
   let autoMerged: { p: number; complete: number; factors: Record<string, number>; headSha: string } | null = null
+  let autoDeployed: { env: string; dev: PlanCounts; prod: PlanCounts; p: number } | null = null
 
   const tryAutoMerge = async (gate: CiGateResult, extraLines: string[]): Promise<boolean> => {
     if (!isMerge || gate.kind !== "green") return false
@@ -1883,6 +1897,81 @@ export async function approveCommand(
     return false
   }
 
+  const tryAutoDeploy = async (gate: CiGateResult, extraLines: string[]): Promise<boolean> => {
+    if (isGit || args[0] !== "api" || gate.kind === "refuse") return false
+    const deploy = parseDeployApproval(args)
+    if (!deploy) return false
+    seed(db)
+    const autoMode = mode(db, "deploy-auto")
+    if (autoMode !== "enforce" && autoMode !== "advise") return false
+
+    const res = await evaluateDeployAuto(db, {
+      session: a.session,
+      repo: deploy.repo,
+      runId: deploy.runId,
+      requestedEnvIds: deploy.environmentIds,
+      jevP: gate.jevP ?? null,
+      jevSource: gate.jevSource ?? null,
+      run,
+    })
+
+    const runIdNum = Number.parseInt(deploy.runId, 10)
+    if (autoMode === "advise") {
+      upsertSession(db, { id: a.session, tool: "unknown" })
+      append(db, {
+        session_id: a.session,
+        event: "deploy.auto_eligible",
+        outcome: "allow",
+        rule_id: "deploy-auto",
+        data: {
+          repo: deploy.repo,
+          run_id: runIdNum,
+          would_auto_approve: res.decision === "approve",
+          ...(res.decision === "skip"
+            ? { reason: res.reason }
+            : { env: res.env, dev: res.dev, prod: res.prod, p: res.p }),
+        },
+      })
+      return false
+    }
+
+    if (res.decision === "approve") {
+      approvedMessage = buildPrompt(extraLines, gate.envLabel)
+      upsertSession(db, { id: a.session, tool: "unknown" })
+      append(db, {
+        session_id: a.session,
+        event: "deploy.auto",
+        outcome: "allow",
+        rule_id: "deploy-auto",
+        data: {
+          repo: deploy.repo,
+          run_id: runIdNum,
+          env: res.env,
+          dev: res.dev,
+          prod: res.prod,
+          p: res.p,
+        },
+      })
+      autoDeployed = { env: res.env, dev: res.dev, prod: res.prod, p: res.p }
+      return true
+    }
+
+    upsertSession(db, { id: a.session, tool: "unknown" })
+    append(db, {
+      session_id: a.session,
+      event: "deploy.auto_skipped",
+      outcome: "allow",
+      rule_id: "deploy-auto",
+      data: {
+        repo: deploy.repo,
+        run_id: runIdNum,
+        reason: res.reason,
+      },
+    })
+    extraLines.push(`🟡 AUTO: skipped — ${res.reason}`)
+    return false
+  }
+
   const clientName = server?.getClientVersion()?.name
   if (questionToolClient(clientName)) {
     let target = makeTarget(trimmed)
@@ -1934,7 +2023,7 @@ export async function approveCommand(
           target = makeTarget(trimmed)
         }
         if (gate.statusLines?.length) extraLines.push(...gate.statusLines)
-        autoApproved = await tryAutoMerge(gate, extraLines)
+        autoApproved = (await tryAutoMerge(gate, extraLines)) || (await tryAutoDeploy(gate, extraLines))
       }
       if (!autoApproved) {
         const claude = /^claude/i.test(clientName ?? "")
@@ -1968,7 +2057,7 @@ export async function approveCommand(
         extraLines.push(applyStrip(gate.stripDeleteBranch))
       }
       if (gate.statusLines?.length) extraLines.push(...gate.statusLines)
-      autoApproved = await tryAutoMerge(gate, extraLines)
+      autoApproved = (await tryAutoMerge(gate, extraLines)) || (await tryAutoDeploy(gate, extraLines))
     }
     if (!autoApproved) {
       const res = await elicitConfirm(server, buildPrompt(extraLines, envLabel), "Yes, run it")
@@ -2030,6 +2119,13 @@ export async function approveCommand(
             head_sha: autoMerged.headSha,
           }
         : {}),
+      ...(autoDeployed
+        ? {
+            auto: true,
+            auto_p: autoDeployed.p,
+            env: autoDeployed.env,
+          }
+        : {}),
     },
   })
 
@@ -2088,7 +2184,9 @@ export async function approveCommand(
     })
     const autoPrefix = autoMerged
       ? `Auto-merged by Jev (risk ${autoMerged.p.toFixed(2)}, complete ${autoMerged.complete.toFixed(2)}, head ${autoMerged.headSha.slice(0, 7)}).\n`
-      : ""
+      : autoDeployed
+        ? `Auto-approved ${autoDeployed.env} (dev apply OK, prod plan = dev: ${autoDeployed.prod.add}/${autoDeployed.prod.change}/${autoDeployed.prod.destroy}, Jev ${autoDeployed.p.toFixed(2)}).\n`
+        : ""
     const head = `${autoPrefix}Ran \`${trimmed}\`${user ? ` as ${user}` : ""} (exit 0).${output ? `\n${output}` : ""}`
     return {
       ok: true,

@@ -264,6 +264,20 @@ For MCP clients other than Claude Code and OpenCode, `harness_apply` asks Alex d
   - Journal events: `merge.auto` (approved auto-merge with `p`, `complete`, `factors`), `merge.auto_skipped` (fell back to Alex with `reason`, `p`, `complete`, `factors`), `merge.auto_eligible` (`advise` mode with `would_auto_merge`), plus `command.approved` with `auto: true, auto_p, auto_factors, head_sha`.
   - Do not: include PR body or comments in Jev state, allow `--admin` auto-merge on `acastro2/alex-skills`, allow `harness/` or `.github/` changes to auto-merge, or skip `--match-head-commit`.
   - Verify: `HOME=/nonexistent-am HARNESS_NO_GH=1 HARNESS_JUDGE=fallback bun test harness/tests/auto-merge.test.ts harness/tests/approval-gates.test.ts harness/tests/merge-ci-gate.test.ts harness/tests/approve-allowed.test.ts` exits 0.
+- **No-impact prod deploy auto-approve (`deploy-auto`, `harness/src/worktree/deploy-auto.ts`, `harness/src/worktree/command.ts`, `harness/src/ledger/registry.ts`, added 2026-12-12):** auto-approves `tf-production` GitHub deployment approvals (`gh api repos/<repo>/actions/runs/<id>/pending_deployments -f state=approved ...`) without asking Alex when dev applied cleanly in the same run and the prod plan matches dev with zero destroys or replacements. Why: safe, verified Builder Tools production applies no longer wait for a manual tap while risky or mismatched plans still fall back to Alex.
+  - Default mode: `enforce` in `harness/src/ledger/registry.ts`. Turn off or switch to `advise` anytime via the dashboard, `setMode(db, "deploy-auto", "off" | "advise")`, kill switch (`harness_off`), or `HARNESS_DISABLE=deploy-auto`.
+  - Conditions (all must hold; any failure, `gh` error, parse doubt, or exception fails closed and asks Alex):
+    1. Repo matches `isBuilderToolsRepo` (`/^ChamberlainGroup-myQ-Shared\/(?:bt-[A-Za-z0-9._-]+|builder-hub)$/i`).
+    2. Every pending environment being approved (matched by requested `environment_ids[]`, or all pending if none given) has a name matching `/prod/i`.
+    3. `GET repos/<repo>/actions/runs/<id>/jobs` has at least one non-skipped job matching `/\b(dev|development)\b/i` and `/apply/i`, and every such job has `conclusion === "success"`.
+    4. Plan logs (`gh api --allow-escape-sequences repos/<repo>/actions/jobs/<id>/logs`) of non-skipped dev (`/\b(dev|development)\b/i` + `/plan|changes/i`) and prod (`/\bprod(uction)?\b/i` + `/plan|changes/i`) jobs parse `"Plan: A to add, C to change, D to destroy."` or `"No changes."` (0/0/0) after stripping ANSI and GHA timestamps, summed per side; both sides must have at least one plan.
+    5. Prod `destroy === 0` and no prod log line contains `"must be replaced"`.
+    6. Prod `(add, change, destroy)` equals dev `(add, change, destroy)`.
+    7. Existing `deploy.gate` (`evalGateBand`) returned a real Jev score (`source === "jev"`, not `"fallback"`) with `p <= 0.20`.
+    8. Fewer than 10 `deploy.auto` journal rows with `time >= now - 1h` (`DEPLOY_AUTO_HOURLY_CAP = 10`).
+  - Behavior and journal: on auto-approve, skips the question/elicitation, runs the existing pre-POST pending deployments race check, executes the command once, journals `deploy.auto` (`outcome: "allow"`, `rule_id: "deploy-auto"`, `{ repo, run_id, env, dev, prod, p }`) and `command.approved` with `auto: true`, and prefixes the output with `Auto-approved <env> (dev apply OK, prod plan = dev: <a>/<c>/<d>, Jev <p>).`. On skip (when enabled), journals `deploy.auto_skipped` (`{ repo, run_id, reason }`) and adds `🟡 AUTO: skipped — <reason>` to Section 3 of the prompt. In `advise` mode, journals `deploy.auto_eligible` (`{ repo, run_id, would_auto_approve, reason? }`) and still asks Alex.
+  - Do not: skip the existing `deploy.gate` refuse paths (empty pending, env mismatch, `p >= 0.80`), skip the pre-POST pending deployments race check, accept fallback Jev scores, or allow destroys or `"must be replaced"` in prod.
+  - Verify: `cd harness && bun test tests/deploy-auto.test.ts tests/approval-gates.test.ts` exits 0.
 
 ## Resource caps and janitor
 
