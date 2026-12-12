@@ -100,7 +100,7 @@ test("all-green checks (pass/skipping) proceed unchanged with no CI line, no Jev
 
   expect(out.ok).toBe(true)
   expect(shown).not.toBeNull()
-  expect(shown!).not.toContain("CI:")
+  expect(shown!).toContain("🟢 CI: OK")
   expect(judgeCalls).toBe(0)
   expect(ciGateRows()).toHaveLength(0)
   expect(verifyChain(db).ok).toBe(true)
@@ -234,13 +234,13 @@ test("failing checks + Jev 0.1 proceeds to question with 'unrelated', caps names
 
   expect(out.ok).toBe(false)
   expect(out.needs_question).toBe(true)
-  const firstLine = out.questions![0]!.question.split("\n")[0]!
-  expect(firstLine).toContain("CI: 6 red/running")
-  expect(firstLine).toContain("c1")
-  expect(firstLine).toContain("c5")
-  expect(firstLine).not.toContain("c6-overflow")
-  expect(firstLine).toContain("unrelated")
-  expect(firstLine).toContain("0.10")
+  const q = out.questions![0]!.question
+  expect(q.split("\n")[0]).toBe("🔀 WHAT: Merge o/r#1095 (SQUASH)")
+  expect(q).toContain("🔴 CI: 6 red/running")
+  expect(q).toContain("c1")
+  expect(q).toContain("c5")
+  expect(q).not.toContain("c6-overflow")
+  expect(q).toContain("🟢 JEV: unrelated to this change (0.10)")
 
   const parsedState = JSON.parse(seenState)
   expect(parsedState.files).toHaveLength(60)
@@ -282,11 +282,10 @@ test("no checks + Jev unavailable (real fallback) proceeds to question with 'uns
 
     expect(out.ok).toBe(false)
     expect(out.needs_question).toBe(true)
-    const firstLine = out.questions![0]!.question.split("\n")[0]!
-    expect(firstLine).toStartWith("CI:")
-    expect(firstLine).toContain("unsure")
-    expect(firstLine).toContain("n/a")
-    expect(firstLine).toContain("check before you tap Yes")
+    const q = out.questions![0]!.question
+    expect(q.split("\n")[0]).toBe("🔀 WHAT: Merge o/r#1092 (SQUASH)")
+    expect(q).toContain("🟡 CI: no checks ran")
+    expect(q).toContain("🟡 JEV: unsure — check before you tap Yes (n/a)")
 
     const rows = ciGateRows()
     expect(rows).toHaveLength(1)
@@ -326,9 +325,10 @@ test("pending check + mid Jev (0.5) warns with score; gh error falls back to CI 
     fakeJudge,
   )
   expect(midOut.needs_question).toBe(true)
-  const midLine = midOut.questions![0]!.question.split("\n")[0]!
-  expect(midLine).toContain("CI: 1 red/running (e2e)")
-  expect(midLine).toContain("Jev unsure (0.50)")
+  const midQ = midOut.questions![0]!.question
+  expect(midQ.split("\n")[0]).toBe("🔀 WHAT: Merge o/r#77 (MERGE COMMIT)")
+  expect(midQ).toContain("🔴 CI: 1 red/running (e2e)")
+  expect(midQ).toContain("🟡 JEV: unsure — check before you tap Yes (0.50)")
 
   // 2. gh pr checks error -> CI state unknown (unsure path), never crashes, Jev not called.
   let judgeCalled = 0
@@ -350,10 +350,10 @@ test("pending check + mid Jev (0.5) warns with score; gh error falls back to CI 
     },
   )
   expect(errOut.needs_question).toBe(true)
-  const errLine = errOut.questions![0]!.question.split("\n")[0]!
-  expect(errLine).toContain("CI:")
-  expect(errLine).toContain("unknown")
-  expect(errLine).toContain("Jev unsure (n/a)")
+  const errQ = errOut.questions![0]!.question
+  expect(errQ.split("\n")[0]).toBe("🔀 WHAT: Merge o/r#78 (MERGE COMMIT)")
+  expect(errQ).toContain("🟡 CI: state unknown")
+  expect(errQ).toContain("🟡 JEV: unsure (n/a)")
   expect(judgeCalled).toBe(0)
 
   // 3. gh pr checks exit 1 with "no checks reported" -> treated as none: true (not unknown).

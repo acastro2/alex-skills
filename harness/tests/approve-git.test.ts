@@ -160,8 +160,8 @@ test("(a) branch -D: offer lists unmerged commit, grant deletes branch, second c
     ])
     expect(r1.questions![0]!.question).toContain("wip unmerged change")
     expect(r1.questions![0]!.question).toContain("1 unmerged commit")
-    expect(r1.questions![0]!.question).toContain(cmd)
-    expect(r1.questions![0]!.question).toContain("Why: drop spike")
+    expect(r1.questions![0]!.question).toContain("🧹 WHAT: Delete branch feat-unmerged")
+    expect(r1.questions![0]!.question).toContain("💡 WHY: drop spike")
     expect(branchExists(repo, "feat-unmerged")).toBe(true)
 
     // Question answer mints a single-use 2 min grant bound to `cmd <trimmed>`.
@@ -249,7 +249,7 @@ test("(b) refusals reject without an offer; worktree remove --force lists dirty 
     expect(w1.questions![0]!.question).toContain("scratch.txt")
     expect(w1.questions![0]!.question).toContain("a.txt")
     expect(w1.questions![0]!.question).toContain("2 ")
-    expect(w1.questions![0]!.question).toContain(wtCmd)
+    expect(w1.questions![0]!.question).toContain(`🧹 WHAT: Force-remove worktree ${wtDirty}`)
     expect(existsSync(wtDirty)).toBe(true)
 
     await answerQuestion({ session: "s1", questions: w1.questions!, label: "Yes, run it", time: Date.now() })

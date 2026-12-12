@@ -273,11 +273,22 @@ export const TOOLS: Tool[] = [
       {
         sha: { type: "string", description: "Full 40-character commit sha to apply" },
         cwd: { type: "string", description: "Repo path. Defaults to the server's working directory." },
+        why: {
+          type: "string",
+          maxLength: 300,
+          description: "Optional short single-line reason (<= 300 chars) shown to Alex as `💡 WHY:` in harness_apply",
+        },
       },
       ["sha"],
     ),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    run: (a, c) => viaFresh("proof/apply.ts", "request", { session: c.session, sha: str(a, "sha", true), cwd: str(a, "cwd") }),
+    run: (a, c) =>
+      viaFresh("proof/apply.ts", "request", {
+        session: c.session,
+        sha: str(a, "sha", true),
+        cwd: str(a, "cwd"),
+        why: str(a, "why"),
+      }),
   },
   {
     name: "harness_apply",
@@ -387,13 +398,13 @@ export const TOOLS: Tool[] = [
         reason: {
           type: "string",
           maxLength: 300,
-          description: "Optional short single-line reason (<= 300 chars) shown to Alex above the command",
+          description: "Optional short single-line reason (<= 300 chars) shown to Alex as `💡 WHY:` below `WHAT:`",
         },
         what: {
           type: "string",
           maxLength: 300,
           description:
-            "Optional short single-line summary (<= 300 chars) of what the command changes, shown as `What:` right below `Why:` (for PR merges, GitHub's verified PR title, author, and diff stats are fetched automatically and placed first).",
+            "Optional short single-line summary (<= 300 chars) of what the command changes, appended to `WHAT:` (for PR merges, GitHub's verified PR title, author, and diff stats are fetched automatically and placed first).",
         },
       },
       ["command"],

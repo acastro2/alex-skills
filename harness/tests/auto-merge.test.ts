@@ -431,7 +431,7 @@ test("Layer 2 fail-closed: fallback source, complete < 0.65, risk > 0.20, or bla
         complete: { value: 0.45, source: "jev" },
       },
       expectedReason: "jev_incomplete",
-      expectIncompleteNote: "Auto-merge skipped: Jev is not sure this PR is complete (complete 0.45).",
+      expectIncompleteNote: "🟡 JEV: skipped auto-merge — not sure this PR is complete (0.45)",
     },
     {
       name: "risk_high",

@@ -899,7 +899,15 @@ export async function handleConfigApply(
 
   const target = configTarget(req.id, req.digest)
   const digest8 = req.digest.slice(0, 8)
-  const question = `${req.review.trimEnd()}\n\nOne-time grant, valid 2 min, to apply config change ${digest8}`
+  const filesLabel = req.files.join(", ")
+  const cleanWhy = req.why
+    .replace(/\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/g, "")
+    .replace(/[\x00-\x1f\x7f\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300)
+    .trimEnd()
+  const question = `🔧 WHAT: Apply config change ${digest8} to ${filesLabel}\n${req.patch.trimEnd()}\n\n💡 WHY: ${cleanWhy}`
 
   if (!holds(db, { kind: "merge", session: o.session, target, now })) {
     const clientName = server?.getClientVersion()?.name
