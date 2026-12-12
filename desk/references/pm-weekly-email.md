@@ -6,8 +6,10 @@ merges-per-day bars, the ticket-flow bars, the backlog line, the cleanup note, a
 
 ```
 report-<week>.json (words) ─┐
-                            ├─> render_email.py ─> <week>.email.html ─> Outlook draft (--draft)
-facts-<week>.json ──────────┘     assets/weekly/email/<template>.html
+                            ├─> render_email.py ─┬─> <week>.email.html    (--out, Outlook draft --draft)
+facts-<week>.json ──────────┘     assets/weekly/ │
+                                  email/<template>.html
+                                                 └─> <week>.artifact.html (--out-artifact, Copy as email)
 ```
 
 ## The report file
@@ -62,11 +64,23 @@ draws no bar: a 2 px cell showed as an empty box in Outlook.
 - **Review.** Render without `--draft` first, then run the `reviewer` skill on the email. Check sections against each other. If a
   bug sits on a part the same report says was removed, mark it "likely moot". Do not hide it.
 
-## Never paste a web page into Outlook
+## Never paste an arbitrary web page into Outlook
 
-Outlook strips CSS classes and SVG. The email goes only through `render_email.py` and its
-draft step. When the run host is not the Mac, render without `--draft` and say the HTML file
-is waiting. On the Mac, open it as a draft with `render_email.open_draft(<path>, <subject>)`.
+Outlook strips CSS classes and SVG. Send only HTML rendered by `render_email.py`:
+
+| Host / workflow | Command flags | What it does |
+| --- | --- | --- |
+| Mac with Outlook | `--out <week>.email.html --draft` | Writes plain `<html><head><body>` email HTML and opens an Outlook draft via AppleScript |
+| Linux / browser preview / Hub artifact | `--out-artifact <week>.artifact.html` | Writes a standalone Ops Console viewer with a **Copy as email** button and theme toggle |
+| Both in one pass | `--out <week>.email.html --out-artifact <week>.artifact.html` | Writes both files from the same validated report and facts |
+
+Pass at least one of `--out` or `--out-artifact` (otherwise exit 2). `--draft` requires `--out`
+(otherwise exit 2). The **Copy as email** button copies the exact inline-styled `bt-card` email
+table (`text/html`) plus a plain-text fallback (`text/plain`). Outside a sandboxed iframe it
+also opens Outlook web compose with the subject prefilled; inside a sandboxed Hub iframe
+(`window.origin === "null"`) it copies via `execCommand("copy")`, skips `window.open`, and
+prompts the user to switch to Outlook and press Cmd/Ctrl+V. On the Mac, you can also open an
+existing `--out` file with `render_email.open_draft(<path>, <subject>)`.
 
 ## Why a script and AppleScript
 
@@ -96,6 +110,16 @@ Inline styles carry the light palette; every colored element has a `bt-*` class.
 `#FFFFFE`, never `#FFFFFF` (Apple Mail). Colors live in the template, not the script, so
 another template with the same blocks drops in with `--template <name>`.
 The light palette is in the inline styles, the dark palette in the `dark_style` block.
+
+Key blocks in `desk/assets/weekly/email/light.html`:
+
+| Block | Used by | Purpose |
+| --- | --- | --- |
+| `frame`, `dark_style` | `render()` / `--out` | Plain `<html><head><body>` Outlook AppleScript document (no doctype, no `<title>`, no comments, no `<script>`, no buttons) |
+| `card` | `render()` and `render_artifact()` | Shared 880 px `<table class="bt-card">` containing all report sections; substituted into `frame` as `$card` and into `artifact_frame` as `$card` and the clipboard JSON payload |
+| `artifact_frame` | `render_artifact()` / `--out-artifact` | Standalone HTML5 Ops Console viewer with sticky topbar, **Copy as email** button, sun/moon theme toggle, toast, `aria-live` status, and `#weekly-email-data` JSON payload |
+| `artifact_style` | `render_artifact()` / `--out-artifact` | Ops Console v2.6 tokens, theme-toggle rules, scoped dark-mode `.bt-*` overrides for both system dark and explicit toggle, mobile `<=600px`, reduced motion, high contrast, and print rules |
+| `artifact_script` | `render_artifact()` / `--out-artifact` | Theme toggle (`localStorage` wrapped in `try/catch` for sandboxed iframes) and `Copy as email` rich-HTML clipboard handler with `window.origin === "null"` fallback |
 
 What each Outlook does in dark mode (swatch emails, 2026-11-13, Outlook 16.115 and the web):
 

@@ -2,11 +2,13 @@
 """Render the weekly status email: the report's words (report JSON) in a designed template, with
 every number computed from the collector's facts JSON.
 
-  render_email.py --report R --facts F --out OUT [--template light] [--draft]
+  render_email.py --report R --facts F [--out OUT] [--out-artifact ARTIFACT] [--template light] [--draft]
 
-Output is a plain <html><head><body> document: no doctype, no title, no comments, no
+Output for --out is a plain <html><head><body> document: no doctype, no title, no comments, no
 <!--[if mso]> blocks, because those give an empty body in Outlook's AppleScript. The dark-mode
 <style> goes in <head>, because a <style> in the body shows up as visible text.
+--out-artifact writes a standalone Ops Console web viewer wrapping the same email card with a
+Copy as email button and theme toggle.
 Colors and layout live in assets/weekly/email/<template>.html, never here.
 Exit 0 on success, 2 for a bad report or bad JSON, 1 when the Outlook draft fails."""
 from __future__ import annotations
@@ -455,7 +457,96 @@ def check(report: dict, facts: dict) -> None:
             raise ReportError(f"{key}: at most {limit} items, got {size}")
 
 
-def render(report: dict, facts: dict, template: str = "light") -> str:
+def _safe_json_for_script(obj: object) -> str:
+    """Serialize JSON safe to embed inside a <script type="application/json"> tag."""
+    dumped = json.dumps(obj, ensure_ascii=False)
+    return (
+        dumped.replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _render_plain(report: dict, facts: dict) -> str:
+    first, last = (dt.date.fromisoformat(d) for d in facts["window"])
+    lines = [
+        subject(report, facts),
+        f"{week_range(first, last)}, {last.year} | {report['from']} -> {facts['manager']}",
+        "",
+        "DECISIONS NEEDED",
+    ]
+    if report["decisions"]:
+        for n, item in enumerate(report["decisions"], start=1):
+            lines.append(f"{n}. {item['ask']}")
+            for i, option in enumerate(item["options"]):
+                code = f"{n}{chr(65 + i)}"
+                if option.get("picked"):
+                    detail = f" {option['detail']}" if option.get("detail") else ""
+                    lines.append(f"   {code} {option['label']}{detail} [My pick]")
+                else:
+                    lines.append(f"   {code} {option['label']}")
+            lines.append(f"   Why: {item['why']}")
+    else:
+        lines.append("None this week.")
+
+    shipped = shipped_of(report)
+    if shipped:
+        lines.extend(["", "SHIPPED THIS WEEK"])
+        for group in shipped:
+            lines.append(f"{group['theme'].upper()}: {group['headline']}")
+            for feature in group["features"]:
+                refs = ", ".join(r["ref"] for r in feature["refs"])
+                lines.append(f"- {feature['text']} ({refs})")
+    elif report.get("done"):
+        lines.extend(["", "DONE"])
+        for group in report["done"]:
+            lines.append(group["theme"].upper())
+            for item in group.get("items") or []:
+                ref = f" ({item['ref']})" if item.get("ref") else ""
+                lines.append(f"- {item['text']}{ref}")
+
+    if report.get("in_flight"):
+        lines.extend(["", "IN FLIGHT"])
+        for item in report["in_flight"]:
+            ref = f" ({item['ref']})" if item.get("ref") else ""
+            lines.append(f"{item['title']}{ref}")
+            for text in item["lines"]:
+                lines.append(f"- {text}")
+            if item.get("url"):
+                lines.append(f"  {item['url']}")
+        if report.get("diagrams_url"):
+            lines.append(f"Diagrams: {report['diagrams_url']}")
+
+    if report["next"]:
+        lines.extend(["", "NEXT"])
+        for text in report["next"]:
+            lines.append(f"- {text}")
+
+    if report.get("blocked"):
+        lines.extend(["", "BLOCKED"])
+        for item in report["blocked"]:
+            waiting = f" (waiting on {item['waiting_on']})" if item.get("waiting_on") else ""
+            lines.append(f"- {item['text']}{waiting}")
+
+    if report.get("ideas"):
+        lines.extend(["", "IDEAS (BACKLOG, NOT COMMITTED)"])
+        for text in report["ideas"]:
+            lines.append(f"- {text}")
+
+    team = facts.get("team")
+    if team is not None and report.get("team"):
+        team_name = str(team.get("name") or "").upper()
+        lines.extend(["", f"TEAM: {team_name}" if team_name else "TEAM"])
+        for item in report["team"]:
+            ref = f" ({item['ref']})" if item.get("ref") else ""
+            lines.append(f"- {item['text']}{ref}")
+
+    return "\n".join(lines)
+
+
+def _build_parts(report: dict, facts: dict, template: str = "light") -> tuple[Email, str, str, int]:
     check(report, facts)
     email = Email(load_blocks(template))
     first, last = (dt.date.fromisoformat(d) for d in facts["window"])
@@ -497,10 +588,39 @@ def render(report: dict, facts: dict, template: str = "light") -> str:
             sections.append(jira)
         sections.append(email.team(report, team, [first, last], bare_zero_days=bool(shipped)))
     sections.append(email.footer(facts, team, range_text))
+    card_html = email.fill("card", content="\n".join(sections))
+    return email, card_html, range_text, last.year
+
+
+def render(report: dict, facts: dict, template: str = "light") -> str:
+    email, card_html, _, _ = _build_parts(report, facts, template)
     out = email.fill("frame", style=email.block("dark_style"), preview=esc(report["preview"]),
-                     content="\n".join(sections))
+                     card=card_html)
     # Plain ASCII survives any Outlook read of the file.
     return out.encode("ascii", "xmlcharrefreplace").decode("ascii")
+
+
+def render_artifact(report: dict, facts: dict, template: str = "light") -> str:
+    email, card_html, range_text, year = _build_parts(report, facts, template)
+    card_ascii = card_html.encode("ascii", "xmlcharrefreplace").decode("ascii")
+    subj = subject(report, facts)
+    payload = {
+        "outlook_email": {
+            "subject": subj,
+            "html": card_ascii,
+            "plain": _render_plain(report, facts),
+        }
+    }
+    return email.fill(
+        "artifact_frame",
+        subject=esc(subj),
+        range=range_text,
+        year=year,
+        card=card_ascii,
+        payload_json=_safe_json_for_script(payload),
+        viewer_style=email.block("artifact_style"),
+        viewer_script=email.block("artifact_script"),
+    )
 
 
 def subject(report: dict, facts: dict) -> str:
@@ -531,25 +651,36 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--report", type=Path, required=True)
     ap.add_argument("--facts", type=Path, required=True)
-    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--out", type=Path, help="write Outlook-safe email HTML")
+    ap.add_argument("--out-artifact", type=Path, help="write standalone web artifact with Copy as email")
     ap.add_argument("--template", default="light")
-    ap.add_argument("--draft", action="store_true", help="also create and open an Outlook draft")
+    ap.add_argument("--draft", action="store_true", help="also create and open an Outlook draft (requires --out)")
     args = ap.parse_args(argv)
+    if not args.out and not args.out_artifact:
+        print("render_email: pass at least one of --out or --out-artifact", file=sys.stderr)
+        return 2
+    if args.draft and not args.out:
+        print("render_email: --draft requires --out", file=sys.stderr)
+        return 2
     try:
         report = json.loads(args.report.read_text(encoding="utf-8"))
         facts = json.loads(args.facts.read_text(encoding="utf-8"))
         if not isinstance(report, dict) or not isinstance(facts, dict):
             raise ReportError("report and facts must be JSON objects")
-        out = render(report, facts, args.template)
+        out = render(report, facts, args.template) if args.out else None
+        artifact = render_artifact(report, facts, args.template) if args.out_artifact else None
     except (ReportError, OSError, ValueError, AttributeError, TypeError) as exc:
         print(f"render_email: {exc}", file=sys.stderr)
         return 2
-    try:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(out, encoding="utf-8")
-    except OSError as exc:
-        print(f"render_email: cannot write {args.out}: {exc}", file=sys.stderr)
-        return 2
+    for target, content in ((args.out, out), (args.out_artifact, artifact)):
+        if target is None or content is None:
+            continue
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        except OSError as exc:
+            print(f"render_email: cannot write {target}: {exc}", file=sys.stderr)
+            return 2
     if args.draft:
         try:
             open_draft(args.out, subject(report, facts))
