@@ -29,17 +29,30 @@ in Slack.
 
    ≥ 0.80 answered: drop. ≤ 0.20: keep. Between: read and decide, and report it.
 4. **File it.** `desk.py add --who "<name>" --what "<one imperative step>" --source-url <permalink>
-   --kind slack|teams|mail|jira|github|meeting [--due YYYY-MM-DD]`. `who` is the person waiting (for a
-   promise, the person promised). Set `--due` only from words in the source ("by Friday", a meeting date);
-   never invent one. A repeat of the same link returns the existing promise: that is the dedupe.
+   --kind slack|teams|mail|jira|github|meeting [--direction mine|waiting] [--due YYYY-MM-DD]`.
+   - `--direction mine` (default): Alex owes someone an action; `who` is the person waiting or promised.
+   - `--direction waiting`: someone else owes Alex an action or deliverable (delegation); `who` is the person
+     Alex is waiting on.
+   - `--source-url` accepts `http://`, `https://`, `vault://`, or `obsidian://`. For scribe meeting notes, use
+     `vault://Scribe/Meetings/Transcripts/<filename>`. Bare paths and other schemes are rejected.
+   - Set `--due` only from words in the source ("by Friday", a meeting date); never invent one. A repeat of
+     the same link returns the existing promise: that is the dedupe.
 5. **Ticks first.** `slack_read_canvas` the canvas (`canvas_id` in `state.json`). Every line that reads
-   `* [x]` is Alex closing it by hand: match it to the open promise by its `source` link and run
-   `desk.py close <id> --evidence "ticked in the canvas"`. Do this before step 6 rewrites the canvas, or the
-   tick is lost and the promise comes back.
-6. **Close pass.** For each open promise (`desk.py list`), look for evidence since it was filed: Alex's
-   reply in the same thread (Set R above), the PR merged (`gh pr view --json state`), the Jira item in a
-   done status. Found → `desk.py close <id> --evidence "<what and where>"`. Not found → leave it.
-7. **Rewrite the canvas.** `desk.py canvas` prints the content. First run: `slack_create_canvas` with title
+   `* [x]` is Alex closing it by hand (in `# Now`, `# Later`, or `# Waiting on`): match it to the open
+   promise by its `source` link and run `desk.py close <id> --evidence "ticked in the canvas"`. Do this before
+   step 7 rewrites the canvas, or the tick is lost and the promise comes back.
+6. **Close pass.** For each open promise (`desk.py list`, or filter with `--direction mine|waiting`), look
+   for evidence since it was filed:
+   - For `mine`: Alex's reply in the same thread, the PR merged (`gh pr view --json state`), or the Jira item
+     in a done status.
+   - For `waiting`: the other person's reply or deliverable in the same thread, their PR merged, their Jira
+     item moved to done, or Alex confirming it is done.
+   Found → `desk.py close <id> --evidence "<what and where>"`. Not found → leave it.
+7. **Rewrite the canvas.** `desk.py canvas` prints `# Now (n)` and `# Later (n)` for `mine` items (capped at
+   7 in `Now`), `# Waiting on (n)` for open `waiting` items (never consuming a `Now` slot), and
+   `# Done this week (n)`. Run `desk.py stale` to list open `waiting` items that are overdue or created at
+   least 3 working days (Mon–Fri) ago; the canvas marks overdue waiting items with `**overdue**` and
+   non-overdue stale waiting items with `**stale**`. First run: `slack_create_canvas` with title
    `Desk — promises`, then `desk.py canvas-id <id>`. Every later run: `slack_read_canvas` for fresh section
    ids, then one `slack_update_canvas` call that deletes every body section and appends the new content.
    Never create a second canvas: the list lives in one place and never piles up.
@@ -47,7 +60,7 @@ in Slack.
    DMed today. If any: one `slack_send_message` to Alex's own DM (`channel_id` = his user id) with one line
    each and the canvas link. Slack tools cannot edit or delete a message, so never send more than this one.
 9. **Set the cursors** for every source read in full. Report: coverage lines, promises added, closed, the
-   Now count, and every `Jev unsure` line.
+   Now count, the stale Waiting on count (`desk.py stale`), and every `Jev unsure` line.
 
 ## Open risk
 

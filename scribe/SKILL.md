@@ -209,7 +209,7 @@ its summary. When a run cleans more than one meeting and the host has subagents,
   copied in full; the two write targets (that same JSON for the label rewrites and
   `provenance.speaker_hints`, and `~/.scribe/transcripts/<id>.summary.md`); and the
   no-invention rules. Tell it: no other files; reply with
-  the paths it wrote and any confirmed `wrong => Right` glossary lines.
+  the paths it wrote, the classified meeting type, and any confirmed `wrong => Right` glossary lines.
 - Use a subagent that runs this session's model (Claude Code: Task; OpenCode: `general`).
   Never hand transcript text to a cheap or remote-model agent.
 - When all are back: check that each summary file exists, and for every `likely` label check
@@ -231,8 +231,14 @@ One meeting, or no subagents on this host: run all eight steps serially.
    Then read `turns[].text` in full. Do not summarize from grep hits.
 2. **Keep the full meeting** (see **Hard constraints**): nothing is withheld. Summarize
    every topic. Apply the normal transcript cleaning below.
-3. **Write the summary file** to `~/.scribe/transcripts/<id>.summary.md`. Voice: neutral
-   reference, terse, factual, like a Bard note. Shape:
+3. **Classify the meeting type and write the summary file** to
+   `~/.scribe/transcripts/<id>.summary.md`. First classify the meeting from title,
+   attendees, and transcript text as one of: `1on1` (two-person check-in or coaching),
+   `exec` (leadership, executive, or steering review), `team` (recurring team sync or
+   standup), `design` (architecture, RFC, or design review), `vendor` (external vendor or
+   partner call), or `general` (anything else or unclear). Keep all hard constraints: no
+   curation, nothing withheld, and never invent owners, dates, decisions, risks, or
+   feedback. Voice: neutral reference, terse, factual, like a Bard note. Shape:
 
    ```markdown
    ## Summary
@@ -244,7 +250,18 @@ One meeting, or no subagents on this host: run all eight steps serially.
    Only decisions someone stated as decided. Empty section → omit it.
 
    ## Actions
-   `Owner → action (due if stated)`. Only explicit commitments. Empty → omit.
+   ### Alex's Commitments
+   `Owner → action (due if stated)`. Only explicit commitments Alex made. Empty → omit.
+
+   ### Waiting On Others
+   `Owner → action (due if stated)`. Only explicit commitments others made. Empty → omit.
+   (Omit `## Actions` if both subsections are empty.)
+
+   ## Open Risks / Escalations
+   Only for `exec`, `design`, `team`, or `vendor` when stated in the transcript. Empty → omit.
+
+   ## Coaching / Feedback
+   Only for `1on1`, factual only, never invented or inferred. Empty → omit.
    ```
 
    HiDock turns carry speaker labels (`speaker 0`, `speaker 1`, ...). A label reads
@@ -259,13 +276,15 @@ One meeting, or no subagents on this host: run all eight steps serially.
      --vault "$VAULT" \
      --summary-file ~/.scribe/transcripts/<id>.summary.md \
      --glossary "$VAULT/Scribe/Glossary.md" \
+     [--meeting-type 1on1|exec|team|design|vendor|general] \
      [--title "..."] [--attendees "A,B"] [--tags aab,forum]
    ```
 
    The script applies the glossary (case-insensitive, whole words), drops filler words, merges
-   same-speaker turns, and writes frontmatter (`type: transcript`, `source`, `date`, `speakers`,
-   `provenance`). It refuses to overwrite without `--force`. stdout is the
-   note path.
+   same-speaker turns, and writes frontmatter (`type: transcript`, `source`, `meeting_type` when
+   passed, `date`, `speakers`, `provenance`). `--meeting-type <type>` adds
+   `meeting_type: <type>` to frontmatter and `meeting/<type>` to `tags` (deduplicated). It
+   refuses to overwrite without `--force`. stdout is the note path.
 5. **Glossary upkeep**: when you confirmed a garble → real name during the summary, append a
    `- wrong => Right` line to `<vault>/Scribe/Glossary.md`. Only confirmed ones.
 6. **State**: add the item to `.scribe-state.json` (`teams.<eventId>`, `hidock.<deviceFile>`, or
@@ -327,9 +346,10 @@ date: 2026-09-02T20:00:56Z
 end: 2026-09-02T21:25:40Z
 duration_min: 85
 source: teams            # or hidock
+meeting_type: design     # optional: 1on1 | exec | team | design | vendor | general
 speakers: ["Ana Silva", "Bruno Costa"]   # who actually spoke; ["speaker 0", ...] for hidock
 attendees: ["Ana Silva", "Bruno Costa", "Carla Reyes"]
-tags: ["scribe", "meeting", "source/teams"]
+tags: ["scribe", "meeting", "source/teams", "meeting/design"]
 provenance:
   teams_event_id: "..."
   transcript_uri: "..."

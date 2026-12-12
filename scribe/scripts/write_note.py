@@ -5,7 +5,8 @@ Usage:
     python3 write_note.py <transcript.json> --vault <vault_root> \\
         [--summary-file summary.md] [--description "text"] [--title "text"] \\
         [--glossary <vault>/Scribe/Glossary.md] \\
-        [--attendees "A,B"] [--tags a,b] [--dir Scribe/Personal] [--force] [--dry-run]
+        [--attendees "A,B"] [--tags a,b] [--meeting-type 1on1|exec|team|design|vendor|general] \\
+        [--dir Scribe/Personal] [--force] [--dry-run]
 
 Cleaning (deterministic, see scribe_common.clean_turns): glossary replacement,
 filler-word removal, duplicate-word collapse, whitespace collapse, then
@@ -27,6 +28,9 @@ from datetime import datetime
 from pathlib import Path
 
 import scribe_common as common
+
+
+MEETING_TYPES = ("1on1", "exec", "team", "design", "vendor", "general")
 
 
 def _split_csv(value: str | None) -> list[str]:
@@ -63,6 +67,7 @@ def build_frontmatter(
     attendees: list[str],
     tags: list[str],
     glossary_replacements: int,
+    meeting_type: str | None = None,
 ) -> str:
     lines = ["---"]
     lines.append("type: transcript")
@@ -79,11 +84,16 @@ def build_frontmatter(
         lines.append(f"duration_min: {duration_min}")
 
     lines.append(f"source: {transcript['source']}")
+    if meeting_type is not None:
+        lines.append(f"meeting_type: {meeting_type}")
     lines.append(f"speakers: {common.yaml_flow_list(transcript.get('speakers', []))}")
     if attendees:
         lines.append(f"attendees: {common.yaml_flow_list(attendees)}")
 
-    all_tags = ["scribe", "meeting", f"source/{transcript['source']}"] + tags
+    all_tags = ["scribe", "meeting", f"source/{transcript['source']}"]
+    if meeting_type is not None:
+        all_tags.append(f"meeting/{meeting_type}")
+    all_tags = list(dict.fromkeys(all_tags + tags))
     lines.append(f"tags: {common.yaml_flow_list(all_tags)}")
 
     provenance = transcript.get("provenance") or {}
@@ -134,6 +144,7 @@ def build_note(
     tags: list[str],
     description_override: str | None = None,
     title_override: str | None = None,
+    meeting_type: str | None = None,
 ) -> tuple[str, list[dict], int]:
     """Returns (note content, cleaned turns, glossary replacement count)."""
     cleaned_turns, glossary_replacements = common.clean_turns(transcript["turns"], glossary)
@@ -147,7 +158,9 @@ def build_note(
 
     description = description_override or _description(summary_text, transcript["source"])
 
-    frontmatter = build_frontmatter(transcript, title, description, attendees, tags, glossary_replacements)
+    frontmatter = build_frontmatter(
+        transcript, title, description, attendees, tags, glossary_replacements, meeting_type
+    )
     body = build_body(title, summary_text, cleaned_turns)
     note = frontmatter + "\n\n" + body + "\n"
     return note, cleaned_turns, glossary_replacements
@@ -187,6 +200,12 @@ def main() -> None:
     parser.add_argument("--glossary", default=None, help="Markdown glossary file (- wrong => Right per line)")
     parser.add_argument("--attendees", default=None, help="Comma-separated attendee names")
     parser.add_argument("--tags", default=None, help="Comma-separated extra tags")
+    parser.add_argument(
+        "--meeting-type",
+        choices=MEETING_TYPES,
+        default=None,
+        help="Optional meeting type classification",
+    )
     parser.add_argument("--force", action="store_true", help="Overwrite the note if it already exists")
     parser.add_argument("--dry-run", action="store_true", help="Print the note to stdout; write nothing")
     args = parser.parse_args()
@@ -197,7 +216,14 @@ def main() -> None:
     tags = _split_csv(args.tags)
 
     note, cleaned_turns, glossary_replacements = build_note(
-        transcript, glossary, args.summary_file, attendees, tags, args.description, args.title
+        transcript,
+        glossary,
+        args.summary_file,
+        attendees,
+        tags,
+        args.description,
+        args.title,
+        args.meeting_type,
     )
     note_path = note_path_for(args.vault, transcript, args.title, args.dir)
 
