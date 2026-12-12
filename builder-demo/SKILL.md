@@ -28,20 +28,24 @@ Build demos from **per-step 5-second Gemini Omni 1.2 Flash clips
 both endpoints locks real pixels while Gemini Omni supplies motion, clicks, transitions,
 and native voiceover + UI SFX (`sound: true`). On the 2026-12-11 bake-off, Gemini Omni
 1.2 Flash was the only model that held on-screen names (Seedance 2.5 rendered "Getbuh" and
-"Datadok" and duplicated tiles; Veo 3.1 Fast dropped three of four labels).
+"Datadok" and duplicated tiles; Veo 3.1 Fast mangled "Jira", cut off "Slack", and invented
+logos).
 
 Text-only titles, chapters, and static slates go in `card` scenes rendered from SVG.
 Never ask an image model to invent third-party logos; composite real SVG assets.
 
 ## Brand and theme
 
-Use `ops-console-design` with the `chamberlain` preset. Dark theme is the default: signal
+Use `ops-console-design` with the `chamberlain` preset. Its hues are placeholders until
+brand supplies official hex values (`ops-console-design` flags `#00539B` as unconfirmed); say
+so in any review. Dark theme is the default: signal
 `#5CA2F0`, signal ink `#69AFFE`, ground `#0D0E0F`, surface `#151719`, dot grid `#25272A` at
 22px pitch, text `#E3E5E8`, muted `#8D939B`, line `#454A52`. For paper or slides, switch to
 light (`#00539B` on `#EAEAE7`). Override any token under `brand` in `demo.json`.
 
 A `card` uses mono 500 display prefixed `> ` with a signal block cursor, an optional
-uppercase eyebrow with a signal LED, and an Inter sub line. Captions use a 3px-radius
+uppercase eyebrow (`eyebrow`, or `label` for old files) with a signal LED, and an Inter `sub`
+line. Captions use a 3px-radius
 panel, 1px border, 3px left signal bar, mono uppercase label, and Inter body. Keep shapes
 flat: no gradients, no blurred shadows, only 3px or pill radii.
 
@@ -67,7 +71,25 @@ flat: no gradients, no blurred shadows, only 3px or pill radii.
    - **Prompt recipe:** dark Ops Console dot grid, glowing `#5CA2F0` circuit traces
      sweeping outward from the centered signal dot into the locked SVG card with zero
      layout or text changes, subtle analog synth swell, crisp tactile clicks, resolving
-     chime, and the short spoken voiceover line in quotes.
+     chime, and the short spoken line written as `The narrator says: <line>` with no quotation
+     marks. Google's best-practice guide says quotes make the model draw the words as
+     on-screen text.
+
+## One narrator for the whole demo
+
+`generate_video` has no `seed`, and Omni takes no voice reference, so the prompt is the only
+thing that holds the voice. Write one narrator line in `demo.json` (top-level `narrator`) and
+paste it word for word into every bumper and step prompt, then add `says: <line>` with no
+quotation marks. Example:
+
+```text
+A calm male narrator in his 40s, with a warm, low, steady voice, a neutral American accent
+and an unhurried, confident pace says: Builder Hub gives every engineer one endpoint.
+```
+
+On 2026-12-11, two separate 5 s clips with this line gave a voice Alex judged the same
+(median pitch 112.7 Hz and 104.6 Hz) and no on-screen text. Never paraphrase the narrator
+line between clips; a changed word is a new voice.
 
 ## Write it
 
@@ -112,8 +134,8 @@ live"), not clicks ("Clicked Save").
 
 2. **Launch all 5s step clips in parallel** with `generate_video` (`model: "opencode/gemini-omni-1.2-flash"`,
    `duration: 5`, `aspect: "16:9"`, `resolution: "1080p"`, `sound: true`, both `start` and
-   `end` PNGs, optional `references`). Describe the exact cursor move and transition, quote
-   the spoken line, ask for subtle UI SFX, and forbid inventing panels or altering text. Wait
+   `end` PNGs, optional `references`). Describe the exact cursor move and transition, write
+   the spoken line as `The narrator says: <line>` (no quotation marks), ask for subtle UI SFX, and forbid inventing panels or altering text. Wait
    for `<background-result>` notifications; never poll or sleep. Save as `clips/01-<step>.mp4`,
    `clips/02-<step>.mp4`, etc.
 
@@ -133,19 +155,29 @@ node ~/.agents/skills/builder-demo/bin/render.mjs demo.json
 ## Check it before you hand it over
 
 1. **Extract QA frames at `1.0s`, `2.5s`, and `4.5s`** from the intro, outro, and every
-   step clip with `ffmpeg`, and inspect them to verify typography lock-in and catch garbled
+   step clip with `ffmpeg`, and inspect them to verify typography lock-in, confirm no caption covers UI the step is about,
+   and catch garbled
    URLs, mangled commands, or invented buttons. Re-generate only bad step clips.
 2. Watch the full rendered MP4 end to end and check audio levels and scene transitions.
 3. Read every card, bumper, and caption at 100% scale and confirm zero tokens, emails, or
    internal customer data appear.
 4. Keep `demo.json`, `frames/`, and `clips/` beside `out/`.
 5. **Publish for the audience:**
-   - **Builder Hub prod (VPN):** run `bt artifact upload <file> --access everyone`.
+   - **Builder Hub prod (VPN):** run `bt artifact upload <file> --access everyone`. The
+     artifact viewer cannot play MP4 yet (opening one shows `{"detail":"Document page not
+     found"}`, and relative video paths in a bundle do not load in its sandboxed frame), so
+     viewers must use **Download**. Say that when you share the link.
    - **Off-VPN mobile playback (OpenCode mobile / iOS):** call `tools.opencode.artifact_create`
      on a directory holding `index.html`, `<video>.mp4`, and `poster.png` with relative
      `<video controls playsinline webkit-playsinline preload="metadata" poster="./poster.png">`.
      Never base64-inline large MP4s (iOS Safari stalls) and never link `/tmp/...` paths
      directly (OpenCode mobile resolves bare paths against `/api/fs/read/` in the workspace root).
+
+## Cost
+
+Gemini Omni is priced per token on OpenCode Console (USD 12/M at 2026-12-11), so the cost
+of one 1080p clip is not shown up front. Read the Console bill after the first demo and
+write the real per-clip cost here.
 
 ## What this is not
 

@@ -63,7 +63,7 @@ function svgCard(sc) {
   const eyebrowY = base - size - 78;
   const cursW = Math.round(size * 0.5);
   const cursX = Math.round(x + (2 + title.length) * 0.6 * size + 12);
-  const eyebrow = (sc.label ?? "").toUpperCase();
+  const eyebrow = (sc.eyebrow ?? sc.label ?? "").toUpperCase();
   const head = eyebrow
     ? `<circle cx="${x + 4}" cy="${eyebrowY - 4}" r="4" fill="${b.signal}"/>
   <text x="${x + 18}" y="${eyebrowY}" font-family="${b.mono}" font-size="19"
