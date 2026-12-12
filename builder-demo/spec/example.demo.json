@@ -4,30 +4,28 @@
   "size": [1920, 1080],
   "scenes": [
     {
-      "id": "open",
-      "kind": "card",
-      "label": "BUILDER TOOLS",
-      "title": "Builder Hub",
-      "sub": "One endpoint for every engineering system",
-      "seconds": 2.5
+      "id": "series-intro",
+      "kind": "clip",
+      "source": "clips/00-series-intro.mp4",
+      "speed": 1
     },
     {
       "id": "create",
       "kind": "clip",
-      "source": "clips/01-create.mp4"
+      "source": "clips/01-create.mp4",
+      "speed": 1
     },
     {
       "id": "open-link",
       "kind": "clip",
-      "source": "clips/02-share.mp4"
+      "source": "clips/02-share.mp4",
+      "speed": 1
     },
     {
-      "id": "close",
-      "kind": "card",
-      "label": "NEXT",
-      "title": "builder.tools",
-      "sub": "Artifacts, agents, and the tool gateway",
-      "seconds": 2
+      "id": "series-outro",
+      "kind": "clip",
+      "source": "clips/03-series-outro.mp4",
+      "speed": 1
     }
   ]
 }

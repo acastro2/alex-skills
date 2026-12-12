@@ -1,6 +1,6 @@
 ---
 name: builder-demo
-description: Write a Builder Hub demo video as one demo.json shot list, generate per-step 5s Gemini Omni clips with native audio pinned by real browse UI screenshots (or record locally with browse), and render a branded MP4 with rsvg-convert and ffmpeg. Use when asked for a demo, walkthrough, promo or feature video of Builder Hub or another internal tool.
+description: Write a Builder Hub demo video as one demo.json shot list, generate Ops Console series intro/outro motion bumpers with bumper.mjs and per-step 5s Gemini Omni clips with native audio pinned by real browse UI screenshots (or record locally with browse), and render a branded MP4 with render.mjs. Use when asked for a demo, walkthrough, promo, or feature video of Builder Hub or another internal tool.
 ---
 
 # Builder demo
@@ -13,10 +13,9 @@ why. Do not add a "type your own answer" option: the tool adds it. A decision wi
 plausible answer is not a question, so decide it and say why. If the host has no question
 tool, use `❓ **Q1 - <title>**: ...` and `➡️ <answer and why>` in the same place.
 
-A demo is written as one file, `demo.json`. It is a shot list, in order, and every
-scene is either an SVG `card`, a per-step Gemini Omni clip pinned with real UI
-screenshots, or a raw screen recording. The renderer turns it into an MP4. Nothing is
-edited by hand.
+Write each demo as one `demo.json` shot list in playback order. Every scene is a static
+SVG `card`, a 5-second Gemini Omni clip (bumper or UI step) pinned with `start` and `end`
+PNGs, or a raw screen recording. Render to MP4 with `render.mjs`; never edit video by hand.
 
 ## The one rule
 
@@ -24,32 +23,51 @@ edited by hand.
 generations drift off-layout, invent dark panels and fake buttons, and garble URLs and
 CLI commands.
 
-Instead, build demos from **per-step 5-second Gemini Omni 1.2 Flash clips
-(`opencode/gemini-omni-1.2-flash`)** pinned with real `start` and `end` UI screenshots.
-Pinning both endpoints locks the real Builder Hub pixels while Gemini Omni supplies
-cursor motion, clicks, smooth transitions, and native voiceover + UI SFX (`sound: true`).
-Measured on the 2026-12-11 bake-off, Gemini Omni 1.2 Flash was the only model that held
-on-screen names without mangling them (Seedance 2.5 rendered "Getbuh" and "Datadok" and
-duplicated tiles; Veo 3.1 Fast dropped three of four labels).
+Build demos from **per-step 5-second Gemini Omni 1.2 Flash clips
+(`opencode/gemini-omni-1.2-flash`)** pinned with real `start` and `end` PNGs. Pinning
+both endpoints locks real pixels while Gemini Omni supplies motion, clicks, transitions,
+and native voiceover + UI SFX (`sound: true`). On the 2026-12-11 bake-off, Gemini Omni
+1.2 Flash was the only model that held on-screen names (Seedance 2.5 rendered "Getbuh" and
+"Datadok" and duplicated tiles; Veo 3.1 Fast dropped three of four labels).
 
-Text-only titles, chapters, and outros go in `card` scenes, rendered from SVG.
-Third-party logos are never generated: every image model in the bake-off invented them.
-Composite the real SVG assets.
+Text-only titles, chapters, and static slates go in `card` scenes rendered from SVG.
+Never ask an image model to invent third-party logos; composite real SVG assets.
 
 ## Brand and theme
 
-These videos use `ops-console-design` with the `chamberlain` preset, which is the blue
-`desk` already uses. Dark theme by default: signal `#5CA2F0`, signal ink `#69AFFE`,
-ground `#0D0E0F`, surface `#151719`, dot grid `#25272A` at 22px pitch, text `#E3E5E8`,
-muted `#8D939B`, line `#454A52`. For a paper or slide export, switch to the light
-values: signal `#00539B` on ground `#EAEAE7`. Any token can be overridden per demo
-under `brand` in `demo.json`.
+Use `ops-console-design` with the `chamberlain` preset. Dark theme is the default: signal
+`#5CA2F0`, signal ink `#69AFFE`, ground `#0D0E0F`, surface `#151719`, dot grid `#25272A` at
+22px pitch, text `#E3E5E8`, muted `#8D939B`, line `#454A52`. For paper or slides, switch to
+light (`#00539B` on `#EAEAE7`). Override any token under `brand` in `demo.json`.
 
-A `card` is a Console hero: mono 500 display prefixed `> ` with a signal block cursor,
-an optional uppercase eyebrow with a signal LED, and an Inter sub line. A caption is a
-panel: 3px radius, 1px solid line, 3px signal bar at the left, mono uppercase label,
-Inter sentence-case body. Flat means no gradients and no blurred shadows, and only 3px
-or pill radii.
+A `card` uses mono 500 display prefixed `> ` with a signal block cursor, an optional
+uppercase eyebrow with a signal LED, and an Inter sub line. Captions use a 3px-radius
+panel, 1px border, 3px left signal bar, mono uppercase label, and Inter body. Keep shapes
+flat: no gradients, no blurred shadows, only 3px or pill radii.
+
+## Series intro and Slack outro
+
+1. **Generate paired start and end PNGs** with `bumper.mjs`:
+
+   ```bash
+   node ~/.agents/skills/builder-demo/bin/bumper.mjs --kind intro \
+     --eyebrow "BUILDER TOOLS SERIES // EP. 01" --title "Builder Hub" \
+     --sub "One endpoint for every engineering system" --out-dir frames
+   node ~/.agents/skills/builder-demo/bin/bumper.mjs --kind outro --out-dir frames
+   ```
+
+   `--kind intro` defaults to `BUILDER TOOLS SERIES // EP. 01`; `--kind outro` defaults to
+   the `#builder-tools` Slack CTA with a `#5CA2F0`-accented pill.
+
+2. **Generate 5-second motion bumpers** with `generate_video`
+   (`model: "opencode/gemini-omni-1.2-flash"`, `duration: 5`, `aspect: "16:9"`,
+   `resolution: "1080p"`, `sound: true`).
+   - **Always pass both `start` and `end`.** Google Interactions Video rejects a lone
+     `end` image with `"Google Interactions Video reads a lone image as the start frame; send start too"`.
+   - **Prompt recipe:** dark Ops Console dot grid, glowing `#5CA2F0` circuit traces
+     sweeping outward from the centered signal dot into the locked SVG card with zero
+     layout or text changes, subtle analog synth swell, crisp tactile clicks, resolving
+     chime, and the short spoken voiceover line in quotes.
 
 ## Write it
 
@@ -59,36 +77,28 @@ or pill radii.
   "fps": 30,
   "size": [1920, 1080],
   "scenes": [
-    { "id": "open", "kind": "card", "label": "BUILDER HUB", "title": "Artifacts",
-      "sub": "Publish and share one link", "seconds": 2.5 },
-
-    { "id": "step1", "kind": "clip", "source": "clips/01-create.mp4" },
-    { "id": "step2", "kind": "clip", "source": "clips/02-share.mp4" },
-
-    { "id": "close", "kind": "card", "title": "builder.tools", "sub": "", "seconds": 2.0 }
+    { "id": "series-intro", "kind": "clip", "source": "clips/00-series-intro.mp4", "speed": 1 },
+    { "id": "create", "kind": "clip", "source": "clips/01-create.mp4", "speed": 1 },
+    { "id": "open-link", "kind": "clip", "source": "clips/02-share.mp4", "speed": 1 },
+    { "id": "series-outro", "kind": "clip", "source": "clips/03-series-outro.mp4", "speed": 1 }
   ]
 }
 ```
 
-- `card` — a title, an end card, or a chapter break. Rendered to PNG and held for `seconds`.
-- `clip` — a generated per-step clip or a screen recording. Omit `dur` to play the clip's
-  exact probed duration without truncation or silence padding. Leave `speed` at `1`
-  (default) to preserve native Gemini Omni audio; `speed` above `1` drops audio to tighten
-  silent recordings. `in` trims the start in seconds; `label` and `caption` burn a lower
-  third over the clip.
+- `card`: SVG title, chapter, or static slate held for `seconds`.
+- `clip`: generated bumper, UI step clip, or recording. Omit `dur` to play the probed
+  duration without truncation or silence padding. Keep `speed: 1` (default) to preserve
+  native Omni audio; `speed` above `1` drops audio to tighten silent recordings. Use `in`
+  to trim the start in seconds, and `label`/`caption` to burn a lower third.
 
-Scene order in the file is scene order on screen. Aim for one idea per scene and
-15-90 s total. A caption states the outcome ("Artifacts is live"), not the click
-("Clicked Save").
+Aim for one idea per scene and 15-90 s total. Write captions as outcomes ("Artifacts is
+live"), not clicks ("Clicked Save").
 
-## Capture and generate clips
+## Capture and generate UI clips
 
-Default workflow: **Per-step Gemini Omni**.
-
-1. **Capture real start and end screenshots** for each step on a demo account in a clean
-   state (never on a personal session, never with a real customer name or secret on
-   screen). Emulate a `1280x720` viewport with `deviceScaleFactor: 1.5` and take PNGs
-   with `browse screenshot`:
+1. **Capture real start and end screenshots** on a clean demo account (never a personal
+   session, secret, or real customer name). Emulate `1280x720` with `deviceScaleFactor: 1.5`
+   and stream PNGs with `browse screenshot --output`:
 
    ```bash
    browse emulate --json '{"tab":<id>,"viewport":{"width":1280,"height":720,"deviceScaleFactor":1.5}}'
@@ -97,41 +107,19 @@ Default workflow: **Per-step Gemini Omni**.
    browse screenshot --tab <id> --output frames/01-end.png
    ```
 
-   `browse screenshot --output` streams the PNG over the remote relay (Mac browser to Linux
-   agent), whereas `browse recording` and `--path` write on the browser host.
+   `browse screenshot --output` streams PNGs over the relay; `browse recording` and
+   `--path` write on the browser host.
 
-2. **Generate one 5-second clip per step in parallel** with `generate_video`:
-   - `model`: `"opencode/gemini-omni-1.2-flash"`
-   - `duration`: `5`
-   - `aspect`: `"16:9"`
-   - `resolution`: `"1080p"`
-   - `sound`: `true`
-   - `start`: path to `<step-start.png>`
-   - `end`: path to `<step-end.png>`
-   - `references`: optional extra UI PNGs (for example a zoomed panel or modal)
-   - `prompt`: describe the exact UI transition and cursor action, give the short spoken
-     voiceover line in quotes, ask for subtle click/UI SFX, and instruct the model to
-     stay strictly faithful to the start and end UI pixels without inventing panels or
-     altering text.
+2. **Launch all 5s step clips in parallel** with `generate_video` (`model: "opencode/gemini-omni-1.2-flash"`,
+   `duration: 5`, `aspect: "16:9"`, `resolution: "1080p"`, `sound: true`, both `start` and
+   `end` PNGs, optional `references`). Describe the exact cursor move and transition, quote
+   the spoken line, ask for subtle UI SFX, and forbid inventing panels or altering text. Wait
+   for `<background-result>` notifications; never poll or sleep. Save as `clips/01-<step>.mp4`,
+   `clips/02-<step>.mp4`, etc.
 
-   Launch all step clips in parallel and wait for `<background-result>` notifications;
-   never poll or sleep. Save the outputs as `clips/01-<step>.mp4`, `clips/02-<step>.mp4`,
-   and so on.
-
-3. **Optional local recording alternative:** when you need 100% raw screen capture with
-   zero AI distortion and are running locally on the browser host, record directly with
-   `browse recording`:
-
-   ```bash
-   browse recording start --tab <id> --path recordings/create.mp4
-   browse click    e12 --tab <id>
-   browse fill     e5 "my-bundle" --tab <id>
-   browse wait_for "Bundle created" --tab <id>
-   browse recording stop --tab <id>
-   ```
-
-   Re-generate or re-record only the step that changed; the renderer never assumes the
-   scenes share one take.
+3. **Optional local recording:** when running on the browser host and needing zero AI
+   distortion, capture raw MP4 with `browse recording start --tab <id> --path ...` and
+   `browse recording stop --tab <id>`. Re-generate or re-record only the step that changed.
 
 ## Render it
 
@@ -140,26 +128,27 @@ node ~/.agents/skills/builder-demo/bin/render.mjs demo.json
 # writes out/<demo>.mp4, out/<demo>-poster.png, out/scenes/*.mp4
 ```
 
-`rsvg-convert` and `ffmpeg` must be on PATH. The renderer normalises every scene to
-the same size, fps, pixel format and audio so the concat is a stream copy.
+`rsvg-convert` and `ffmpeg` must be on `PATH`.
 
 ## Check it before you hand it over
 
-1. Extract QA frames from each generated clip (for example at 1s, 2.5s, and 4s with
-   `ffmpeg`) and inspect them to catch garbled URLs, mangled commands, or invented
-   buttons. Re-generate only the bad step clip if needed.
-2. Watch the whole MP4, not only individual scenes, and listen to the audio levels and
-   transitions.
-3. Read every card and caption at 100% on a laptop.
-4. Confirm no token, email, customer name or internal URL is visible even for one frame.
-5. Keep `demo.json`, `frames/`, and `clips/` beside the export. The video is a build
-   artifact.
-6. Publish where the audience can open it: use `bt artifact upload` for Builder Hub prod,
-   or OpenCode `artifact_create` with a relative `<video controls playsinline>` embed for
-   off-VPN mobile review.
+1. **Extract QA frames at `1.0s`, `2.5s`, and `4.5s`** from the intro, outro, and every
+   step clip with `ffmpeg`, and inspect them to verify typography lock-in and catch garbled
+   URLs, mangled commands, or invented buttons. Re-generate only bad step clips.
+2. Watch the full rendered MP4 end to end and check audio levels and scene transitions.
+3. Read every card, bumper, and caption at 100% scale and confirm zero tokens, emails, or
+   internal customer data appear.
+4. Keep `demo.json`, `frames/`, and `clips/` beside `out/`.
+5. **Publish for the audience:**
+   - **Builder Hub prod (VPN):** run `bt artifact upload <file> --access everyone`.
+   - **Off-VPN mobile playback (OpenCode mobile / iOS):** call `tools.opencode.artifact_create`
+     on a directory holding `index.html`, `<video>.mp4`, and `poster.png` with relative
+     `<video controls playsinline webkit-playsinline preload="metadata" poster="./poster.png">`.
+     Never base64-inline large MP4s (iOS Safari stalls) and never link `/tmp/...` paths
+     directly (OpenCode mobile resolves bare paths against `/api/fs/read/` in the workspace root).
 
 ## What this is not
 
-Narration and UI sound come natively from Gemini Omni (`sound: true`) per step, so every
-demo stays reproducible from `demo.json` and its prompts. Do not bolt on external
-hand-recorded voiceovers or unrepeatable TTS tracks.
+Narration and UI sound come natively from Gemini Omni (`sound: true`) per step so every
+demo stays reproducible from `demo.json` and its prompts. Never bolt on external
+hand-recorded voiceovers or separate TTS tracks.
