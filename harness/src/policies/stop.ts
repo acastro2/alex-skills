@@ -59,22 +59,32 @@ function linksCheck(env: Env, reply: string): Check | null {
   if (/https?:\/\/\S+/.test(reply)) return null
   const rows = env.db
     .query(
-      `select data_json from journal where session_id = ? and event = 'tool.after' and data_json is not null
+      `select seq, data_json from journal where session_id = ? and event = 'tool.after' and data_json is not null
          and seq > coalesce((select min(seq) from journal where session_id = ? and turn = ?), 0)`,
     )
-    .all(env.ev.session, env.ev.session, env.turn) as { data_json: string }[]
-  const outward = rows.some((r) => {
+    .all(env.ev.session, env.ev.session, env.turn) as { seq: number; data_json: string }[]
+  let maxOutwardSeq = 0
+  for (const r of rows) {
     const d = JSON.parse(r.data_json)
-    if (d.failed) return false
-    return d.tool === "shell" ? outwardShell(String(d.arg ?? "")) : OUTWARD_TOOL.test(String(d.tool ?? ""))
-  })
-  return outward ? { id: "stop-links", message: LINKS_MSG } : null
+    if (d.failed) continue
+    const isOutward = d.tool === "shell" ? outwardShell(String(d.arg ?? "")) : OUTWARD_TOOL.test(String(d.tool ?? ""))
+    if (isOutward && r.seq > maxOutwardSeq) maxOutwardSeq = r.seq
+  }
+  if (maxOutwardSeq === 0) return null
+  const priorStops = env.db
+    .query(
+      `select json_extract(data_json, '$.reply') as reply from journal
+        where session_id = ? and turn = ? and event = 'stop' and seq > ? and data_json is not null`,
+    )
+    .all(env.ev.session, env.turn, maxOutwardSeq) as { reply: string | null }[]
+  if (priorStops.some((r) => typeof r.reply === "string" && /https?:\/\/\S+/.test(r.reply))) return null
+  return { id: "stop-links", message: LINKS_MSG }
 }
 
 // stop-finish: classify why a root session is stopping and send back a specific nudge up to
 // FINISH_NUDGES times a turn. A question-tool call, a done reply, or a true Alex-only blocker ends the turn.
 export const FINISH_NUDGES = 3
-const FINISH_TIMEOUT_MS = 1500
+const FINISH_TIMEOUT_MS = 5000
 const FINISH_STATE_CHARS = 1500
 const FINISH_MAX_STATE_CHARS = 2500
 const SELF_DO_THRESHOLD = 0.8

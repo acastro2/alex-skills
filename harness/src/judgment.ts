@@ -136,7 +136,7 @@ async function callJev(
 
 // Circuit breaker for latency-critical callers (opts.failFast). Each hook is a new process, so the state is a file:
 // its mtime is the time of the last Jev failure. While it is fresh, Jev is skipped and the fallbacks answer.
-const BREAKER_MS = 60_000
+const BREAKER_MS = 15_000
 const breakerFile = () => join(process.env.HARNESS_STATE_DIR ?? join(process.env.HOME || homedir(), ".local", "state", "harness"), "jev-down")
 const breakerOpen = (): boolean => {
   try {
@@ -182,9 +182,9 @@ export async function judge(
         new Promise<never>((_, rej) => (timer = setTimeout(() => rej(new Error("jev timed out")), Math.max(1, deadline - Date.now())))),
       ])
       if (opts.failFast) clearBreaker()
-    } catch {
+    } catch (e) {
       jev = {}
-      if (opts.failFast) tripBreaker()
+      if (opts.failFast && !(e instanceof Error && /timed out/i.test(e.message))) tripBreaker()
     } finally {
       clearTimeout(timer)
     }

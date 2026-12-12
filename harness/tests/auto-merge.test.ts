@@ -385,10 +385,10 @@ test("tuned caps: BT dep/Docker files, 20 files / 500 lines, 5 prior merges, and
     makeFakeGh({ files, additions: 300, deletions: 200 }),
     undefined,
     async () => ({
-      risk: { value: 0.1, source: "jev" },
-      blast_radius: { value: 0.1, source: "jev" },
-      logic_change: { value: 0.15, source: "jev" },
-      reversibility: { value: 0.1, source: "jev" },
+      risk: { value: 0.08, source: "jev" },
+      blast_radius: { value: 0.25, source: "jev" },
+      logic_change: { value: 0.9, source: "jev" },
+      reversibility: { value: 0.11, source: "jev" },
       complete: { value: 0.65, source: "jev" },
     }),
   )
@@ -397,7 +397,7 @@ test("tuned caps: BT dep/Docker files, 20 files / 500 lines, 5 prior merges, and
   expect(out.message).toContain("complete 0.65")
 })
 
-test("Layer 2 fail-closed: fallback source, complete < 0.65, risk > 0.20, or any factor > 0.30 falls back to asking Alex", async () => {
+test("Layer 2 fail-closed: fallback source, complete < 0.65, risk > 0.20, or blast_radius/reversibility > 0.30 falls back to asking Alex", async () => {
   const cases: Array<{ name: string; answers: Record<string, Answer>; expectedReason: string; expectIncompleteNote?: string }> = [
     {
       name: "fallback",
@@ -448,8 +448,8 @@ test("Layer 2 fail-closed: fallback source, complete < 0.65, risk > 0.20, or any
       name: "factor_high",
       answers: {
         risk: { value: 0.1, source: "jev" },
-        blast_radius: { value: 0.1, source: "jev" },
-        logic_change: { value: 0.35, source: "jev" },
+        blast_radius: { value: 0.35, source: "jev" },
+        logic_change: { value: 0.1, source: "jev" },
         reversibility: { value: 0.1, source: "jev" },
         complete: { value: 0.92, source: "jev" },
       },
