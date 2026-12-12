@@ -9,10 +9,11 @@ export const DEPLOY_AUTO_WINDOW_MS = 60 * 60_000
 export const DEPLOY_AUTO_MAX_RISK = 0.2
 
 const PROD_ENV_RE = /prod/i
-const DEV_JOB_RE = /\b(dev|development)\b/i
-const PROD_JOB_RE = /\bprod(uction)?\b/i
+const DEV_JOB_RE = /(^|[^a-z])(dev|development)([^a-z]|$)/i
+const PROD_JOB_RE = /(^|[^a-z])(prod|production)([^a-z]|$)/i
 const APPLY_JOB_RE = /apply/i
 const PLAN_JOB_RE = /plan|changes/i
+const CLASSIFY_JOB_RE = /plan|changes|apply/i
 const PLAN_NUMS_RE = /(\d+)\s+to\s+add,\s*(\d+)\s+to\s+change,\s*(\d+)\s+to\s+destroy/
 const MUST_BE_REPLACED_RE = /must be replaced/i
 
@@ -27,6 +28,7 @@ export interface DeployAutoInput {
   repo: string
   runId: string
   requestedEnvIds: string[]
+  path?: string
   jevP: number | null
   jevSource: "jev" | "fallback" | null
   run: Gh
@@ -122,6 +124,13 @@ export async function evaluateDeployAuto(db: Database, input: DeployAutoInput): 
     const { repo, runId, requestedEnvIds, jevP, jevSource, run } = input
     const now = input.now ?? Date.now()
 
+    if (input.path !== undefined) {
+      const p = input.path.trim()
+      if (/^https?:/i.test(p) || (!p.startsWith("repos/") && !p.startsWith("/repos/"))) {
+        return { decision: "skip", reason: "path_not_github" }
+      }
+    }
+
     if (!isBuilderToolsRepo(repo)) return { decision: "skip", reason: "repo_not_allowed" }
     if (countRecentAutoDeploys(db, now) >= DEPLOY_AUTO_HOURLY_CAP) return { decision: "skip", reason: "hourly_cap" }
 
@@ -163,15 +172,18 @@ export async function evaluateDeployAuto(db: Database, input: DeployAutoInput): 
     }
     const env = matched.map((e) => e.name!).join(", ")
 
-    const jobsRes = safeRunGhRepo(repo, ["api", `repos/${repo}/actions/runs/${runId}/jobs`], run)
+    const jobsRes = safeRunGhRepo(repo, ["api", `repos/${repo}/actions/runs/${runId}/jobs?per_page=100`], run)
     if (jobsRes.code !== 0) return { decision: "skip", reason: "jobs_unavailable" }
-    const jobsPayload = parseJson(jobsRes.stdout) as { jobs?: unknown } | unknown[] | null
-    const rawJobs = Array.isArray(jobsPayload)
-      ? jobsPayload
-      : jobsPayload && typeof jobsPayload === "object" && Array.isArray(jobsPayload.jobs)
-        ? jobsPayload.jobs
-        : null
-    if (!rawJobs) return { decision: "skip", reason: "jobs_unavailable" }
+    const jobsPayload = parseJson(jobsRes.stdout)
+    if (!jobsPayload || typeof jobsPayload !== "object" || Array.isArray(jobsPayload)) {
+      return { decision: "skip", reason: "jobs_unavailable" }
+    }
+    const rawJobs = (jobsPayload as { jobs?: unknown }).jobs
+    if (!Array.isArray(rawJobs)) return { decision: "skip", reason: "jobs_unavailable" }
+    const totalCount = (jobsPayload as { total_count?: unknown }).total_count
+    if (typeof totalCount !== "number" || !Number.isFinite(totalCount) || totalCount > rawJobs.length) {
+      return { decision: "skip", reason: "jobs_truncated" }
+    }
 
     const activeJobs: RawJob[] = []
     for (const j of rawJobs) {
@@ -179,6 +191,14 @@ export async function evaluateDeployAuto(db: Database, input: DeployAutoInput): 
       const job = j as RawJob
       if (typeof job.conclusion === "string" && job.conclusion.toLowerCase() === "skipped") continue
       activeJobs.push(job)
+    }
+
+    for (const j of activeJobs) {
+      if (typeof j.name !== "string" || !CLASSIFY_JOB_RE.test(j.name)) continue
+      const isDev = DEV_JOB_RE.test(j.name)
+      const isProd = PROD_JOB_RE.test(j.name)
+      if (isDev && isProd) return { decision: "skip", reason: "job_ambiguous" }
+      if (!isDev && !isProd) return { decision: "skip", reason: "job_unclassified" }
     }
 
     const devApplyJobs = activeJobs.filter(
@@ -197,6 +217,9 @@ export async function evaluateDeployAuto(db: Database, input: DeployAutoInput): 
     )
     if (devPlanJobs.length === 0) return { decision: "skip", reason: "dev_plan_missing" }
     if (prodPlanJobs.length === 0) return { decision: "skip", reason: "prod_plan_missing" }
+    if (!devPlanJobs.every((j) => j.conclusion === "success") || !prodPlanJobs.every((j) => j.conclusion === "success")) {
+      return { decision: "skip", reason: "plan_job_not_success" }
+    }
 
     const devSide = collectSideCounts(repo, devPlanJobs, run, false)
     if (!devSide.ok) {

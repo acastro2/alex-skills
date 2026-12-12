@@ -1187,7 +1187,7 @@ function parseGhApiArgs(args: string[]): ParsedGhApi {
   return { method, effectiveMethod, hasBody, hasInput, inputFiles, hasAtFile, atFiles, fields, path }
 }
 
-function parseDeployApproval(args: string[]): { repo: string; runId: string; environmentIds: string[] } | null {
+function parseDeployApproval(args: string[]): { repo: string; runId: string; environmentIds: string[]; path: string } | null {
   const api = parseGhApiArgs(args)
   if (!API_WRITE_METHODS.has(api.effectiveMethod)) return null
   const m = PENDING_DEPLOY_RE.exec(api.path ?? "")
@@ -1200,7 +1200,7 @@ function parseDeployApproval(args: string[]): { repo: string; runId: string; env
   }
   // Only skip the deploy gate for an unambiguous literal rejection with no opaque file payloads.
   if (stateVals.length === 1 && stateVals[0] === "rejected" && !api.hasInput && !api.hasAtFile) return null
-  return { repo: m[1]!, runId: m[2]!, environmentIds }
+  return { repo: m[1]!, runId: m[2]!, environmentIds, path: api.path! }
 }
 
 async function checkDeployApproval(
@@ -1910,6 +1910,7 @@ export async function approveCommand(
       repo: deploy.repo,
       runId: deploy.runId,
       requestedEnvIds: deploy.environmentIds,
+      path: deploy.path,
       jevP: gate.jevP ?? null,
       jevSource: gate.jevSource ?? null,
       run,
