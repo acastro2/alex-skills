@@ -14,21 +14,12 @@
     {
       "id": "create",
       "kind": "clip",
-      "source": "recordings/create.mp4",
-      "in": 1.2,
-      "dur": 7,
-      "speed": 1.5,
-      "label": "STEP 01 // ARTIFACTS",
-      "caption": "Create a bundle from the CLI, then share one link"
+      "source": "clips/01-create.mp4"
     },
     {
       "id": "open-link",
       "kind": "clip",
-      "source": "recordings/open-link.mp4",
-      "in": 0.5,
-      "dur": 5,
-      "label": "STEP 02 // SHARE",
-      "caption": "Anyone with access gets the page, not a zip"
+      "source": "clips/02-share.mp4"
     },
     {
       "id": "close",
