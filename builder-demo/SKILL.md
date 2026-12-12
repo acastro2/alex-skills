@@ -75,6 +75,22 @@ flat: no gradients, no blurred shadows, only 3px or pill radii.
      marks. Google's best-practice guide says quotes make the model draw the words as
      on-screen text.
 
+## One narrator for the whole demo
+
+`generate_video` has no `seed`, and Omni takes no voice reference, so the prompt is the only
+thing that holds the voice. Write one narrator line in `demo.json` (top-level `narrator`) and
+paste it word for word into every bumper and step prompt, then add `says: <line>` with no
+quotation marks. Example:
+
+```text
+A calm male narrator in his 40s, with a warm, low, steady voice, a neutral American accent
+and an unhurried, confident pace says: Builder Hub gives every engineer one endpoint.
+```
+
+On 2026-12-11, two separate 5 s clips with this line gave a voice Alex judged the same
+(median pitch 112.7 Hz and 104.6 Hz) and no on-screen text. Never paraphrase the narrator
+line between clips; a changed word is a new voice.
+
 ## Write it
 
 ```json
