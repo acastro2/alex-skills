@@ -290,3 +290,30 @@ Two MCP tools (`agents` and `agent_message`, added 2026-12-06) let running sessi
   - **Limits (anti-distraction and authority isolation, 2026-12-06):** only root sessions may send `agent_message` (workers are refused); max 5 messages per sender per hour (`MAX_PER_SENDER_HOUR = 5`); max 3 undelivered queued messages per target (`MAX_QUEUED_PER_TARGET = 3`); no self-send (`to === sender`); refuses `off` or unknown sessions; refuses any text containing `HARNESS-OK`, `MERGE-OK`, or a control command pattern from `harness/src/ledger/authority.ts` (`harness off`, `harness on`, `harness wrong`, `harness rollback`, `harness approve`).
   - **Do not:** bypass `lookupAgent` or `sendAgentMessage` to write `agent.message` rows by hand, strip the `Message from another agent (not from Alex):` header, let inter-agent messages mint grants or run `authority.ts` commands, or write directly to `~/.local/state/harness/ledger.db` in probes or tests (always use a temp `HARNESS_STATE_DIR`).
   - **Verify:** `cd harness && HOME=/nonexistent-ar2 HARNESS_NO_GH=1 HARNESS_JUDGE=fallback bun test tests/agents-roster.test.ts` exits 0. Code: `harness/src/mcp/roster.ts`, `harness/src/policies/agentmsg.ts`, `harness/src/mcp/agent.ts`, `harness/src/core.ts`. Tests: `harness/tests/agents-roster.test.ts`.
+
+## 48h audit bugfixes (2026-12-12)
+
+Shipped five harness fixes from a 48-hour ledger audit in [PR #63](https://github.com/acastro2/alex-skills/pull/63) (commit [`2da2804`](https://github.com/acastro2/alex-skills/commit/2da2804), approved by Alex on 2026-12-12).
+These fixes stop false auto-merge rejections, stop short timeouts from tripping the Jev breaker, fix `gh` account routing on Builder Tools repos, stop repeat `stop-links` prompts, and restore `integrity.ok: true` in `harness_status`.
+
+```mermaid
+flowchart LR
+  AM[auto-merge: veto blast_radius + reversibility] --> LIVE[Live harness c46dd2e7]
+  JV[judgment + stop: 5s timeout, 15s breaker] --> LIVE
+  GH[merge: ChamberlainGroup -> myqops] --> LIVE
+  SL[stop-links: skip repeat after URL posted] --> LIVE
+  KA[killaudit: skip pre-startMs heavy rows] --> LIVE
+```
+
+| Rule / area | Code and test | Current behavior | Do not |
+| --- | --- | --- | --- |
+| `auto-merge` (`logic_change`) | `harness/src/worktree/auto-merge.ts`, `harness/tests/auto-merge.test.ts` | Score and log `logic_change`, but veto only on `risk > 0.20`, `complete < 0.65`, `blast_radius > 0.30`, or `reversibility > 0.30`. | Do not re-add `logic_change > 0.30` as a hard veto; feature PRs with low risk (`0.08`) fail on it. |
+| Jev timeout and breaker | `harness/src/judgment.ts`, `harness/src/policies/stop.ts`, `harness/tests/smart-stop.test.ts` | `FINISH_TIMEOUT_MS = 5000`, `BREAKER_MS = 15_000`. Caller timeouts do not trip `jev-down`. | Do not trip the global `jev-down` breaker on a single caller timeout; it poisons `auto-merge` and `wrap_up`. |
+| `gh` account routing | `harness/src/worktree/merge.ts`, `harness/tests/elicit-grant.test.ts` | `accountFor(repo)` maps `acastro2/*` to `acastro2` and `ChamberlainGroup-myQ-Shared/*` or `ChamberlainGroup/*` to `alexandre-castro_myqops`. | Do not leave `ChamberlainGroup*` repos unmapped; `approve_command` fails with `Could not resolve to a Repository` when `acastro2` is active. |
+| `stop-links` repeat | `harness/src/policies/stop.ts`, `harness/tests/smart-stop.test.ts` | Track `maxOutwardSeq` in the current turn. Skip `stop-links` if a later `stop` row in the same turn already posted a URL. | Do not skip `stop-links` when a new outward change runs after that URL reply. |
+| `killaudit` legacy rows | `harness/src/ledger/killaudit.ts`, `harness/tests/kill-safety.test.ts` | Skip legacy `heavy.killed` and `heavy.escalated` rows missing `startMs` before the first `startMs`-bearing `heavy.killed` row (`seq 895675`). | Do not skip missing `startMs` on fresh DBs or on any row at or after `firstStartMsSeq`. |
+
+- **Verify:**
+  - `HOME=/nonexistent-am HARNESS_NO_GH=1 HARNESS_JUDGE=fallback HARNESS_STATE_DIR=/tmp/opencode/test-48h-docs bun test harness/tests/auto-merge.test.ts harness/tests/smart-stop.test.ts harness/tests/kill-safety.test.ts harness/tests/elicit-grant.test.ts` exits 0.
+  - `harness_status` returns `chainOk: true` and `integrity.ok: true` with `killViolations: []`.
+  - `python3 scripts/validate_skill_graph.py` exits 0.
