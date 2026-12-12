@@ -330,7 +330,8 @@ test("(c) approve_command refuses shell syntax / non-gh without showing a form; 
 
 test("(d) approve_command routes acastro2 repos through the acastro2 token and other repos through the default account", async () => {
   expect(accountFor("acastro2/alex-skills")).toBe("acastro2")
-  expect(accountFor("ChamberlainGroup-myQ-Shared/builder-hub")).toBeNull()
+  expect(accountFor("ChamberlainGroup-myQ-Shared/builder-hub")).toBe("alexandre-castro_myqops")
+  expect(accountFor("acme/thing")).toBeNull()
 
   const seen: { args: string[]; token?: string }[] = []
   const fakeGh: Gh = (args, env) => {
