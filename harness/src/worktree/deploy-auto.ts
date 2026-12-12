@@ -187,14 +187,12 @@ export async function evaluateDeployAuto(db: Database, input: DeployAutoInput): 
     const { repo, runId, requestedEnvIds, jevP, jevSource, run } = input
     const now = input.now ?? Date.now()
 
-    if (input.path !== undefined) {
-      const p = input.path.trim()
-      if (/^https?:/i.test(p) || (!p.startsWith("repos/") && !p.startsWith("/repos/"))) {
-        return { decision: "skip", reason: "path_not_github" }
-      }
+    const p = (input.path ?? "").trim()
+    if (!p || /^https?:/i.test(p) || (!p.startsWith("repos/") && !p.startsWith("/repos/"))) {
+      return { decision: "skip", reason: "path_not_github" }
     }
 
-    if (input.args !== undefined && !isAllowedDeployArgs(input.args, repo, runId)) {
+    if (input.args === undefined || !isAllowedDeployArgs(input.args, repo, runId)) {
       return { decision: "skip", reason: "args_not_allowed" }
     }
 
