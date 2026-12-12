@@ -5,6 +5,14 @@ description: Write a Builder Hub demo video as one demo.json shot list, record t
 
 # Builder demo
 
+## Asking
+
+When you need a decision from Alex, ask through the `question` tool, not prose. One call
+carries the whole round. The recommended option goes first, and its description carries the
+why. Do not add a "type your own answer" option: the tool adds it. A decision with one
+plausible answer is not a question, so decide it and say why. If the host has no question
+tool, use `❓ **Q1 - <title>**: ...` and `➡️ <answer and why>` in the same place.
+
 A demo is written as one file, `demo.json`. It is a shot list, in order, and every
 scene is either a real capture or a clip produced by a video model. The renderer
 turns it into an MP4. Nothing is edited by hand.
