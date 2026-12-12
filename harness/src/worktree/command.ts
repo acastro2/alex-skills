@@ -1911,6 +1911,7 @@ export async function approveCommand(
       runId: deploy.runId,
       requestedEnvIds: deploy.environmentIds,
       path: deploy.path,
+      args,
       jevP: gate.jevP ?? null,
       jevSource: gate.jevSource ?? null,
       run,

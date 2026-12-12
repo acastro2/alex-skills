@@ -23,12 +23,15 @@ export interface PlanCounts {
   destroy: number
 }
 
+const ALLOWED_DEPLOY_FIELDS = new Set(["state", "comment", "environment_ids[]"])
+
 export interface DeployAutoInput {
   session: string
   repo: string
   runId: string
   requestedEnvIds: string[]
   path?: string
+  args?: string[]
   jevP: number | null
   jevSource: "jev" | "fallback" | null
   run: Gh
@@ -119,6 +122,66 @@ function collectSideCounts(
   return { ok: true, counts, hasReplace }
 }
 
+function isAllowedDeployArgs(args: string[], repo: string, runId: string): boolean {
+  if (args[0] !== "api") return false
+  const expectedPath = `repos/${repo}/actions/runs/${runId}/pending_deployments`
+  const expectedSlashPath = `/${expectedPath}`
+  let seenPath = false
+  let seenMethod = false
+  let stateCount = 0
+  let stateVal: string | null = null
+
+  const checkField = (kv: string | undefined): boolean => {
+    if (!kv) return false
+    const eq = kv.indexOf("=")
+    if (eq <= 0) return false
+    const key = kv.slice(0, eq)
+    const val = kv.slice(eq + 1)
+    if (!ALLOWED_DEPLOY_FIELDS.has(key)) return false
+    if (val.startsWith("@")) return false
+    if (key === "state") {
+      stateCount++
+      stateVal = val
+    }
+    return true
+  }
+
+  for (let i = 1; i < args.length; i++) {
+    const a = args[i]!
+    if (a === "-X" || a === "--method") {
+      if (seenMethod) return false
+      const val = args[++i]
+      if (!val || val.toUpperCase() !== "POST") return false
+      seenMethod = true
+      continue
+    }
+    if (a.startsWith("--method=") || a.startsWith("-X=")) {
+      if (seenMethod) return false
+      const val = a.slice(a.indexOf("=") + 1)
+      if (!val || val.toUpperCase() !== "POST") return false
+      seenMethod = true
+      continue
+    }
+    if (a === "-f" || a === "-F" || a === "--raw-field" || a === "--field") {
+      if (!checkField(args[++i])) return false
+      continue
+    }
+    if (a.startsWith("--raw-field=") || a.startsWith("--field=") || a.startsWith("-f=") || a.startsWith("-F=")) {
+      if (!checkField(a.slice(a.indexOf("=") + 1))) return false
+      continue
+    }
+    if (!a.startsWith("-")) {
+      if (seenPath) return false
+      if (a !== expectedPath && a !== expectedSlashPath) return false
+      seenPath = true
+      continue
+    }
+    return false
+  }
+
+  return seenPath && stateCount === 1 && stateVal === "approved"
+}
+
 export async function evaluateDeployAuto(db: Database, input: DeployAutoInput): Promise<DeployAutoResult> {
   try {
     const { repo, runId, requestedEnvIds, jevP, jevSource, run } = input
@@ -129,6 +192,10 @@ export async function evaluateDeployAuto(db: Database, input: DeployAutoInput): 
       if (/^https?:/i.test(p) || (!p.startsWith("repos/") && !p.startsWith("/repos/"))) {
         return { decision: "skip", reason: "path_not_github" }
       }
+    }
+
+    if (input.args !== undefined && !isAllowedDeployArgs(input.args, repo, runId)) {
+      return { decision: "skip", reason: "args_not_allowed" }
     }
 
     if (!isBuilderToolsRepo(repo)) return { decision: "skip", reason: "repo_not_allowed" }
