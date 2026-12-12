@@ -328,3 +328,56 @@ def test_title_flag_overrides_transcript_title_in_heading_and_filename(fixtures_
     text = path.read_text(encoding="utf-8")
     assert 'title: "Call with Ana about SmartACH"' in text
     assert "# Call with Ana about SmartACH" in text
+
+
+def _frontmatter_lines(content):
+    return content.split("---\n")[1].splitlines()
+
+
+def test_meeting_type_adds_frontmatter_key_and_tag_once(run_script, fixtures_dir, tmp_path):
+    import json
+
+    vault = tmp_path / "vault"
+    result = run_script(
+        "write_note.py", str(fixtures_dir / "transcript_basic.json"),
+        "--vault", str(vault),
+        "--meeting-type", "1on1",
+        "--tags", "project/aab,meeting/1on1",
+    )
+    assert result.returncode == 0, result.stderr
+    lines = _frontmatter_lines(_note_path(vault).read_text(encoding="utf-8"))
+
+    assert "meeting_type: 1on1" in lines
+    assert lines.index("meeting_type: 1on1") > lines.index("source: teams")
+    tags_line = next(line for line in lines if line.startswith("tags: "))
+    tags = json.loads(tags_line[len("tags: "):])
+    assert {"scribe", "meeting", "source/teams", "project/aab", "meeting/1on1"} <= set(tags)
+    assert tags.count("meeting/1on1") == 1
+
+
+def test_without_meeting_type_note_has_no_meeting_type_key_or_tag(run_script, fixtures_dir, tmp_path):
+    vault = tmp_path / "vault"
+    result = run_script(
+        "write_note.py", str(fixtures_dir / "transcript_basic.json"),
+        "--vault", str(vault),
+        "--tags", "quarterly",
+    )
+    assert result.returncode == 0, result.stderr
+    content = _note_path(vault).read_text(encoding="utf-8")
+    frontmatter = "\n".join(_frontmatter_lines(content))
+
+    assert "meeting_type:" not in frontmatter
+    assert "meeting/" not in frontmatter
+
+
+def test_invalid_meeting_type_is_rejected_and_writes_no_note(run_script, fixtures_dir, tmp_path):
+    vault = tmp_path / "vault"
+    result = run_script(
+        "write_note.py", str(fixtures_dir / "transcript_basic.json"),
+        "--vault", str(vault),
+        "--meeting-type", "bogus",
+    )
+    assert result.returncode != 0
+    # Today argparse also exits 2 for an unknown flag, so pin the choices error.
+    assert "invalid choice" in result.stderr
+    assert not vault.exists()
