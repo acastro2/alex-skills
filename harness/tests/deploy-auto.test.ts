@@ -57,6 +57,7 @@ interface Scenario {
   p: number
   source: "jev" | "fallback"
   priorAuto: number
+  totalCount?: number // what the API reports; defaults to jobs.length (a full page)
 }
 
 const plan = (a: number, c: number, d: number) => `2026-12-12T10:00:02.0000000Z \x1b[1mPlan: ${a} to add, ${c} to change, ${d} to destroy.\x1b[0m`
@@ -86,13 +87,14 @@ function makeGh(s: Scenario, calls: string[][]): Gh {
   return (args) => {
     calls.push(args)
     if (args[0] === "auth") return { code: 1, stdout: "", stderr: "" }
-    const ep = args[0] === "api" ? (args.slice(1).find((a) => a.startsWith("repos/")) ?? "") : ""
+    // Match an endpoint with or without a query string (the jobs call may add ?per_page=100).
+    const ep = args[0] === "api" ? (args.slice(1).find((a) => a.startsWith("repos/")) ?? "").split("?")[0]! : ""
     const ok = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" })
     if (ep === `${base}/actions/runs/${RUN}/pending_deployments`) {
       return args.includes("-f") || args.includes("-F") ? ok([{ id: 1 }]) : ok([{ environment: { id: 12, name: s.env } }])
     }
     if (ep === `${base}/actions/runs/${RUN}`) return ok({ head_branch: "main", head_sha: "abc1234567", pull_requests: [88] })
-    if (ep === `${base}/actions/runs/${RUN}/jobs`) return ok({ jobs: s.jobs.map(({ id, name, conclusion }) => ({ id, name, conclusion })) })
+    if (ep === `${base}/actions/runs/${RUN}/jobs`) return ok({ total_count: s.totalCount ?? s.jobs.length, jobs: s.jobs.map(({ id, name, conclusion }) => ({ id, name, conclusion })) })
     const logs = /\/actions\/jobs\/(\d+)\/logs$/.exec(ep)
     if (logs) {
       if (!args.includes("--allow-escape-sequences")) return { code: 1, stdout: "", stderr: "response contains escape sequences" }
@@ -173,31 +175,46 @@ const SKIPS: Array<{ rule: string; change: (s: Scenario) => void; refuse?: boole
   { rule: "7 Jev fallback", change: (s) => (s.source = "fallback") },
   { rule: "7 Jev refuses at 0.90", change: (s) => (s.p = 0.9), refuse: true },
   { rule: "8 hourly cap reached (10 prior)", change: (s) => (s.priorAuto = 10) },
+  // Plan evidence must be complete and unambiguous. Each row keeps dev/prod plans that match, so only the evidence gap differs.
+  { rule: "evidence: extra plan job Plan_prod_eu (not classified as prod) destroys 9", change: (s) => s.jobs.push({ id: 401, name: "Plan_prod_eu", conclusion: "success", log: plan(0, 0, 9) }) },
+  { rule: "evidence: prod plan job failed but printed a matching plan", change: (s) => (job(s, 301).conclusion = "failure") },
+  { rule: "evidence: dev plan job cancelled but printed a matching plan", change: (s) => (job(s, 201).conclusion = "cancelled") },
+  {
+    rule: "evidence: one job 'Plan dev and prod' is the only plan job",
+    change: (s) => (s.jobs = [{ id: 501, name: "Plan dev and prod", conclusion: "success", log: plan(3, 1, 0) }, job(s, 203), job(s, 302)]),
+  },
+  {
+    rule: "evidence: jobs payload says 31 total but returns 30",
+    change: (s) => {
+      for (let i = 0; i < 25; i++) s.jobs.push({ id: 600 + i, name: `lint-${i}`, conclusion: "success" })
+      s.totalCount = 31
+    },
+  },
 ]
 
-test("Given any single no-impact condition broken, When approve_command runs, Then it asks Alex, runs no POST, and journals why it skipped", async () => {
-  for (const c of SKIPS) {
-    closeFresh() // a clean ledger per row, so prior-auto seeds and journal reads never leak between rows
-    openFresh()
+for (const c of SKIPS) {
+  test(`Given ${c.rule}, When approve_command runs, Then it ${c.refuse ? "refuses" : "asks Alex"}, runs no POST, and ${c.refuse ? "writes no deploy.auto row" : "journals why it skipped"}`, async () => {
     const s = scenario()
     c.change(s)
     const { out, calls } = await run(s)
-    const label = c.rule
 
-    expect([label, posts(calls).length]).toEqual([label, 0])
-    expect([label, autoRows().length]).toEqual([label, 0])
+    expect(posts(calls)).toHaveLength(0)
+    expect(autoRows()).toHaveLength(0)
     if (c.refuse) {
-      expect([label, out.ok, out.needs_question]).toEqual([label, false, undefined])
+      expect(out.ok).toBe(false)
+      expect(out.needs_question).toBeUndefined()
       expect(out.message).toStartWith("Refused:")
-      continue
+      return
     }
-    expect([label, out.ok, out.needs_question]).toEqual([label, false, true])
-    expect([label, out.questions![0]!.question.includes("🟡 AUTO:")]).toEqual([label, true])
+    expect(out.ok).toBe(false)
+    expect(out.needs_question).toBe(true)
+    expect(out.questions![0]!.question).toContain("🟡 AUTO:")
     const skipped = rows("deploy.auto_skipped")
-    expect([label, skipped.length]).toEqual([label, 1])
-    expect([label, typeof skipped[0]!.data.reason, String(skipped[0]!.data.reason).length > 0]).toEqual([label, "string", true])
-  }
-})
+    expect(skipped).toHaveLength(1)
+    expect(typeof skipped[0]!.data.reason).toBe("string")
+    expect(String(skipped[0]!.data.reason).length).toBeGreaterThan(0)
+  })
+}
 
 test("Given all conditions hold, When the rule is advise, off, or disabled by env, Then Alex is asked and no deploy.auto row is written; advise journals the would-approve", async () => {
   const ask = async () => {
