@@ -1,0 +1,40 @@
+{
+  "demo": "artifacts-in-90s",
+  "fps": 30,
+  "size": [1920, 1080],
+  "scenes": [
+    {
+      "id": "open",
+      "kind": "card",
+      "title": "Builder Hub",
+      "sub": "One endpoint for every engineering system",
+      "seconds": 2.5
+    },
+    {
+      "id": "create",
+      "kind": "clip",
+      "source": "recordings/create.mp4",
+      "in": 1.2,
+      "dur": 7,
+      "speed": 1.5,
+      "label": "STEP 01 // ARTIFACTS",
+      "caption": "Create a bundle from the CLI, then share one link"
+    },
+    {
+      "id": "open-link",
+      "kind": "clip",
+      "source": "recordings/open-link.mp4",
+      "in": 0.5,
+      "dur": 5,
+      "label": "STEP 02 // SHARE",
+      "caption": "Anyone with access gets the page, not a zip"
+    },
+    {
+      "id": "close",
+      "kind": "card",
+      "title": "builder.tools",
+      "sub": "",
+      "seconds": 2
+    }
+  ]
+}
