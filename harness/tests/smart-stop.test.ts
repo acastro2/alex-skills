@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { join } from "node:path"
 import { closeCore, decide } from "../src/core.ts"
 import { openLedger } from "../src/ledger/db.ts"
-import { upsertSession } from "../src/ledger/journal.ts"
+import { append, upsertSession } from "../src/ledger/journal.ts"
 import { ulid } from "../src/ledger/ulid.ts"
 import { classifyFinishFallback } from "../src/policies/stop.ts"
 import type { HarnessEvent } from "../src/types.ts"
@@ -301,7 +301,7 @@ rl.on("line", (l) => {
 
   const setAnswer = (answers: Record<string, unknown>) => writeFileSync(answerFile, JSON.stringify(answers))
 
-  // 1) wait_own with a live worker still denies when goal_gap >= 0.8, and state carries objective + prompt + reply.
+  // 1a) wait_own with a live worker allows (advise) even when goal_gap >= 0.8 so waiting on a worker never burns FINISH_NUDGES, and state carries objective + prompt + reply.
   const now = Date.now()
   const sWait = "s-goal-wait"
   await decide(ev({ event: "prompt", session: sWait, prompt: "Ship feature A and fix bug B.", time: now }))
@@ -322,19 +322,27 @@ rl.on("line", (l) => {
     "tool.before",
   )
   setAnswer({ cls: { choice: "wait_own", confidence: 0.95 }, self_do: { noul: 0 }, goal_gap: { noul: 0.9 } })
-  const dWait = await stop("Worker is running tests for A; I have not started B yet.", { session: sWait, time: now + 10 })
-  expect(dWait.outcome).toBe("deny")
-  expect(dWait.ruleId).toBe("stop-finish")
-  expect(dWait.message).toBe(`[stop-finish] ${GOAL_GAP_MSG}`)
+  const dWait = await stop("Worker is running tests for A; waiting on it.", { session: sWait, time: now + 10 })
+  expect(dWait.outcome).toBe("allow")
   const waitData = lastStopData(sWait)
   expect(waitData.goal_gap).toBe(0.9)
   expect(waitData.goal_gap_source).toBe("jev")
-  expect(waitData.goal_gap_hit).toBe(true)
+  expect(waitData.finish_live_worker).toBe(true)
 
   const seenState = readFileSync(stateFile, "utf8")
   expect(seenState).toContain("Workstream objective: Deliver both A and B to production")
   expect(seenState).toContain("User request: Ship feature A and fix bug B.")
-  expect(seenState).toContain("Agent reply:\nWorker is running tests for A; I have not started B yet.")
+  expect(seenState).toContain("Agent reply:\nWorker is running tests for A; waiting on it.")
+
+  // 1b) wait_own with NO live worker still denies with GOAL_GAP_MSG when goal_gap >= 0.8.
+  const sWaitNoWorker = "s-goal-wait-no-worker"
+  await decide(ev({ event: "prompt", session: sWaitNoWorker, prompt: "Ship feature A and fix bug B.", time: now }))
+  setAnswer({ cls: { choice: "wait_own", confidence: 0.95 }, self_do: { noul: 0 }, goal_gap: { noul: 0.9 } })
+  const dWaitNoWorker = await stop("CI is running on PR #1; I have not started B yet.", { session: sWaitNoWorker, time: now + 10 })
+  expect(dWaitNoWorker.outcome).toBe("deny")
+  expect(dWaitNoWorker.ruleId).toBe("stop-finish")
+  expect(dWaitNoWorker.message).toBe(`[stop-finish] ${GOAL_GAP_MSG}`)
+  expect(lastStopData(sWaitNoWorker).goal_gap_hit).toBe(true)
 
   // 2) needs_alex (self_do: 0) denies when goal_gap >= 0.8.
   const sAlexDeny = "s-goal-alex-deny"
@@ -424,4 +432,42 @@ test("catches prose waits for GitHub Actions deployment/PR approvals via self_do
       expect(Number(data.self_do)).toBeLessThan(0.8)
     }
   }
+})
+
+test("resets stop-finish nudge budget after wake.delivered or question.answered within the same turn", async () => {
+  const s = "s-wake-reset"
+  const now = Date.now()
+  await decide(ev({ event: "prompt", session: s, prompt: "Ship it", time: now }))
+
+  // Burn all FINISH_NUDGES (3) on announced stops.
+  for (let i = 0; i < 3; i++) {
+    const d = await stop("Next I will run the deploy.", { session: s, time: now + 10 + i })
+    expect(d.outcome).toBe("deny")
+    expect(d.ruleId).toBe("stop-finish")
+  }
+  // 4th stop in the same phase is capped -> allow (advise).
+  const capped = await stop("Next I will run the deploy.", { session: s, time: now + 20 })
+  expect(capped.outcome).toBe("allow")
+
+  // wake.delivered arrives with turn = null (matches deliver.ts) -> resets nudge budget.
+  append(db, {
+    session_id: s,
+    time: now + 30,
+    event: "wake.delivered",
+    data: { kind: "pr.merged", text: "PR #1 merged." },
+  })
+  const afterWake = await stop("Next I will run the deploy.", { session: s, time: now + 40 })
+  expect(afterWake.outcome).toBe("deny")
+  expect(afterWake.ruleId).toBe("stop-finish")
+
+  // Burn the remaining 2 nudges after wake.
+  expect((await stop("Next I will run the deploy.", { session: s, time: now + 41 })).outcome).toBe("deny")
+  expect((await stop("Next I will run the deploy.", { session: s, time: now + 42 })).outcome).toBe("deny")
+  expect((await stop("Next I will run the deploy.", { session: s, time: now + 43 })).outcome).toBe("allow")
+
+  // question.answered in the same turn also resets the nudge budget.
+  append(db, { session_id: s, turn: 1, time: now + 50, event: "question.answered" })
+  const afterAnswer = await stop("Next I will run the deploy.", { session: s, time: now + 60 })
+  expect(afterAnswer.outcome).toBe("deny")
+  expect(afterAnswer.ruleId).toBe("stop-finish")
 })

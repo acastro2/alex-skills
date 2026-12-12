@@ -294,13 +294,13 @@ async function finishCheck(c: StopCtx): Promise<Check | null> {
     return null
   }
   if (cls === "wait_own") {
-    if (hasGoalGap) return { id: "stop-finish", message: GOAL_GAP_MSG, data: { goal_gap_hit: true } }
-    // A tracked background worker messages back when idle (the parent must not poll it), so allow and log advise.
+    // A tracked background worker messages back when idle (the parent must not poll it), so allow and log advise before goal_gap.
     if (liveWorkers(c.env.db, c.env.ev.session, c.env.ev.time).length > 0) {
       c.data.finish_grounded = true
       c.data.finish_live_worker = true
       return { id: "stop-finish", message: SEND_BACK[cls], advise: true }
     }
+    if (hasGoalGap) return { id: "stop-finish", message: GOAL_GAP_MSG, data: { goal_gap_hit: true } }
     const grounded = liveUnkeptProcesses(c.env.db, c.env.ev.session).length > 0
     c.data.finish_grounded = grounded
     if (!grounded) return null
@@ -365,14 +365,28 @@ export async function stopChecks(env: Env): Promise<Out> {
   for (const c of STOP_CHECKS) fired.push(...(await c.run(ctx)))
   if (!fired.length) return allow({ data })
 
+  // Reset the per-turn sendback budget when the session resumes from a prompt, answered question, or delivered wake.
+  const sinceSeq =
+    q1<{ s: number | null }>(
+      db,
+      `select max(seq) as s from journal
+        where session_id = ?
+          and event in ('prompt', 'question.answered', 'wake.delivered')
+          and seq >= coalesce((select min(seq) from journal where session_id = ? and turn = ?), 0)`,
+      ev.session,
+      ev.session,
+      turn,
+    )?.s ?? 0
+
   // stopActive: the agent was already sent back once. Do not repeat a check that fired last time.
   let todo = fired
   if (ev.stopActive) {
     const last = q1<{ data_json: string | null }>(
       db,
-      "select data_json from journal where session_id = ? and turn = ? and event = 'stop.sendback' order by seq desc limit 1",
+      "select data_json from journal where session_id = ? and turn = ? and event = 'stop.sendback' and seq > ? order by seq desc limit 1",
       ev.session,
       turn,
+      sinceSeq,
     )
     const prev: string[] = last?.data_json ? (JSON.parse(last.data_json).checks ?? []) : []
     todo = fired.filter((c) => !prev.includes(c.id) || REPEATS[c.id])
@@ -383,8 +397,8 @@ export async function stopChecks(env: Env): Promise<Out> {
   // A rule sends back once per turn; the repeat is journaled as advise and the stop goes through.
   const count = new Map<string, number>()
   for (const r of db
-    .query("select rule_id, data_json from journal where session_id = ? and turn = ? and event = 'stop.sendback'")
-    .all(ev.session, turn) as { rule_id: string | null; data_json: string | null }[]) {
+    .query("select rule_id, data_json from journal where session_id = ? and turn = ? and event = 'stop.sendback' and seq > ?")
+    .all(ev.session, turn, sinceSeq) as { rule_id: string | null; data_json: string | null }[]) {
     const ids = new Set<string>(r.rule_id ? [r.rule_id] : [])
     try {
       for (const id of JSON.parse(r.data_json ?? "{}").checks ?? []) ids.add(id)
@@ -406,7 +420,7 @@ export async function stopChecks(env: Env): Promise<Out> {
     }
   }
 
-  const sent = (q1<{ c: number }>(db, "select count(*) as c from sendbacks where session_id = ? and turn = ?", ev.session, turn) ?? { c: 0 }).c
+  const sent = (q1<{ c: number }>(db, "select count(*) as c from sendbacks where session_id = ? and turn = ? and seq > ?", ev.session, turn, sinceSeq) ?? { c: 0 }).c
   const ids = todo.map((c) => c.id)
   if (sent >= SENDBACK_CAP) {
     return allow({ data: { ...data, capped: ids }, reason: `cap reached: ${ids.join(", ")}` })
