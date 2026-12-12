@@ -19,7 +19,7 @@ graph LR
   J --> C[collect.py: facts for Mon-Fri, me + team]
   C --> D[draft: Decisions · Shipped · In flight · Next · Blocked · Ideas · Team]
   D --> E[vault Reports/Weekly/YYYY-Www.md + chat copy]
-  E --> M[render_email.py: designed email, Outlook draft]
+  E --> M[render_email.py: email HTML + web artifact]
 ```
 
 ## Steps
@@ -171,8 +171,8 @@ graph LR
    chat for Alex to paste. Never post it anywhere: sending it is Alex's click.
 10. **Render and review.** Write `~/.desk/weekly/report-<week>.json` (schema in
     [pm-weekly-email.md](pm-weekly-email.md)). It carries the same content as the report
-    plus diagram rows. Render it without `--draft`:
-    `python3 ~/.agents/skills/desk/scripts/weekly/render_email.py --report <that file> --facts <facts file> --out <vault>/Reports/Weekly/<week>.email.html`.
+    plus diagram rows. Render both the Outlook-safe email and the web artifact without `--draft`:
+    `python3 ~/.agents/skills/desk/scripts/weekly/render_email.py --report <that file> --facts <facts file> --out <vault>/Reports/Weekly/<week>.email.html --out-artifact <vault>/Reports/Weekly/<week>.artifact.html`.
     It computes every number and chart from the facts, so never put a count in the report
     file. The email is the full report: write `shipped` and `in_flight` as features, with a
     diagram for each big in-flight item. In flight sits between Shipped and Next. Content
@@ -181,13 +181,21 @@ graph LR
     against each other. Fix the report file and render again until it is clean.
     Exit 2 names what is wrong: a `report:` or field error means fix the report file, a
     `facts:` error means run the collector again, never edit the script.
-11. **Email draft.** Render again with `--draft`. It opens an Outlook draft on the Mac as the
-    end of the run; Alex sends it.
+11. **Email draft or web artifact.**
+    - **On the Mac:** render again with `--out` and `--draft`. It opens an Outlook draft via
+      AppleScript; Alex sends it.
+    - **Not at the Mac (Linux or browser preview):** drop `--draft` and upload
+      `<vault>/Reports/Weekly/<week>.artifact.html` as a web artifact (or open it in a browser).
+      The artifact wraps the same email card in an Ops Console viewer with a light/dark toggle
+      and a **Copy as email** button. Clicking **Copy as email** puts the Outlook-safe HTML and
+      plain-text fallback on the clipboard; in a normal tab it opens Outlook web compose, and
+      inside a sandboxed Hub iframe (`window.origin === "null"`) it skips `window.open` and
+      tells Alex to switch to Outlook and press Cmd/Ctrl+V.
     **Never send the email** (Alex, 2026-11-13): no `send` command, no connector send or reply
-    tool, no recipient filled in for him. The run ends with the draft open for Alex to review;
-    sending is always his click. Never paste a web page into Outlook; use the draft step.
-    Not at the Mac (no Outlook to drive): drop `--draft` and say the HTML file is waiting. On
-    the Mac, open it as a draft with `render_email.open_draft(<path>, <subject>)`.
+    tool, no recipient filled in for him. The run ends with the draft open or the artifact
+    ready for Alex to review; sending is always his click. Never paste an arbitrary web page
+    into Outlook; use `--draft` on the Mac or the artifact's **Copy as email** button. On the
+    Mac, you can also open `--out` as a draft with `render_email.open_draft(<path>, <subject>)`.
 
 ## Limits
 
