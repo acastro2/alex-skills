@@ -8,7 +8,15 @@ import type { Answer, judge } from "../src/judgment.ts"
 import { openLedger } from "../src/ledger/db.ts"
 import { append, upsertSession, verifyChain } from "../src/ledger/journal.ts"
 import { seed, setMode } from "../src/ledger/registry.ts"
-import { isSensitivePath, withMatchHeadCommit } from "../src/worktree/auto-merge.ts"
+import {
+  AUTO_MERGE_HOURLY_CAP,
+  AUTO_MERGE_JUDGE_TIMEOUT_MS,
+  AUTO_MERGE_MAX_FILES,
+  AUTO_MERGE_MAX_LINES,
+  AUTO_MERGE_MIN_COMPLETE,
+  isSensitivePath,
+  withMatchHeadCommit,
+} from "../src/worktree/auto-merge.ts"
 import { approveCommand } from "../src/worktree/command.ts"
 import type { Gh } from "../src/worktree/merge.ts"
 
@@ -245,16 +253,16 @@ test("Layer 1 hard rejections fall back to asking Alex without calling Jev", asy
   // auto-merge's PR metadata read (isDraft,...); the approve_command head-SHA binding read is expected
   expect(otherCalls.some((a) => a[0] === "pr" && a[1] === "view" && a.join(" ").includes("isDraft"))).toBe(false)
 
-  // 2. Sensitive paths
+  // 2. Sensitive paths (always blocked on BT_REPO)
   const sensitivePaths = [
     ".github/workflows/ci.yml",
     "infra/main.tf",
     "harness/src/core.ts",
     "src/auth/login.ts",
-    "package.json",
   ]
   for (const p of sensitivePaths) {
     expect(isSensitivePath(p)).toBe(true)
+    expect(isSensitivePath(p, { allowDepsAndDocker: true })).toBe(true)
     const out = await approveCommand(
       makeQuestionServer(),
       db,
@@ -266,19 +274,32 @@ test("Layer 1 hard rejections fall back to asking Alex without calling Jev", asy
     expect(out.needs_question).toBe(true)
   }
 
-  // 3. Diff > 300 lines
+  // Manifests/lockfiles/Dockerfiles are still blocked on acastro2/alex-skills
+  expect(isSensitivePath("package.json")).toBe(true)
+  expect(isSensitivePath("Dockerfile")).toBe(true)
+  const skillsPkg = await approveCommand(
+    makeQuestionServer(),
+    db,
+    { session: "s1", command: `gh pr merge 201 -R ${SKILLS_REPO} --squash` },
+    makeFakeGh({ authorLogin: "acastro2", files: [{ path: "package.json" }] }),
+    undefined,
+    makeLowRiskJudge(() => judgeCalls++),
+  )
+  expect(skillsPkg.needs_question).toBe(true)
+
+  // 3. Diff > 1000 lines
   const bigLines = await approveCommand(
     makeQuestionServer(),
     db,
     { session: "s1", command: `gh pr merge 21 -R ${BT_REPO} --squash` },
-    makeFakeGh({ additions: 250, deletions: 51 }),
+    makeFakeGh({ additions: 600, deletions: 401 }),
     undefined,
     makeLowRiskJudge(() => judgeCalls++),
   )
   expect(bigLines.needs_question).toBe(true)
 
-  // 4. > 15 files
-  const manyFiles = Array.from({ length: 16 }, (_, i) => ({ path: `docs/file-${i}.md` }))
+  // 4. > 40 files
+  const manyFiles = Array.from({ length: 41 }, (_, i) => ({ path: `docs/file-${i}.md` }))
   const tooMany = await approveCommand(
     makeQuestionServer(),
     db,
@@ -311,9 +332,9 @@ test("Layer 1 hard rejections fall back to asking Alex without calling Jev", asy
   )
   expect(draft.needs_question).toBe(true)
 
-  // 7. Hourly cap (>= 3 merge.auto in last hour)
+  // 7. Hourly cap (>= 15 merge.auto in last hour)
   upsertSession(db, { id: "s1", tool: "unknown" })
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 15; i++) {
     append(db, { session_id: "s1", event: "merge.auto", outcome: "allow", rule_id: "auto-merge", data: { pr: i + 1 } })
   }
   const capped = await approveCommand(
@@ -336,7 +357,47 @@ test("Layer 1 hard rejections fall back to asking Alex without calling Jev", asy
   expect(reasons).toContain("hourly_cap")
 })
 
-test("Layer 2 fail-closed: fallback source, complete < 0.80, risk > 0.20, or any factor > 0.30 falls back to asking Alex", async () => {
+test("tuned caps: BT dep/Docker files, 20 files / 500 lines, 5 prior merges, and complete = 0.65 all auto-merge", async () => {
+  expect(AUTO_MERGE_HOURLY_CAP).toBe(15)
+  expect(AUTO_MERGE_MAX_FILES).toBe(40)
+  expect(AUTO_MERGE_MAX_LINES).toBe(1000)
+  expect(AUTO_MERGE_MIN_COMPLETE).toBe(0.65)
+  expect(AUTO_MERGE_JUDGE_TIMEOUT_MS).toBe(10_000)
+
+  expect(isSensitivePath("package.json", { allowDepsAndDocker: true })).toBe(false)
+  expect(isSensitivePath("go.mod", { allowDepsAndDocker: true })).toBe(false)
+  expect(isSensitivePath("Dockerfile", { allowDepsAndDocker: true })).toBe(false)
+
+  upsertSession(db, { id: "s-tuned", tool: "opencode" })
+  for (let i = 0; i < 5; i++) {
+    append(db, { session_id: "s-tuned", event: "merge.auto", outcome: "allow", rule_id: "auto-merge", data: { pr: i + 1 } })
+  }
+
+  const files = [
+    { path: "package.json" },
+    { path: "Dockerfile" },
+    ...Array.from({ length: 18 }, (_, i) => ({ path: `src/mod-${i}.ts` })),
+  ]
+  const out = await approveCommand(
+    makeQuestionServer(),
+    db,
+    { session: "s-tuned", command: `gh pr merge 88 -R ${BT_REPO} --squash` },
+    makeFakeGh({ files, additions: 300, deletions: 200 }),
+    undefined,
+    async () => ({
+      risk: { value: 0.1, source: "jev" },
+      blast_radius: { value: 0.1, source: "jev" },
+      logic_change: { value: 0.15, source: "jev" },
+      reversibility: { value: 0.1, source: "jev" },
+      complete: { value: 0.65, source: "jev" },
+    }),
+  )
+  expect(out.ok).toBe(true)
+  expect(out.needs_question).toBeUndefined()
+  expect(out.message).toContain("complete 0.65")
+})
+
+test("Layer 2 fail-closed: fallback source, complete < 0.65, risk > 0.20, or any factor > 0.30 falls back to asking Alex", async () => {
   const cases: Array<{ name: string; answers: Record<string, Answer>; expectedReason: string; expectIncompleteNote?: string }> = [
     {
       name: "fallback",

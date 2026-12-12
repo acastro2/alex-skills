@@ -3,15 +3,15 @@ import type { Database } from "bun:sqlite"
 import type { judge, NoulQuestion } from "../judgment.ts"
 import { runGhForRepo, type Gh } from "./merge.ts"
 
-export const AUTO_MERGE_HOURLY_CAP = 3
+export const AUTO_MERGE_HOURLY_CAP = 15
 export const AUTO_MERGE_WINDOW_MS = 60 * 60_000
-export const AUTO_MERGE_MAX_FILES = 15
-export const AUTO_MERGE_MAX_LINES = 300
+export const AUTO_MERGE_MAX_FILES = 40
+export const AUTO_MERGE_MAX_LINES = 1000
 export const AUTO_MERGE_MAX_DIFF_CHARS = 4000
 export const AUTO_MERGE_MAX_RISK = 0.2
 export const AUTO_MERGE_MAX_FACTOR = 0.3
-export const AUTO_MERGE_MIN_COMPLETE = 0.8
-export const AUTO_MERGE_JUDGE_TIMEOUT_MS = 3000
+export const AUTO_MERGE_MIN_COMPLETE = 0.65
+export const AUTO_MERGE_JUDGE_TIMEOUT_MS = 10_000
 export const AUTO_MERGE_MAX_STATE_CHARS = 6000
 
 export const ALLOWED_AUTHORS = new Set(["alexandre-castro_myqops", "acastro2"])
@@ -28,8 +28,10 @@ const SENSITIVE_PATTERNS: RegExp[] = [
   /\.tf(?:vars)?$/i,
   /(?:^|\/)harness\//i,
   /(?:^|\/)[^/]*(?:auth|iam|security|secret|credential|billing|payment|migration)[^/]*(?:\/|$)/i,
-  /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|pyproject\.toml|poetry\.lock|uv\.lock|go\.mod|go\.sum|Cargo\.toml|Cargo\.lock|Dockerfile(?:\.[^/]+)?|docker-compose[^/]*\.ya?ml)$/i,
 ]
+
+const DEP_OR_DOCKER_PATTERN =
+  /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|pyproject\.toml|poetry\.lock|uv\.lock|go\.mod|go\.sum|Cargo\.toml|Cargo\.lock|Dockerfile(?:\.[^/]+)?|docker-compose[^/]*\.ya?ml)$/i
 
 const MERGE_VALUE_LONG = new Set(["--repo", "--body", "--body-file", "--subject", "--match-head-commit", "--author-email"])
 const MERGE_VALUE_SHORT = new Set(["R", "b", "F", "t", "A"])
@@ -41,7 +43,7 @@ const AUTO_MERGE_QUESTIONS: Record<string, NoulQuestion> = {
   blast_radius: noul("Could a bug in these changed files affect many users, critical infrastructure, or shared core systems?"),
   logic_change: noul("Does this diff introduce non-trivial behavioral or business logic changes rather than a small, obvious fix or docs/config tweak?"),
   reversibility: noul("Would reverting this merge be difficult, destructive, or require manual cleanup or data repair?"),
-  complete: noul("Would Alex consider this PR complete and finished on its own — with the expected code, docs, wiring, and all parts of the stated goal included rather than partial, stubbed, or split into follow-ups?"),
+  complete: noul("Is this PR complete and finished for its own scope (its title and changed files) — with the expected code, docs, and wiring included rather than partial, stubbed, or broken? Note: a single-repo PR may be one self-contained part of a larger multi-repo workstream objective; do not penalize it for not touching other repos."),
 }
 
 const FACTOR_KEYS = ["blast_radius", "logic_change", "reversibility"] as const
@@ -54,12 +56,14 @@ export function isAutoMergeRepo(repo: string): boolean {
   return isBuilderToolsRepo(repo) || ALEX_SKILLS_RE.test(repo)
 }
 
-export function isSensitivePath(path: string): boolean {
+export function isSensitivePath(path: string, opts?: { allowDepsAndDocker?: boolean }): boolean {
   if (!path || !path.trim()) return true
   if (CTRL_OR_BIDI_STRICT.test(path)) return true
   const normalized = path.replace(/\\/g, "/")
   if (normalized.includes("..")) return true
-  return SENSITIVE_PATTERNS.some((re) => re.test(normalized))
+  if (SENSITIVE_PATTERNS.some((re) => re.test(normalized))) return true
+  if (!opts?.allowDepsAndDocker && DEP_OR_DOCKER_PATTERN.test(normalized)) return true
+  return false
 }
 
 export function countRecentAutoMerges(db: Database, now = Date.now()): number {
@@ -215,6 +219,7 @@ export async function evaluateAutoMerge(db: Database, input: AutoMergeInput): Pr
   if (!Array.isArray(meta.files) || meta.files.length === 0) return { decision: "skip", reason: "no_files" }
   if (meta.files.length > AUTO_MERGE_MAX_FILES) return { decision: "skip", reason: "too_many_files" }
 
+  const allowDepsAndDocker = isBuilderToolsRepo(repo)
   const paths: string[] = []
   for (const entry of meta.files) {
     const p =
@@ -223,7 +228,7 @@ export async function evaluateAutoMerge(db: Database, input: AutoMergeInput): Pr
         : entry && typeof entry === "object" && typeof (entry as { path?: unknown }).path === "string"
           ? (entry as { path: string }).path
           : ""
-    if (isSensitivePath(p)) return { decision: "skip", reason: "sensitive_path" }
+    if (isSensitivePath(p, { allowDepsAndDocker })) return { decision: "skip", reason: "sensitive_path" }
     paths.push(p)
   }
 
