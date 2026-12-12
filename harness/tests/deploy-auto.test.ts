@@ -57,6 +57,7 @@ interface Scenario {
   p: number
   source: "jev" | "fallback"
   priorAuto: number
+  command?: string // full approve command; defaults to the happy-path command
   totalCount?: number // what the API reports; defaults to jobs.length (a full page)
 }
 
@@ -110,6 +111,10 @@ const fakeJudge = (s: Scenario): typeof judge => async () => ({ matters: { value
 const deployCmd = (repo: string) =>
   `gh api repos/${repo}/actions/runs/${RUN}/pending_deployments -f state=approved -F 'environment_ids[]=12'`
 
+// `gh api [-X POST] <endpoint> <fields...>`; the happy command is `-f state=approved -F 'environment_ids[]=12'`.
+const cmdWith = (repo: string, flags: string, env = "-F 'environment_ids[]=12'") =>
+  `gh api ${flags.startsWith("-X") ? flags + " " : ""}repos/${repo}/actions/runs/${RUN}/pending_deployments ${flags.startsWith("-X") ? "" : flags + " "}${env}`
+
 function rows(event: string): Array<{ outcome: string | null; rule_id: string | null; data: Record<string, any> }> {
   const r = db.query("select outcome, rule_id, data_json from journal where event = ? order by seq asc").all(event) as Array<{
     outcome: string | null
@@ -132,7 +137,7 @@ function seedPriorAuto(n: number) {
 async function run(s: Scenario) {
   seedPriorAuto(s.priorAuto)
   const calls: string[][] = []
-  const out = await approveCommand(makeQuestionServer(), db, { session: "s1", command: deployCmd(s.repo) }, makeGh(s, calls), undefined, fakeJudge(s))
+  const out = await approveCommand(makeQuestionServer(), db, { session: "s1", command: s.command ?? deployCmd(s.repo) }, makeGh(s, calls), undefined, fakeJudge(s))
   return { out, calls }
 }
 
@@ -183,6 +188,13 @@ const SKIPS: Array<{ rule: string; change: (s: Scenario) => void; refuse?: boole
     rule: "evidence: one job 'Plan dev and prod' is the only plan job",
     change: (s) => (s.jobs = [{ id: 501, name: "Plan dev and prod", conclusion: "success", log: plan(3, 1, 0) }, job(s, 203), job(s, 302)]),
   },
+  // Command shape: everything else holds (happy-path fixture), only the gh api arguments differ.
+  { rule: "command shape: --hostname points at another host", change: (s) => (s.command = `${deployCmd(s.repo)} --hostname ghe.evil.com`) },
+  { rule: "command shape: state=rejected then state=approved", change: (s) => (s.command = cmdWith(s.repo, "-f state=rejected -f state=approved")) },
+  { rule: "command shape: state=approved then state=rejected", change: (s) => (s.command = cmdWith(s.repo, "-f state=approved -f state=rejected")) },
+  { rule: "command shape: no state field (-X POST with environment_ids only)", change: (s) => (s.command = cmdWith(s.repo, "-X POST", "-F 'environment_ids[]=12'")) },
+  { rule: "command shape: state=foo", change: (s) => (s.command = cmdWith(s.repo, "-f state=foo")) },
+  { rule: "command shape: extra -H header", change: (s) => (s.command = `${deployCmd(s.repo)} -H 'X-Foo: bar'`) },
   {
     rule: "evidence: jobs payload says 31 total but returns 30",
     change: (s) => {
@@ -215,6 +227,21 @@ for (const c of SKIPS) {
     expect(String(skipped[0]!.data.reason).length).toBeGreaterThan(0)
   })
 }
+
+test("Given the happy fixture and an extra -f comment field with -X POST, When approve_command runs, Then it still auto-approves and sends every original field", async () => {
+  const s = scenario()
+  s.command = `gh api -X POST repos/${BT_REPO}/actions/runs/${RUN}/pending_deployments -f state=approved -f comment=ok -F 'environment_ids[]=12'`
+  const { out, calls } = await run(s)
+
+  expect(out.ok).toBe(true)
+  expect(out.needs_question).toBeUndefined()
+  const post = posts(calls)
+  expect(post).toHaveLength(1)
+  expect(post[0]!.join(" ")).toContain("state=approved")
+  expect(post[0]!.join(" ")).toContain("comment=ok")
+  expect(post[0]!.join(" ")).toContain("environment_ids[]=12")
+  expect(autoRows()).toHaveLength(1)
+})
 
 test("Given all conditions hold, When the rule is advise, off, or disabled by env, Then Alex is asked and no deploy.auto row is written; advise journals the would-approve", async () => {
   const ask = async () => {
