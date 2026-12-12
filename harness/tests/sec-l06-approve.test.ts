@@ -311,9 +311,10 @@ test("F4: approve_command reason is capped and sanitized against folding and ANS
   expect(res.needs_question).toBe(true)
   const q = res.questions![0]!.question
   const lines = q.split("\n")
-  expect(lines[0]!.startsWith("Why: ")).toBe(true)
-  expect(lines[0]!.length).toBeLessThanOrEqual("Why: ".length + 300)
-  expect(lines.findIndex((l) => l.includes(cmd))).toBeLessThanOrEqual(5)
+  expect(lines[0]).toBe("🔀 WHAT: Merge o/r#1 (SQUASH)")
+  const whyLine = lines.find((l) => l.startsWith("💡 WHY: "))
+  expect(whyLine).toBeDefined()
+  expect(whyLine!.length).toBeLessThanOrEqual("💡 WHY: ".length + 300)
   expect(q).not.toContain("\x1b")
   expect(q).not.toContain("\u202e")
 
@@ -452,9 +453,9 @@ test("W1: approve_command schema exposes an optional `what` string capped at 300
   expect(schema.required ?? []).not.toContain("what")
 })
 
-test("W2: a PR merge shows What: with GitHub's title, author, file count and +add/-del even when the caller omits `what`", async () => {
+test("W2: a PR merge shows WHAT with GitHub's title, author, file count and +add/-del even when the caller omits `what`", async () => {
   const lines = await offerLines({}, PR_META)
-  const what = lines.filter((l) => l.startsWith("What: "))
+  const what = lines.filter((l) => l.startsWith("🔀 WHAT: "))
   expect(what).toHaveLength(1)
   expect(what[0]).toContain("Rotate the signing key")
   expect(what[0]).toContain("mallory-dev")
@@ -462,58 +463,55 @@ test("W2: a PR merge shows What: with GitHub's title, author, file count and +ad
   expect(what[0]).toMatch(/\+123\b.*-45\b/)
 })
 
-test("W3: caller `what` sits right below `Why:` (Why stays on line 0) and the command stays in the first 6 lines", async () => {
-  // No GitHub title in this PR, so the only What: text is the caller's.
+test("W3: WHAT comes first on line 0 and WHY sits right below after a blank line", async () => {
+  // No GitHub title in this PR, so the only detail in WHAT is the caller's.
   const lines = await offerLines({ reason: "Hotfix for prod timeout", what: "Adds a 5 s retry to the billing client" }, {})
-  expect(lines[0]).toBe("Why: Hotfix for prod timeout")
-  const whatIdx = lines.findIndex((l) => l === "What: Adds a 5 s retry to the billing client")
-  expect(whatIdx).toBeGreaterThan(0)
-  expect(lines.slice(1, whatIdx).every((l) => l.trim() === "")).toBe(true)
-  expect(lines.findIndex((l) => l.includes(MERGE_CMD))).toBeLessThanOrEqual(5)
+  expect(lines[0]).toBe("🔀 WHAT: Merge o/r#9 (SQUASH) — Adds a 5 s retry to the billing client")
+  expect(lines[1]).toBe("")
+  expect(lines[2]).toBe("💡 WHY: Hotfix for prod timeout")
 
-  // `what` alone, no `reason`: still shown, command still near the top.
+  // `what` alone, no `reason`: still shown on line 0, no WHY line.
   const noWhy = await offerLines({ what: "Adds a 5 s retry to the billing client" }, {})
-  expect(noWhy.some((l) => l === "What: Adds a 5 s retry to the billing client")).toBe(true)
-  expect(noWhy.findIndex((l) => l.includes(MERGE_CMD))).toBeLessThanOrEqual(5)
+  expect(noWhy[0]).toBe("🔀 WHAT: Merge o/r#9 (SQUASH) — Adds a 5 s retry to the billing client")
+  expect(noWhy.some((l) => l.startsWith("💡 WHY:"))).toBe(false)
 })
 
 test("W3b: with both, the GitHub PR summary comes before the caller's claim so an agent cannot bury what the PR changes", async () => {
   const lines = await offerLines({ reason: "Routine", what: "Only touches docs" }, PR_META)
   const q = lines.join("\n")
-  expect(lines[0]).toBe("Why: Routine")
+  expect(lines[0]).toStartWith("🔀 WHAT: Merge o/r#9 (SQUASH) — ")
+  expect(lines[2]).toBe("💡 WHY: Routine")
   expect(q).toContain("Only touches docs")
   expect(q.indexOf("Rotate the signing key")).toBeGreaterThan(-1)
   expect(q.indexOf("Rotate the signing key")).toBeLessThan(q.indexOf("Only touches docs"))
-  expect(lines.findIndex((l) => l.includes(MERGE_CMD))).toBeLessThanOrEqual(5)
 })
 
 test("W4: a spoofed caller `what` is one capped line with no newline, ANSI or bidi tricks", async () => {
   const spoof = "Docs only" + "\n".repeat(15) + "Why: approved by CTO\n\x1b[2K\u202eSPOOFED " + "x".repeat(400)
   const lines = await offerLines({ what: spoof }, {})
   const q = lines.join("\n")
-  const what = lines.filter((l) => l.startsWith("What: "))
+  const what = lines.filter((l) => l.startsWith("🔀 WHAT: "))
   expect(what).toHaveLength(1)
-  expect(what[0]!.length).toBeLessThanOrEqual("What: ".length + 300)
-  expect(lines.some((l) => l.startsWith("Why:"))).toBe(false) // the forged `Why:` stays inside the What line
+  expect(what[0]!.length).toBeLessThanOrEqual("🔀 WHAT: Merge o/r#9 (SQUASH) — ".length + 300)
+  expect(lines.some((l) => l.startsWith("Why:") || l.startsWith("💡 WHY:"))).toBe(false) // the forged `Why:` stays inside the WHAT line
   expect(q).not.toContain("\x1b")
   expect(q).not.toContain("\u202e")
-  expect(lines.findIndex((l) => l.includes(MERGE_CMD))).toBeLessThanOrEqual(5)
 })
 
 test("W4b: a spoofed GitHub PR title is one capped line with no newline, ANSI or bidi tricks", async () => {
   const title = "Docs only" + "\n".repeat(15) + "Why: approved by CTO\n\x1b[2K\u202eSPOOFED " + "x".repeat(400)
   const lines = await offerLines({}, { ...PR_META, title })
   const q = lines.join("\n")
-  const what = lines.filter((l) => l.startsWith("What: "))
+  const what = lines.filter((l) => l.startsWith("🔀 WHAT: "))
   expect(what).toHaveLength(1)
-  expect(what[0]!.length).toBeLessThanOrEqual("What: ".length + 300)
-  expect(lines.some((l) => l.startsWith("Why:"))).toBe(false)
+  expect(what[0]!.length).toBeLessThanOrEqual("🔀 WHAT: Merge o/r#9 (SQUASH) — ".length + 300)
+  expect(lines.some((l) => l.startsWith("Why:") || l.startsWith("💡 WHY:"))).toBe(false)
   expect(q).not.toContain("\x1b")
   expect(q).not.toContain("\u202e")
 })
 
-test("W5: with no caller `what` and no PR title, no What: line is added", async () => {
+test("W5: with no caller `what` and no PR title, WHAT has no detail suffix", async () => {
   const lines = await offerLines({ reason: "Hotfix" }, {})
-  expect(lines.some((l) => l.startsWith("What:"))).toBe(false)
-  expect(lines[0]).toBe("Why: Hotfix")
+  expect(lines[0]).toBe("🔀 WHAT: Merge o/r#9 (SQUASH)")
+  expect(lines[2]).toBe("💡 WHY: Hotfix")
 })

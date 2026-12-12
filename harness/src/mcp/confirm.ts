@@ -145,6 +145,16 @@ export type ElicitGrantResult =
   | { status: "unanswered"; error: string }
   | { status: "invalid"; message: string }
 
+const CONFIRM_ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/g
+const CONFIRM_UNSAFE_RE = /[\x00-\x1f\x7f\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+
+function sanitizeLine(raw: string | null | undefined, maxLen = 300): string | undefined {
+  if (!raw) return undefined
+  const cleaned = raw.replace(CONFIRM_ANSI_RE, "").replace(CONFIRM_UNSAFE_RE, " ").replace(/\s+/g, " ").trim()
+  if (!cleaned) return undefined
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen).trimEnd() : cleaned
+}
+
 function commitSubject(repoDir: string, sha: string): string {
   if (repoDir && existsSync(repoDir)) {
     const g = Bun.spawnSync(["git", "log", "-1", "--format=%s", sha], { cwd: repoDir, stdout: "pipe", stderr: "ignore" })
@@ -154,6 +164,27 @@ function commitSubject(repoDir: string, sha: string): string {
     }
   }
   return "(commit subject unavailable)"
+}
+
+function commitBodyFirstParagraph(repoDir: string, sha: string): string | undefined {
+  if (!repoDir || !existsSync(repoDir)) return undefined
+  const g = Bun.spawnSync(["git", "log", "-1", "--format=%b", sha], { cwd: repoDir, stdout: "pipe", stderr: "ignore" })
+  if (g.exitCode !== 0) return undefined
+  const body = g.stdout.toString().trim()
+  if (!body) return undefined
+  const firstPara = body.split(/\r?\n\s*\r?\n/)[0]
+  return sanitizeLine(firstPara, 300)
+}
+
+function commitDiffStat(repoDir: string, sha: string): string | undefined {
+  if (!repoDir || !existsSync(repoDir)) return undefined
+  const g = Bun.spawnSync(["git", "show", "--shortstat", "--format=", sha, "--", "harness/"], {
+    cwd: repoDir,
+    stdout: "pipe",
+    stderr: "ignore",
+  })
+  if (g.exitCode !== 0) return undefined
+  return sanitizeLine(g.stdout.toString(), 120)
 }
 
 function record(db: Database, session: string, event: "elicit.declined" | "elicit.failed", reason: string, data: Record<string, unknown>): void {
@@ -173,12 +204,16 @@ function harnessApplySpec(
   if (req.state !== "open") return { ok: false, message: `request is ${req.state}` }
 
   const repoDir = getMeta(db, `request_repo:${req.id}`) ?? a.cwd ?? process.cwd()
-  const rawSubject = commitSubject(repoDir, req.sha).replace(/\s+/g, " ").replace(/"/g, "'").slice(0, 120).trim()
+  const rawSubject = (sanitizeLine(commitSubject(repoDir, req.sha), 120) ?? "(commit subject unavailable)").replace(/"/g, "'")
   const subject = rawSubject.endsWith("?") ? rawSubject.slice(0, -1) : rawSubject
+  const diffstat = commitDiffStat(repoDir, req.sha)
+  const storedWhy = sanitizeLine(getMeta(db, `request_why:${req.id}`), 300)
+  const why = storedWhy ?? commitBodyFirstParagraph(repoDir, req.sha)
   const sha8 = req.sha.slice(0, 8)
   const digest8 = req.digest.slice(0, 8)
   const target = `harness-apply ${req.id}`
-  const message = `Apply harness change ${sha8} (digest ${digest8}): ${subject}?\n\nOne-time grant, valid 2 min, to apply harness change ${sha8} (digest ${digest8}).`
+  const whatLine = `🔧 WHAT: Apply harness change ${sha8} (digest ${digest8}) — ${subject}${diffstat ? ` (${diffstat})` : ""}`
+  const message = why ? `${whatLine}\n\n💡 WHY: ${why}` : whatLine
   return { ok: true, requestId: req.id, target, message }
 }
 

@@ -163,7 +163,7 @@ function mainRepo(path: string): string {
   return basename(common) === ".git" ? dirname(common) : common
 }
 
-export function request(db: Database, o: { session: string; sha: string; cwd?: string }): RequestResult {
+export function request(db: Database, o: { session: string; sha: string; cwd?: string; why?: string }): RequestResult {
   if (!SHA_RE.test(o.sha)) throw new Error("sha must be 40 lowercase hex characters")
   const cwd = o.cwd ?? process.cwd()
   const top = git(cwd, "rev-parse", "--show-toplevel").out.trim()
@@ -268,6 +268,14 @@ export function request(db: Database, o: { session: string; sha: string; cwd?: s
   const digest = sha256(review)
   const requestId = requestApply(db, { session: o.session, sha: o.sha, digest, review })
   setMeta(db, `request_repo:${requestId}`, repo)
+  const cleanWhy = o.why
+    ?.replace(/\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/g, "")
+    .replace(/[\x00-\x1f\x7f\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300)
+    .trimEnd()
+  if (cleanWhy) setMeta(db, `request_why:${requestId}`, cleanWhy)
   // A newer request for the same repo supersedes the older open ones; they can no longer be granted or applied.
   // Same repo: the stored path resolves to this main repo, or the older commit is an ancestor of this one.
   const older = db.query("select id, session_id, sha from requests where state = 'open' and id != ?").all(requestId) as { id: string; session_id: string | null; sha: string }[]

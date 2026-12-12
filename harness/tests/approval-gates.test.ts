@@ -162,8 +162,10 @@ test("merge by branch name and no target resolve PR via gh pr view, refuse at 0.
     fakeJudge,
   )
   expect(unresolved.needs_question).toBe(true)
-  const firstLine = unresolved.questions![0]!.question.split("\n")[0]!
-  expect(firstLine).toBe("CI: state unknown, Jev unsure (n/a): check before you tap Yes")
+  const unresolvedQ = unresolved.questions![0]!.question
+  expect(unresolvedQ.split("\n")[0]).toBe("🔀 WHAT: Merge acme/app ghost-branch (SQUASH)")
+  expect(unresolvedQ).toContain("🟡 CI: state unknown")
+  expect(unresolvedQ).toContain("🟡 JEV: unsure (n/a)")
 
   const rows = gateRows("ci.gate")
   expect(rows).toHaveLength(3)
@@ -287,12 +289,12 @@ test("deployment approval refuses at 0.9, passes with 'matches' and plan summary
     async () => ({ matters: { value: 0.1, source: "jev" } }),
   )
   expect(passOut.needs_question).toBe(true)
-  const passLine = passOut.questions![0]!.question.split("\n")[0]!
-  expect(passLine).toContain("Plan: 1 to add, 0 to change, 1 to destroy")
-  expect(passLine).toContain("matches")
-  expect(passLine).toContain("0.10")
+  const passQ = passOut.questions![0]!.question
+  expect(passQ.split("\n")[0]).toBe("🚀 WHAT: Approve deploy on acme/infra run 9001")
+  expect(passQ).toContain("🟢 PLAN: 1 to add, 0 to change, 1 to destroy")
+  expect(passQ).toContain("🟢 JEV: matches the PR (0.10)")
 
-  // 3. No plan lines found -> unsure warn "Plan: not found in run 9001"
+  // 3. No plan lines found -> unsure warn "🟡 PLAN: not found in run 9001"
   let judgeCalled = 0
   const noPlanOut = await approveCommand(
     makeQuestionServer("opencode"),
@@ -306,10 +308,9 @@ test("deployment approval refuses at 0.9, passes with 'matches' and plan summary
     },
   )
   expect(noPlanOut.needs_question).toBe(true)
-  const noPlanLine = noPlanOut.questions![0]!.question.split("\n")[0]!
-  expect(noPlanLine).toContain("Plan: not found in run 9001")
-  expect(noPlanLine).toContain("Jev unsure (n/a)")
-  expect(noPlanLine).toContain("check before you tap Yes")
+  const noPlanQ = noPlanOut.questions![0]!.question
+  expect(noPlanQ).toContain("🟡 PLAN: not found in run 9001")
+  expect(noPlanQ).toContain("🟡 JEV: unsure (n/a)")
   expect(judgeCalled).toBe(0)
 
   // 4. Judge timeout/error -> unsure warn still showing Plan summary
@@ -324,10 +325,9 @@ test("deployment approval refuses at 0.9, passes with 'matches' and plan summary
     },
   )
   expect(timeoutOut.needs_question).toBe(true)
-  const timeoutLine = timeoutOut.questions![0]!.question.split("\n")[0]!
-  expect(timeoutLine).toContain("Plan: 1 to add, 0 to change, 1 to destroy")
-  expect(timeoutLine).toContain("Jev unsure (n/a)")
-  expect(timeoutLine).toContain("check before you tap Yes")
+  const timeoutQ = timeoutOut.questions![0]!.question
+  expect(timeoutQ).toContain("🟡 PLAN: 1 to add, 0 to change, 1 to destroy")
+  expect(timeoutQ).toContain("🟡 JEV: unsure — check before you tap Yes (n/a)")
 
   const rows = gateRows("deploy.gate")
   expect(rows).toHaveLength(4)
@@ -378,8 +378,9 @@ test("deployment approval resolves push-to-main PR via commits/<sha>/pulls and w
   )
   expect(noPrOut.needs_question).toBe(true)
   expect(judgeCalls).toBe(0)
-  const warnLine = noPrOut.questions![0]!.question.split("\n")[0]!
-  expect(warnLine).toBe("Plan: 1 to add, 0 to change, 0 to destroy. No PR found for deadbee: check the plan before you tap Yes")
+  const noPrQ = noPrOut.questions![0]!.question
+  expect(noPrQ).toContain("🟡 PLAN: 1 to add, 0 to change, 0 to destroy (no PR found for deadbee)")
+  expect(noPrQ).toContain("🟡 JEV: not asked (n/a)")
 
   const rows = gateRows("deploy.gate")
   expect(rows).toHaveLength(2)
@@ -483,9 +484,9 @@ test("PR approval refuses at 0.9, warns at 0.5, and journals review.gate", async
     async () => ({ matters: { value: 0.5, source: "jev" } }),
   )
   expect(warnOut.needs_question).toBe(true)
-  const warnLine = warnOut.questions![0]!.question.split("\n")[0]!
-  expect(warnLine).toContain("Jev unsure (0.50)")
-  expect(warnLine).toContain("check before you tap Yes")
+  const warnQ = warnOut.questions![0]!.question
+  expect(warnQ.split("\n")[0]).toBe("✅ WHAT: APPROVE review on https://github.com/acme/app/pull/42")
+  expect(warnQ).toContain("🟡 JEV: unsure — check before you tap Yes (0.50)")
 
   const rows = gateRows("review.gate")
   expect(rows).toHaveLength(2)
@@ -534,9 +535,8 @@ test("gate factors render sorted Why line on unsure and refuse and journal facto
   )
   expect(seenKeys).toEqual(["matters", "covers", "flaky", "prod"])
   expect(unsureOut.needs_question).toBe(true)
-  const lines = unsureOut.questions![0]!.question.split("\n")
-  expect(lines[1]).toBe("Why 0.55: gates prod 0.90, covers the change 0.70, looks flaky/infra 0.40")
-  expect(lines[2]).toBe("")
+  const q = unsureOut.questions![0]!.question
+  expect(q).toContain("🟡 JEV: unsure — check before you tap Yes (0.55 — gates prod 0.90, covers the change 0.70, looks flaky/infra 0.40)")
 
   const refuseOut = await approveCommand(
     makeQuestionServer("opencode"),
@@ -607,7 +607,8 @@ test("deployment approval reads plan from 'apply', reports expired log on ran jo
     },
   )
   expect(applyOut.needs_question).toBe(true)
-  expect(applyOut.questions![0]!.question.split("\n")[0]).toBe("Plan: 1 to add, 0 to change, 0 to destroy. Jev: matches the PR (0.10)")
+  expect(applyOut.questions![0]!.question).toContain("🟢 PLAN: 1 to add, 0 to change, 0 to destroy")
+  expect(applyOut.questions![0]!.question).toContain("🟢 JEV: matches the PR (0.10)")
   expect(JSON.parse(seenState).plan).toEqual([
     "# aws_s3_bucket.analytics will be created",
     "Plan: 1 to add, 0 to change, 0 to destroy.",
@@ -631,9 +632,8 @@ test("deployment approval reads plan from 'apply', reports expired log on ran jo
   )
   expect(expiredOut.needs_question).toBe(true)
   expect(judgeCalls).toBe(0)
-  expect(expiredOut.questions![0]!.question.split("\n")[0]).toBe(
-    "Plan: log expired for run 9001, Jev unsure (n/a): check before you tap Yes",
-  )
+  expect(expiredOut.questions![0]!.question).toContain("🟡 PLAN: log expired for run 9001")
+  expect(expiredOut.questions![0]!.question).toContain("🟡 JEV: unsure (n/a)")
 
   // 3. Skipped "apply" job is skipped before log read and never labeled expired
   const skippedLogCalls: string[] = []
@@ -657,9 +657,8 @@ test("deployment approval reads plan from 'apply', reports expired log on ran jo
   )
   expect(skippedOut.needs_question).toBe(true)
   expect(skippedLogCalls).toEqual([])
-  expect(skippedOut.questions![0]!.question.split("\n")[0]).toBe(
-    "Deploy: no IaC plan in this run (guard), Jev not asked: check the run before you tap Yes",
-  )
+  expect(skippedOut.questions![0]!.question).toContain("🟡 PLAN: no IaC plan in this run (guard)")
+  expect(skippedOut.questions![0]!.question).toContain("🟡 JEV: not asked (n/a)")
 
   // 4. ECS-style run with job "deploy production" and no plan lines -> no-IaC line
   const ecsOut = await approveCommand(
@@ -678,9 +677,8 @@ test("deployment approval reads plan from 'apply', reports expired log on ran jo
   )
   expect(ecsOut.needs_question).toBe(true)
   expect(judgeCalls).toBe(0)
-  expect(ecsOut.questions![0]!.question.split("\n")[0]).toBe(
-    "Deploy: no IaC plan in this run (deploy production), Jev not asked: check the run before you tap Yes",
-  )
+  expect(ecsOut.questions![0]!.question).toContain("🟡 PLAN: no IaC plan in this run (deploy production)")
+  expect(ecsOut.questions![0]!.question).toContain("🟡 JEV: not asked (n/a)")
 
   const rows = gateRows("deploy.gate")
   expect(rows).toHaveLength(4)
@@ -791,8 +789,8 @@ test("one PR per objective: 2nd+ merge in same workstream adds first line withou
     passJudge,
   )
   expect(secondOffer.needs_question).toBe(true)
-  expect(secondOffer.questions![0]!.question.split("\n")[0]).toBe(
-    'Why not the same PR? This is merge #2 for objective "Ship auth". Earlier: acme/app#42.',
+  expect(secondOffer.questions![0]!.question).toContain(
+    '🟡 WARNING: Why not the same PR? This is merge #2 for objective "Ship auth". Earlier: acme/app#42.',
   )
 
   // Execute 2nd merge -> 3rd merge lists both earlier PRs.
@@ -805,8 +803,8 @@ test("one PR per objective: 2nd+ merge in same workstream adds first line withou
     passJudge,
   )
   expect(secondRun.ok).toBe(true)
-  expect(elicitMsgs[1]!.split("\n")[0]).toBe(
-    'Why not the same PR? This is merge #2 for objective "Ship auth". Earlier: acme/app#42.',
+  expect(elicitMsgs[1]!).toContain(
+    '🟡 WARNING: Why not the same PR? This is merge #2 for objective "Ship auth". Earlier: acme/app#42.',
   )
 
   const thirdOffer = await approveCommand(
@@ -818,8 +816,8 @@ test("one PR per objective: 2nd+ merge in same workstream adds first line withou
     passJudge,
   )
   expect(thirdOffer.needs_question).toBe(true)
-  expect(thirdOffer.questions![0]!.question.split("\n")[0]).toBe(
-    'Why not the same PR? This is merge #3 for objective "Ship auth". Earlier: acme/app#42, acme/app#43.',
+  expect(thirdOffer.questions![0]!.question).toContain(
+    '🟡 WARNING: Why not the same PR? This is merge #3 for objective "Ship auth". Earlier: acme/app#42, acme/app#43.',
   )
   expect(verifyChain(db).ok).toBe(true)
 })
@@ -890,8 +888,8 @@ test("preflights refuse before asking: empty pending_deployments, --delete-branc
     spyJudge,
   )
   expect(mqOut.needs_question).toBe(true)
+  expect(mqOut.questions![0]!.question).toContain("🔀 WHAT: Merge acme/app#412 (SQUASH)")
   expect(mqOut.questions![0]!.question).toContain("Note: stripped --delete-branch (merge queue enabled on main).")
-  expect(mqOut.questions![0]!.question).toContain("gh pr merge 412 -R acme/app --squash")
   expect(mqOut.questions![0]!.question).not.toContain("--squash --delete-branch")
   expect(judgeCalls).toBe(0)
   expect(graphqlCalls).toBe(1)
