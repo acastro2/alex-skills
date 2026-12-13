@@ -208,6 +208,8 @@ const BRANCH_AUTO: Array<{ name: string; setup: (w: World) => { h: Hub; b: strin
     setup: (w) => {
       const tip = mkBranch(w, "sq", 2)
       git(w.clone, "merge", "-q", "--squash", "sq")
+      writeFileSync(join(w.clone, "README.md"), "edited while squashing\n") // the squash commit differs from the branch diff, so only the PR can prove the merge
+      git(w.clone, "add", "-A")
       git(w.clone, "commit", "-q", "-m", "squash sq")
       git(w.clone, "push", "-q", "origin", "main")
       return { h: hub({ merged: [{ number: 9, head: "sq", oid: tip }] }), b: "sq" }
@@ -219,6 +221,15 @@ const BRANCH_AUTO: Array<{ name: string; setup: (w: World) => { h: Hub; b: strin
       mkBranch(w, "pushed", 1)
       git(w.clone, "push", "-q", "origin", "pushed")
       return { h: hub(), b: "pushed" }
+    },
+  },
+  {
+    name: "an unmerged local branch that is behind its origin copy (its tip is an ancestor of origin's tip)",
+    setup: (w) => {
+      mkBranch(w, "behind", 2)
+      git(w.clone, "push", "-q", "origin", "behind")
+      git(w.clone, "branch", "-f", "behind", "behind~1")
+      return { h: hub(), b: "behind" }
     },
   },
 ]
@@ -294,7 +305,49 @@ test("Given a clean worktree except an ignored node_modules/ dir, and HEAD pushe
   expect(existsSync(t.path)).toBe(false)
 })
 
-const WT_ASK: Array<{ rule: string; push?: boolean; dirty: (path: string) => void; reason?: string }> = [
+// Holes where git's own status hides data that `worktree remove --force` would still delete. HEAD is pushed in every row, so only the hole matters.
+function addSubmodule(path: string) {
+  const sub = join(dir, "sub")
+  mkdirSync(sub)
+  git(sub, "init", "-q", "-b", "main")
+  commit(sub, "s.txt", "s\n", "sub")
+  git(path, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "libs/sub")
+  git(path, "commit", "-q", "-m", "add submodule")
+  git(path, "push", "-q", "origin", "dirty")
+  expect(git(path, "status", "--porcelain")).toBe("") // the worktree looks clean
+}
+
+test("Given a clean worktree whose HEAD was fast-forward merged into origin's default but never pushed on its own branch, When approve_command runs worktree remove --force, Then it is removed with no question", async () => {
+  const t = mkWt("merged", false)
+  git(t.w.clone, "merge", "-q", "--ff-only", "merged")
+  git(t.w.clone, "push", "-q", "origin", "main")
+  const { out } = await approve(wtCmd(t), hub())
+
+  expectAuto(out)
+  expect(existsSync(t.path)).toBe(false)
+})
+
+const WT_ASK: Array<{ rule: string; push?: boolean; dirty: (path: string, t: Wt) => void; reason?: string; keeps?: string }> = [
+  {
+    rule: "status.showUntrackedFiles=no in the repo config and an untracked precious.txt (status looks clean)",
+    keeps: "precious.txt",
+    dirty: (p, t) => {
+      git(t.w.clone, "config", "status.showUntrackedFiles", "no")
+      writeFileSync(join(p, "precious.txt"), "irreplaceable\n")
+      expect(git(p, "status", "--porcelain")).toBe("")
+    },
+  },
+  { rule: "a submodule whose commit is pushed in the parent", dirty: addSubmodule, reason: "has_submodules" },
+  {
+    rule: "an ignored cfg/.env inside a subdirectory (git collapses it to `!! cfg/`)",
+    keeps: "cfg/.env",
+    reason: "ignored_dir_not_build_output",
+    dirty: (p) => {
+      mkdirSync(join(p, "cfg"))
+      writeFileSync(join(p, "cfg", ".env"), "SECRET=1\n")
+      expect(git(p, "status", "--porcelain", "--ignored")).toBe("!! cfg/")
+    },
+  },
   { rule: "a modified tracked file", dirty: (p) => writeFileSync(join(p, "README.md"), "changed\n"), reason: "worktree_dirty" },
   { rule: "an untracked file", dirty: (p) => writeFileSync(join(p, "new.txt"), "n\n"), reason: "worktree_dirty" },
   { rule: "an ignored .env file", dirty: (p) => writeFileSync(join(p, ".env"), "SECRET=1\n"), reason: "ignored_file" },
@@ -304,8 +357,9 @@ const WT_ASK: Array<{ rule: string; push?: boolean; dirty: (path: string) => voi
 for (const c of WT_ASK) {
   test(`Given ${c.rule}, When approve_command runs worktree remove --force, Then it asks Alex, removes nothing, and journals auto_skipped`, async () => {
     const t = mkWt("dirty", c.push ?? true)
-    c.dirty(t.path)
+    c.dirty(t.path, t)
     const { out } = await approve(wtCmd(t), hub())
+    if (c.keeps) expect(existsSync(join(t.path, c.keeps))).toBe(true)
 
     expectAsk(out, c.reason)
     expect(existsSync(t.path)).toBe(true)
@@ -357,6 +411,15 @@ test("Given 30 cleanup.auto rows in the last hour, When an auto-eligible cleanup
 
   expectAsk(out, "hourly_cap")
   expect(branchExists(w, "cap")).toBe(true)
+})
+
+test("Given 30 cleanup.auto rows in the last hour, When an auto-eligible worktree removal arrives, Then it asks with reason hourly_cap and removes nothing", async () => {
+  const t = mkWt("capwt")
+  seedAuto(30)
+  const { out } = await approve(wtCmd(t), hub())
+
+  expectAsk(out, "hourly_cap")
+  expect(existsSync(t.path)).toBe(true)
 })
 
 test("Given 29 cleanup.auto rows in the last hour and 40 older than an hour, When an auto-eligible cleanup arrives, Then it still runs automatically", async () => {
