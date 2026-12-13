@@ -745,6 +745,9 @@ async function main(): Promise<void> {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
+      // AWS CLI v2 (Python) block-buffers stdout on a pipe, so the device URL and code
+      // stay in its buffer until it exits. Unbuffered output makes them arrive at once.
+      env: { ...process.env, PYTHONUNBUFFERED: "1" },
     },
   );
 
