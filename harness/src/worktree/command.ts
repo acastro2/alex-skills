@@ -491,7 +491,13 @@ interface ParsedGhArgs {
 function parseGhArgs(args: string[]): ParsedGhArgs {
   const flags = new Set<string>()
   if (args[0] !== "pr") {
-    const repo = scanRepo(args, 1, null, args[0] === "api" ? API_VALUE_FLAGS : undefined)
+    let repo = scanRepo(args, 1, null, args[0] === "api" ? API_VALUE_FLAGS : undefined)
+    if (!repo && args[0] === "api") {
+      // `gh api repos/<owner>/<repo>/...` has no -R: take the repo from the endpoint so
+      // runGhForRepo picks that repo's account, not whichever gh account is active.
+      const m = /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/([\w.-]+\/[\w.-]+)(?:[/?#]|$)/.exec(firstPositional(args, 1, API_VALUE_FLAGS) ?? "")
+      if (m) repo = normalizeRepo(m[1])
+    }
     return { repo, prSubcmd: null, prTarget: null, flags }
   }
 
