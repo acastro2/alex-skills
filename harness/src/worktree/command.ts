@@ -13,6 +13,7 @@ import { tmpdir } from "node:os"
 import { shellCtx } from "../shell/ctx.ts"
 import { checkShell } from "../shell/rules.ts"
 import { evaluateAutoMerge, isAutoMergeRepo, withMatchHeadCommit } from "./auto-merge.ts"
+import { evaluateCleanupAuto, type CleanupKind } from "./cleanup-auto.ts"
 import { evaluateDeployAuto, type PlanCounts } from "./deploy-auto.ts"
 import { REPO_RE, runGhForRepo, spawnGh, spawnGit, type Gh, type Git } from "./merge.ts"
 
@@ -363,7 +364,7 @@ function prepareGitCommand(
     return { ok: false, reason: `${parsed.path} is the main worktree and cannot be removed` }
   }
 
-  const st = run(["-C", parsed.path, "-c", "color.status=never", "status", "--short"])
+  const st = run(["-C", parsed.path, "-c", "color.status=never", "status", "--short", "--untracked-files=all"])
   if (st.code !== 0) {
     return { ok: false, reason: `could not inspect worktree ${parsed.path}: ${st.stderr.trim() || `exit ${st.code}`}` }
   }
@@ -1554,7 +1555,7 @@ function computeStateBinding(
       parts.push(`git:${sha}`)
     } else {
       const head = runGit(["-C", opts.gitParsed.path, "rev-parse", "--verify", "HEAD"])
-      const st = runGit(["-C", opts.gitParsed.path, "-c", "color.status=never", "status", "--short"])
+      const st = runGit(["-C", opts.gitParsed.path, "-c", "color.status=never", "status", "--short", "--untracked-files=all"])
       const diff = runGit(["-C", opts.gitParsed.path, "-c", "color.diff=never", "diff", "HEAD"])
       const h = createHash("sha256")
         .update(head.code === 0 ? head.stdout.trim() : "")
@@ -1800,6 +1801,7 @@ export async function approveCommand(
   let tokenId: string | undefined
   let autoMerged: { p: number; complete: number; factors: Record<string, number>; headSha: string } | null = null
   let autoDeployed: { env: string; dev: PlanCounts; prod: PlanCounts; p: number } | null = null
+  let autoCleaned: { kind: CleanupKind; repo: string; target: string; proof: string } | null = null
 
   const tryAutoMerge = async (gate: CiGateResult, extraLines: string[]): Promise<boolean> => {
     if (!isMerge || gate.kind !== "green") return false
@@ -1980,6 +1982,73 @@ export async function approveCommand(
     return false
   }
 
+  const tryAutoCleanup = async (extraLines: string[], envLabel?: string): Promise<boolean> => {
+    if (!isGit || !gitParsed) return false
+    seed(db)
+    const autoMode = mode(db, "cleanup-auto")
+    if (autoMode !== "enforce" && autoMode !== "advise") return false
+
+    const res = await evaluateCleanupAuto(
+      db,
+      gitParsed.action === "branch-delete"
+        ? { kind: "branch_delete", repo: gitParsed.repo, branch: gitParsed.branch, run, runGit }
+        : { kind: "worktree_remove", repo: gitParsed.repo, path: gitParsed.path, run, runGit },
+    )
+
+    if (autoMode === "advise") {
+      upsertSession(db, { id: a.session, tool: "unknown" })
+      append(db, {
+        session_id: a.session,
+        event: "cleanup.auto_eligible",
+        outcome: "allow",
+        rule_id: "cleanup-auto",
+        data: {
+          kind: res.kind,
+          repo: res.repo,
+          target: res.target,
+          would_auto: res.decision === "approve",
+          ...(res.decision === "skip" ? { reason: res.reason } : { proof: res.proof }),
+        },
+      })
+      return false
+    }
+
+    if (res.decision === "approve") {
+      approvedMessage = buildPrompt(extraLines, envLabel)
+      upsertSession(db, { id: a.session, tool: "unknown" })
+      append(db, {
+        session_id: a.session,
+        event: "cleanup.auto",
+        outcome: "allow",
+        rule_id: "cleanup-auto",
+        data: {
+          kind: res.kind,
+          repo: res.repo,
+          target: res.target,
+          proof: res.proof,
+        },
+      })
+      autoCleaned = { kind: res.kind, repo: res.repo, target: res.target, proof: res.proof }
+      return true
+    }
+
+    upsertSession(db, { id: a.session, tool: "unknown" })
+    append(db, {
+      session_id: a.session,
+      event: "cleanup.auto_skipped",
+      outcome: "allow",
+      rule_id: "cleanup-auto",
+      data: {
+        kind: res.kind,
+        repo: res.repo,
+        target: res.target,
+        reason: res.reason,
+      },
+    })
+    extraLines.push(`🟡 AUTO: skipped — ${res.reason}`)
+    return false
+  }
+
   const clientName = server?.getClientVersion()?.name
   if (questionToolClient(clientName)) {
     let target = makeTarget(trimmed)
@@ -2034,6 +2103,9 @@ export async function approveCommand(
         autoApproved = (await tryAutoMerge(gate, extraLines)) || (await tryAutoDeploy(gate, extraLines))
       }
       if (!autoApproved) {
+        autoApproved = await tryAutoCleanup(extraLines, envLabel)
+      }
+      if (!autoApproved) {
         const claude = /^claude/i.test(clientName ?? "")
         return createQuestionOffer(db, {
           session: a.session,
@@ -2066,6 +2138,9 @@ export async function approveCommand(
       }
       if (gate.statusLines?.length) extraLines.push(...gate.statusLines)
       autoApproved = (await tryAutoMerge(gate, extraLines)) || (await tryAutoDeploy(gate, extraLines))
+    }
+    if (!autoApproved) {
+      autoApproved = await tryAutoCleanup(extraLines, envLabel)
     }
     if (!autoApproved) {
       const res = await elicitConfirm(server, buildPrompt(extraLines, envLabel), "Yes, run it")
@@ -2134,6 +2209,13 @@ export async function approveCommand(
             env: autoDeployed.env,
           }
         : {}),
+      ...(autoCleaned
+        ? {
+            auto: true,
+            cleanup_kind: autoCleaned.kind,
+            cleanup_proof: autoCleaned.proof,
+          }
+        : {}),
     },
   })
 
@@ -2194,7 +2276,9 @@ export async function approveCommand(
       ? `Auto-merged by Jev (risk ${autoMerged.p.toFixed(2)}, complete ${autoMerged.complete.toFixed(2)}, head ${autoMerged.headSha.slice(0, 7)}).\n`
       : autoDeployed
         ? `Auto-approved ${autoDeployed.env} (dev apply OK, prod plan = dev: ${autoDeployed.prod.add}/${autoDeployed.prod.change}/${autoDeployed.prod.destroy}, Jev ${autoDeployed.p.toFixed(2)}).\n`
-        : ""
+        : autoCleaned
+          ? `Auto-cleaned ${autoCleaned.target} (${autoCleaned.proof}).\n`
+          : ""
     const head = `${autoPrefix}Ran \`${trimmed}\`${user ? ` as ${user}` : ""} (exit 0).${output ? `\n${output}` : ""}`
     return {
       ok: true,
