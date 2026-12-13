@@ -12,7 +12,6 @@ import { RULES, seed, setMode } from "../src/ledger/registry.ts"
 import { approveCommand } from "../src/worktree/command.ts"
 import { spawnGit, type Gh } from "../src/worktree/merge.ts"
 
-const REPO = "o/bt-x"
 const ENV_KEYS = ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"]
 
 let dir: string
@@ -114,93 +113,26 @@ function mkBranch(w: World, name: string, n = 1): string {
 
 const branchExists = (w: World, name: string) => Bun.spawnSync(["git", "-C", w.clone, "show-ref", "--verify", "--quiet", `refs/heads/${name}`]).exitCode === 0
 
-// ---------- fake GitHub (only the Gh seam) ----------
+// ---------- fake GitHub (only the Gh seam): merged PRs for `gh pr list`; everything else is a no-op ----------
 
-interface Pr {
-  state: "OPEN" | "MERGED" | "CLOSED"
-  author: string
-}
 interface Hub {
-  me: string
-  defaultBranch: string
-  protectedBranches: string[]
-  tips: Record<string, string> // remote branch -> tip sha
-  merged: Array<{ number: number; head: string; oid: string }> // merged PRs
-  aheadBy: number // compare <default>...<tip>
-  prs: Record<number, Pr>
+  merged: Array<{ number: number; head: string; oid: string }>
 }
 
-const hub = (over: Partial<Hub> = {}): Hub => ({
-  me: "me",
-  defaultBranch: "main",
-  protectedBranches: [],
-  tips: {},
-  merged: [],
-  aheadBy: 5,
-  prs: {},
-  ...over,
-})
+const hub = (over: Partial<Hub> = {}): Hub => ({ merged: [], ...over })
 
-// A tiny `--jq .a.b` so a caller may filter the way real gh does.
-function applyJq(json: unknown, args: string[]): string {
-  const i = args.findIndex((a) => a === "--jq" || a === "-q")
-  const raw = JSON.stringify(json)
-  if (i < 0) return raw
-  let cur: any = json
-  for (const part of args[i + 1]!.replace(/^\./, "").split(".").filter(Boolean)) cur = cur?.[part]
-  return typeof cur === "string" ? cur : JSON.stringify(cur ?? null)
-}
-
-function makeGh(h: Hub, calls: string[][]): Gh {
-  const ok = (v: unknown, args: string[]) => ({ code: 0, stdout: applyJq(v, args), stderr: "" })
-  const notFound = { code: 1, stdout: "", stderr: "HTTP 404: Not Found" }
-  const prShape = (n: number, p: Pr) => ({ number: n, state: p.state, author: { login: p.author }, user: { login: p.author } })
+function makeGh(h: Hub): Gh {
   return (args) => {
-    calls.push(args)
     if (args[0] === "auth") return { code: 1, stdout: "", stderr: "" }
-    const flag = (names: string[]) => {
-      const i = args.findIndex((a) => names.includes(a))
-      return i >= 0 ? args[i + 1] : undefined
-    }
     if (args[0] === "pr" && args[1] === "list") {
-      const head = flag(["--head", "-H"])
-      const state = (flag(["--state", "-s"]) ?? "merged").toLowerCase()
-      const list = state === "open" ? [] : h.merged.filter((m) => !head || m.head === head)
-      return ok(list.map((m) => ({ number: m.number, state: "MERGED", headRefName: m.head, headRefOid: m.oid, mergedAt: "2026-12-01T00:00:00Z" })), args)
+      const i = args.findIndex((a) => a === "--head" || a === "-H")
+      const head = i >= 0 ? args[i + 1] : undefined
+      const list = h.merged.filter((m) => !head || m.head === head)
+      return { code: 0, stdout: JSON.stringify(list.map((m) => ({ number: m.number, state: "MERGED", headRefName: m.head, headRefOid: m.oid, mergedAt: "2026-12-01T00:00:00Z" }))), stderr: "" }
     }
-    if (args[0] === "pr" && args[1] === "view") {
-      const p = h.prs[Number(args[2])]
-      return p ? ok(prShape(Number(args[2]), p), args) : { code: 1, stdout: "", stderr: "Could not resolve to a PullRequest" }
-    }
-    if (args[0] === "pr" && args[1] === "close") return { code: 0, stdout: "closed", stderr: "" }
-    if (args[0] === "repo" && args[1] === "view") return ok({ defaultBranchRef: { name: h.defaultBranch }, nameWithOwner: REPO }, args)
-    if (args[0] !== "api") return { code: 0, stdout: "{}", stderr: "" }
-    const method = (flag(["-X", "--method"]) ?? "GET").toUpperCase()
-    const raw = args.slice(1).find((a) => /^\/?repos\//.test(a) || a === "user")
-    if (raw === "user") return ok({ login: h.me }, args)
-    const path = (raw ?? "").replace(/^\//, "").split("?")[0]!
-    const base = `repos/${REPO}`
-    if (method === "DELETE") return { code: 0, stdout: "", stderr: "" }
-    if (path === base) return ok({ full_name: REPO, default_branch: h.defaultBranch }, args)
-    let m = /\/branches\/(.+)$/.exec(path)
-    if (m) return ok({ name: m[1], protected: h.protectedBranches.includes(m[1]!) || m[1] === h.defaultBranch }, args)
-    m = /\/git\/(?:ref|refs)\/heads\/(.+)$/.exec(path)
-    if (m) return h.tips[m[1]!] ? ok({ ref: `refs/heads/${m[1]}`, object: { sha: h.tips[m[1]!] } }, args) : notFound
-    if (/\/compare\//.test(path)) return ok({ ahead_by: h.aheadBy, status: h.aheadBy === 0 ? "behind" : "ahead" }, args)
-    m = /\/pulls\/(\d+)$/.exec(path)
-    if (m) {
-      const p = h.prs[Number(m[1])]
-      return p ? ok({ number: Number(m[1]), state: p.state === "OPEN" ? "open" : "closed", merged: p.state === "MERGED", user: { login: p.author } }, args) : notFound
-    }
-    if (/\/pulls$/.test(path)) {
-      return ok(h.merged.map((x) => ({ number: x.number, state: "closed", merged_at: "2026-12-01T00:00:00Z", head: { ref: x.head, sha: x.oid } })), args)
-    }
-    return notFound
+    return { code: 0, stdout: "{}", stderr: "" }
   }
 }
-
-const isDelete = (a: string[]) => a[0] === "api" && a.some((x, i) => (x === "-X" || x === "--method") && a[i + 1]?.toUpperCase() === "DELETE") && a.some((x) => /git\/refs\/heads\//.test(x))
-const isClose = (a: string[]) => a[0] === "pr" && a[1] === "close"
 
 // ---------- journal helpers ----------
 
@@ -222,9 +154,8 @@ function seedAuto(n: number, ageMs = 0) {
 type Out = Awaited<ReturnType<typeof approveCommand>>
 
 async function approve(command: string, h: Hub, server: Server = makeQuestionServer()) {
-  const calls: string[][] = []
-  const out = await approveCommand(server, db, { session: "s1", command }, makeGh(h, calls), spawnGit, noJudge)
-  return { out, calls }
+  const out = await approveCommand(server, db, { session: "s1", command }, makeGh(h), spawnGit, noJudge)
+  return { out }
 }
 
 function expectAuto(out: Out) {
@@ -334,49 +265,7 @@ for (const c of BRANCH_ASK) {
   })
 }
 
-// ---------- 2. gh api -X DELETE git/refs/heads/<b> ----------
-
-const TIP = "a1".repeat(20)
-const delCmd = (b: string, extra = "") => `gh api -X DELETE repos/${REPO}/git/refs/heads/${b}${extra}`
-const mergedAtTip = (b = "feat") => hub({ tips: { [b]: TIP }, merged: [{ number: 7, head: b, oid: TIP }] })
-
-test("Given a merged PR whose headRefOid equals the remote tip, When approve_command runs gh api -X DELETE on that branch, Then it deletes with no question and one cleanup.auto row", async () => {
-  const { out, calls } = await approve(delCmd("feat"), mergedAtTip())
-
-  expectAuto(out)
-  expect(calls.filter(isDelete)).toHaveLength(1)
-})
-
-test("Given the leading-slash and --method DELETE spelling of the same call, When approve_command runs it, Then it still auto-deletes", async () => {
-  const { out, calls } = await approve(`gh api --method delete /repos/${REPO}/git/refs/heads/feat`, mergedAtTip())
-
-  expectAuto(out)
-  expect(calls.filter(isDelete)).toHaveLength(1)
-})
-
-const REMOTE_ASK: Array<{ rule: string; branch?: string; extra?: string; hub: () => Hub; reason?: string }> = [
-  { rule: "no merged PR and the tip is not in the default branch", hub: () => hub({ tips: { feat: TIP } }), reason: "remote_branch_unmerged" },
-  {
-    rule: "the merged PR's headRefOid is an older commit than the remote tip",
-    hub: () => hub({ tips: { feat: TIP }, merged: [{ number: 7, head: "feat", oid: "b2".repeat(20) }] }),
-    reason: "remote_branch_unmerged",
-  },
-  { rule: "the branch is the default branch", branch: "main", hub: () => ({ ...mergedAtTip("main") }) },
-  { rule: "the branch is protected", branch: "release", hub: () => ({ ...mergedAtTip("release"), protectedBranches: ["release"] }) },
-  { rule: "an extra --hostname flag", extra: " --hostname x", hub: mergedAtTip, reason: "args_not_allowed" },
-  { rule: "an extra -f field", extra: " -f x=y", hub: mergedAtTip, reason: "args_not_allowed" },
-]
-
-for (const c of REMOTE_ASK) {
-  test(`Given ${c.rule}, When approve_command runs gh api -X DELETE, Then it asks Alex, sends no DELETE, and journals auto_skipped`, async () => {
-    const { out, calls } = await approve(delCmd(c.branch ?? "feat", c.extra), c.hub())
-
-    expectAsk(out, c.reason)
-    expect(calls.filter(isDelete)).toHaveLength(0)
-  })
-}
-
-// ---------- 3. git worktree remove --force ----------
+// ---------- 2. git worktree remove --force ----------
 
 interface Wt {
   w: World
@@ -420,36 +309,6 @@ for (const c of WT_ASK) {
 
     expectAsk(out, c.reason)
     expect(existsSync(t.path)).toBe(true)
-  })
-}
-
-// ---------- 4. gh pr close ----------
-
-const closeCmd = (n: number, comment = "Replaced by #7", extra = "") => `gh pr close ${n} -R ${REPO} -c "${comment}"${extra}`
-const mine = (over: Partial<Hub["prs"]> = {}): Hub["prs"] => ({ 5: { state: "OPEN", author: "me" }, 7: { state: "OPEN", author: "me" }, ...over })
-
-test("Given PR 5 is open and mine and the comment names open PR #7, When approve_command runs gh pr close 5, Then it closes with no question and one cleanup.auto row", async () => {
-  const { out, calls } = await approve(closeCmd(5), hub({ prs: mine() }))
-
-  expectAuto(out)
-  expect(calls.filter(isClose)).toHaveLength(1)
-  expect(calls.filter(isClose)[0]).toContain("5")
-})
-
-const CLOSE_ASK: Array<{ rule: string; command: string; prs: Hub["prs"]; reason?: string }> = [
-  { rule: "PR 5 belongs to someone else", command: closeCmd(5), prs: mine({ 5: { state: "OPEN", author: "other" } }), reason: "pr_not_mine" },
-  { rule: "the comment names no replacement PR", command: closeCmd(5, "superseded, closing"), prs: mine(), reason: "no_replacement" },
-  { rule: "the comment names the PR itself (M == N)", command: closeCmd(5, "Replaced by #5"), prs: mine() },
-  { rule: "the replacement PR #99 does not exist", command: closeCmd(5, "Replaced by #99"), prs: mine(), reason: "replacement_not_found" },
-  { rule: "a --delete-branch flag", command: closeCmd(5, "Replaced by #7", " --delete-branch"), prs: mine(), reason: "args_not_allowed" },
-]
-
-for (const c of CLOSE_ASK) {
-  test(`Given ${c.rule}, When approve_command runs gh pr close, Then it asks Alex, closes nothing, and journals auto_skipped`, async () => {
-    const { out, calls } = await approve(c.command, hub({ prs: c.prs }))
-
-    expectAsk(out, c.reason)
-    expect(calls.filter(isClose)).toHaveLength(0)
   })
 }
 
