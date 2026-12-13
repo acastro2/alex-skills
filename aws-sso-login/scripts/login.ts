@@ -161,7 +161,10 @@ function resolveTarget(opts: CliOptions, cfg: AwsConfig): {
       } catch {}
     }
     const allowedHosts: string[] = [];
-    if (ssoRegion) allowedHosts.push(`device.sso.${ssoRegion}.amazonaws.com`);
+    if (ssoRegion) {
+      allowedHosts.push(`device.sso.${ssoRegion}.amazonaws.com`);
+      allowedHosts.push(`${ssoRegion}.signin.aws`);
+    }
     if (portalHost && !allowedHosts.includes(portalHost)) allowedHosts.push(portalHost);
     return { ssoRegion, portalHost, allowedHosts };
   };
@@ -293,15 +296,23 @@ async function ensureBrowseConnected(): Promise<void> {
   }
 }
 
-function extractDeviceCode(text: string, expectedRegion?: string | null, expectedPortalHost?: string | null): { verificationUrl: string; userCode: string } | null {
+export function extractDeviceCode(
+  text: string,
+  expectedRegion?: string | null,
+  expectedPortalHost?: string | null,
+): { verificationUrl: string; userCode: string } | null {
   const isAllowedUrl = (raw: string): boolean => {
     try {
       const u = new URL(raw);
       if (u.protocol !== "https:") return false;
       const host = u.hostname.toLowerCase();
       if (expectedRegion) {
-        if (host === `device.sso.${expectedRegion.toLowerCase()}.amazonaws.com`) return true;
-      } else if (/^device\.sso\.[a-z0-9-]+\.amazonaws\.com$/.test(host)) {
+        const reg = expectedRegion.toLowerCase();
+        if (host === `device.sso.${reg}.amazonaws.com` || host === `${reg}.signin.aws`) return true;
+      } else if (
+        /^device\.sso\.[a-z0-9-]+\.amazonaws\.com$/.test(host) ||
+        /^[a-z0-9-]+\.signin\.aws$/.test(host)
+      ) {
         return true;
       }
       if (
@@ -329,10 +340,18 @@ function extractDeviceCode(text: string, expectedRegion?: string | null, expecte
     return { verificationUrl: fallbackUrlMatch[0], userCode: fallbackUrlMatch[1] };
   }
 
-  const anyUrlMatch = text.match(/https:\/\/[^\s]+/);
-  const codeMatch = text.match(/\b([A-Z]{4}-[A-Z]{4})\b/);
-  if (anyUrlMatch && codeMatch && isAllowedUrl(anyUrlMatch[0])) {
-    return { verificationUrl: anyUrlMatch[0], userCode: codeMatch[1] };
+  const lineCodeMatch = text.match(/^\s*([A-Z]{4}-[A-Z]{4})\s*$/m);
+  if (lineCodeMatch) {
+    const signinMatch = text.match(/https:\/\/[a-z0-9-]+\.signin\.aws\/platform\/authorize[^\s]*/);
+    if (signinMatch && isAllowedUrl(signinMatch[0])) {
+      return { verificationUrl: signinMatch[0], userCode: lineCodeMatch[1] };
+    }
+    const urls = text.match(/https:\/\/[^\s]+/g) ?? [];
+    for (const url of urls) {
+      if (isAllowedUrl(url)) {
+        return { verificationUrl: url, userCode: lineCodeMatch[1] };
+      }
+    }
   }
 
   return null;
@@ -375,11 +394,18 @@ function buildPollExpr(userCode: string, canConfirm: boolean, canAllow: boolean,
     return { state: "entra", url };
   }
 
+  const isSigninHost = /^[a-z0-9-]+\\.signin\\.aws$/.test(host);
+  const isDeviceHost = /^device\\.sso\\.[a-z0-9-]+\\.amazonaws\\.com$/.test(host);
+  const regionPinned = allowedHosts.some((h) => h.startsWith("device.sso.") || h.endsWith(".signin.aws"));
   const isAwsOrigin =
     protocol === "https:" &&
-    (host === "awsapps.com" || host.endsWith(".awsapps.com") || host.endsWith(".amazonaws.com")) &&
+    (host === "awsapps.com" ||
+      host.endsWith(".awsapps.com") ||
+      host.endsWith(".amazonaws.com") ||
+      isSigninHost) &&
     (allowedHosts.length === 0 ||
       allowedHosts.includes(host) ||
+      (!regionPinned && (isSigninHost || isDeviceHost)) ||
       /^d-[0-9a-f]+\\.awsapps\\.com$/.test(host));
 
   if (!isAwsOrigin) {
@@ -389,11 +415,11 @@ function buildPollExpr(userCode: string, canConfirm: boolean, canAllow: boolean,
     return { state: "waiting", url };
   }
 
-  if (/request approved|you can close this window|you have been logged in/i.test(text)) {
-    return { state: "approved", url };
-  }
   if (/request denied|code has expired|invalid.*code|expired.*code/i.test(text)) {
     return { state: "error", url, reason: text.slice(0, 300) };
+  }
+  if (/request approved|you can (?:now )?close this (?:window|tab)|you have been logged in/i.test(text)) {
+    return { state: "approved", url };
   }
 
   const isVisible = (el) => {
@@ -501,10 +527,15 @@ async function driveBrowserApproval(
     throw new Error(`Refusing invalid verification URL: ${verificationUrl}`);
   }
   const verifyHost = parsedVerification.hostname.toLowerCase();
+  const isSigninHost = /^[a-z0-9-]+\.signin\.aws$/.test(verifyHost);
+  const isDeviceHost = /^device\.sso\.[a-z0-9-]+\.amazonaws\.com$/.test(verifyHost);
+  const regionPinned = allowedHosts.some((h) => h.startsWith("device.sso.") || h.endsWith(".signin.aws"));
   const isAwsVerifyOrigin =
     parsedVerification.protocol === "https:" &&
-    (verifyHost.endsWith(".awsapps.com") || verifyHost.endsWith(".amazonaws.com")) &&
-    (allowedHosts.length === 0 || allowedHosts.includes(verifyHost));
+    (isSigninHost || verifyHost.endsWith(".awsapps.com") || verifyHost.endsWith(".amazonaws.com")) &&
+    (allowedHosts.length === 0 ||
+      allowedHosts.includes(verifyHost) ||
+      (!regionPinned && (isSigninHost || isDeviceHost)));
   if (!isAwsVerifyOrigin) {
     throw new Error(`Refusing to navigate to untrusted SSO verification URL: ${verificationUrl}`);
   }
@@ -714,6 +745,9 @@ async function main(): Promise<void> {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
+      // AWS CLI v2 (Python) block-buffers stdout on a pipe, so the device URL and code
+      // stay in its buffer until it exits. Unbuffered output makes them arrive at once.
+      env: { ...process.env, PYTHONUNBUFFERED: "1" },
     },
   );
 
@@ -829,7 +863,9 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}
