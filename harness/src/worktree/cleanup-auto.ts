@@ -186,6 +186,16 @@ function evaluateWorktreeRemove(
   if (st.code !== 0) return skip("worktree_status_failed")
   if (st.stdout.trim().length > 0) return skip("worktree_dirty")
 
+  // assume-unchanged (lowercase tag) and skip-worktree (`S`) files are invisible to status: their edits would be lost.
+  const flagged = safeRunGit(["-C", wtPath, "ls-files", "-v"], runGit)
+  if (flagged.code !== 0) return skip("worktree_status_failed")
+  if (flagged.stdout.split(/\r?\n/).some((l) => /^[a-zS] /.test(l))) return skip("hidden_tracked_files")
+
+  // Per-worktree refs (refs/worktree/*) are deleted with the worktree; their commits may exist nowhere else.
+  const wtRefs = safeRunGit(["-C", wtPath, "for-each-ref", "--format=%(refname)", "refs/worktree/"], runGit)
+  if (wtRefs.code !== 0) return skip("worktree_status_failed")
+  if (wtRefs.stdout.trim().length > 0) return skip("worktree_refs")
+
   // A submodule's own commits live under the worktree's git dir and go with it; status cannot prove them pushed.
   const subs = safeRunGit(["-C", wtPath, "ls-files", "--stage"], runGit)
   if (subs.code !== 0) return skip("worktree_status_failed")
