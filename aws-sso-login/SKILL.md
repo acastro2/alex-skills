@@ -31,7 +31,7 @@ The script prints one JSON line on stdout (`status: "valid"` or `status: "ok"`, 
 
 ## Why device-code plus browse
 
-The agent runs on a Linux VM while Alex's authenticated Entra ID session lives in Edge on the Mac. Standard `aws sso login` expects a `localhost` callback in the same machine's browser, which cannot reach the Linux CLI. `--no-browser --use-device-code` prints an AWS-hosted verification URL instead, and `browse` opens that URL in Mac Edge, clicks Confirm and continue, clicks Allow access, and closes the tab when AWS reports approval.
+The agent runs on a Linux VM while Alex's authenticated Entra ID session lives in Edge on the Mac. Standard `aws sso login` expects a `localhost` callback in the same machine's browser, which cannot reach the Linux CLI. `--no-browser --use-device-code` prints an AWS-hosted verification URL (`https://<region>.signin.aws/platform/authorize?...` or the older `https://device.sso.<region>.amazonaws.com/?user_code=...`) and a `XXXX-XXXX` code instead. `browse` opens that URL in Mac Edge, verifies the code on the page matches the CLI code, clicks `Confirm and continue` (and `Allow access` if the legacy consent step appears), and closes the tab when AWS reports `Request Approved`.
 
 ## 2FA and passkey handoff
 
@@ -44,7 +44,7 @@ When Entra ID already has an active session in Mac Edge, approval finishes with 
 - `browse status --json` must report `connected: true` and `extension.browserConnected: true`. If not, follow its `nextStep` before retrying.
 - Never print, log, or inspect cached SSO tokens or access keys.
 - Run one login at a time because `browse` drives one shared browser relay.
-- `scripts/login.ts` opens and auto-clicks only trusted AWS SSO origins (`device.sso.<region>.amazonaws.com` and the configured `sso_start_url` `.awsapps.com`/`.amazonaws.com` host), and stops if the verification code on the page does not match the CLI `user_code`.
+- `scripts/login.ts` opens and auto-clicks only trusted AWS SSO origins (`<region>.signin.aws`, `device.sso.<region>.amazonaws.com`, and the configured `sso_start_url` `.awsapps.com`/`.amazonaws.com` host), and stops if the verification code on the page does not match the CLI `user_code`.
 
 ## Linux callers and the relay PID check
 
