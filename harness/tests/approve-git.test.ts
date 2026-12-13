@@ -188,13 +188,15 @@ test("(a) branch -D: offer lists unmerged commit, grant deletes branch, second c
     expect(r2.code).toBe(0)
     expect(branchExists(repo, "feat-unmerged")).toBe(false)
 
-    // Recreate the branch on main (0 unmerged commits): a second call needs a new offer (token was single-use).
-    runGit(["branch", "feat-unmerged", "main"], repo)
+    // Recreate the branch with a new unpushed commit (cleanup-auto cannot prove it): a second call needs a new offer
+    // (token was single-use).
+    const wip2 = runGit(["commit-tree", "main^{tree}", "-p", "main", "-m", "wip2"], repo)
+    runGit(["branch", "feat-unmerged", wip2], repo)
     const r3 = toolJson(await client.callTool({ name: "approve_command", arguments: { session: "s1", command: cmd } }))
     expect(r3.ok).toBe(false)
     expect(r3.needs_question).toBe(true)
     expect(r3.questions).toHaveLength(1)
-    expect(r3.questions![0]!.question).toContain("0 unmerged commits")
+    expect(r3.questions![0]!.question).toContain("1 unmerged commit")
     expect(branchExists(repo, "feat-unmerged")).toBe(true)
 
     expect(integrity(db).ok).toBe(true)

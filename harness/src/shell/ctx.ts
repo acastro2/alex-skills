@@ -17,7 +17,7 @@ function git(args: string[], cwd: string, stdin?: Uint8Array): { ok: boolean; ou
 
 const isDefaultName = (b: string) => b === "main" || b === "master" || b === "HEAD"
 
-function resolveDefaultRef(repoRoot: string, remote: string): { def: string; defRef: string } | null {
+export function resolveDefaultRef(repoRoot: string, remote: string): { def: string; defRef: string } | null {
   const prefix = `refs/remotes/${remote}/`
   const head = git(["symbolic-ref", "--quiet", `${prefix}HEAD`], repoRoot)
   let def: string | null = null
@@ -36,7 +36,7 @@ function resolveDefaultRef(repoRoot: string, remote: string): { def: string; def
 
 // Multi-commit squashes combine patches into one commit on D, so per-commit `git cherry` prints "+".
 // Compare the branch's combined patch-id against non-merge commits in merge-base..D touching one changed file (read-only).
-function squashPatchOnDefault(repoRoot: string, defRef: string, tipRef: string): boolean {
+export function squashPatchOnDefault(repoRoot: string, defRef: string, tipRef: string): boolean {
   const mb = git(["merge-base", defRef, tipRef], repoRoot)
   if (!mb.ok || !mb.out) return false
   const diff = git(["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", mb.out, tipRef], repoRoot)
@@ -57,7 +57,7 @@ function squashPatchOnDefault(repoRoot: string, defRef: string, tipRef: string):
   return ids.out.split("\n").some((l) => l.startsWith(`${want} `))
 }
 
-function ghMergedPrMatches(repoRoot: string, branchName: string, tipOid: string): boolean {
+export function ghMergedPrMatches(repoRoot: string, branchName: string, tipOid: string): boolean {
   if (process.env.HARNESS_NO_GH === "1" || !tipOid) return false
   try {
     const r = Bun.spawnSync(
@@ -74,7 +74,7 @@ function ghMergedPrMatches(repoRoot: string, branchName: string, tipOid: string)
   }
 }
 
-function provenMerged(repoRoot: string, remote: string, tipRef: string, branchName: string): boolean {
+export function provenMerged(repoRoot: string, remote: string, tipRef: string, branchName: string): boolean {
   if (
     !remote ||
     !tipRef ||

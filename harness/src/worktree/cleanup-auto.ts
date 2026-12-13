@@ -1,0 +1,260 @@
+// Fail-closed auto-approve policy for safe git cleanups (branch -D, worktree remove --force) in approve_command.
+import type { Database } from "bun:sqlite"
+import { ghMergedPrMatches, provenMerged, resolveDefaultRef, squashPatchOnDefault } from "../shell/ctx.ts"
+import { REPO_RE, runGhForRepo, spawnGit, type Gh, type Git } from "./merge.ts"
+
+export const CLEANUP_AUTO_HOURLY_CAP = 30
+export const CLEANUP_AUTO_WINDOW_MS = 60 * 60_000
+const GIT_FETCH_TIMEOUT_MS = 10_000
+const SHA_RE = /^[0-9a-f]{40}$/i
+const PROTECTED_BRANCHES = new Set(["main", "master", "head"])
+const GIT_PATH = "/usr/local/bin:/usr/bin:/bin:/home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:/usr/local/git/bin"
+const GIT_BIN = Bun.which("git") ?? Bun.which("git", { PATH: GIT_PATH }) ?? "git"
+
+export type CleanupKind = "branch_delete" | "worktree_remove"
+
+export type CleanupAutoInput =
+  | {
+      kind: "branch_delete"
+      repo: string
+      branch: string
+      run: Gh
+      runGit: Git
+      now?: number
+    }
+  | {
+      kind: "worktree_remove"
+      repo: string
+      path: string
+      run: Gh
+      runGit: Git
+      now?: number
+    }
+
+export type CleanupAutoResult =
+  | {
+      decision: "approve"
+      kind: CleanupKind
+      repo: string
+      target: string
+      proof: string
+    }
+  | {
+      decision: "skip"
+      kind: CleanupKind
+      repo: string
+      target: string
+      reason: string
+    }
+
+export function countRecentAutoCleanups(db: Database, now = Date.now()): number {
+  const row = db
+    .query("select count(*) as n from journal where event = 'cleanup.auto' and time >= ?")
+    .get(now - CLEANUP_AUTO_WINDOW_MS) as { n?: number } | null
+  return typeof row?.n === "number" ? row.n : 0
+}
+
+function safeRunGit(args: string[], runGit: Git): { code: number; stdout: string; stderr: string } {
+  try {
+    return runGit(args)
+  } catch (e) {
+    return { code: 1, stdout: "", stderr: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+function runGitNetwork(args: string[], runGit: Git): { code: number; stdout: string; stderr: string } {
+  if (runGit !== spawnGit) {
+    return safeRunGit(args, runGit)
+  }
+  try {
+    const r = Bun.spawnSync([GIT_BIN, ...args], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: GIT_FETCH_TIMEOUT_MS,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    })
+    const stderr = r.stderr.toString()
+    return {
+      code: r.exitCode ?? 1,
+      stdout: r.stdout.toString(),
+      stderr: stderr || (r.signalCode ? `killed by ${r.signalCode}` : ""),
+    }
+  } catch (e) {
+    return { code: 1, stdout: "", stderr: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+function parseOriginGitHubRepo(repo: string, runGit: Git): string | null {
+  const r = safeRunGit(["-C", repo, "remote", "get-url", "origin"], runGit)
+  if (r.code !== 0) return null
+  const url = r.stdout.trim()
+  const m = /github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?$/i.exec(url)
+  return m && REPO_RE.test(m[1]!) ? m[1]! : null
+}
+
+function mergedPrMatchesViaRun(repo: string, branchName: string, tipOid: string, run: Gh, runGit: Git): boolean {
+  if (process.env.HARNESS_NO_GH === "1" || !tipOid) return false
+  try {
+    // Only an origin on github.com names the repo to ask; without it gh would guess from its cwd, so no proof.
+    const ghRepo = parseOriginGitHubRepo(repo, runGit)
+    if (!ghRepo) return false
+    const ghArgs = ["pr", "list", "--head", branchName, "--state", "merged", "--json", "headRefOid", "--limit", "5", "-R", ghRepo]
+    const res = runGhForRepo(ghRepo, ghArgs, run).r
+    if (res.code !== 0) return false
+    const prs = JSON.parse(res.stdout)
+    if (!Array.isArray(prs)) return false
+    const want = tipOid.toLowerCase()
+    return prs.some((p) => p && typeof p === "object" && typeof p.headRefOid === "string" && p.headRefOid.toLowerCase() === want)
+  } catch {
+    return false
+  }
+}
+
+function parseLsRemoteHeads(stdout: string): Map<string, string> {
+  const heads = new Map<string, string>()
+  for (const line of stdout.split(/\r?\n/)) {
+    const m = /^([0-9a-f]{40})\trefs\/heads\/(.+)$/i.exec(line.trim())
+    if (m) heads.set(m[2]!, m[1]!)
+  }
+  return heads
+}
+
+function evaluateBranchDelete(
+  db: Database,
+  input: Extract<CleanupAutoInput, { kind: "branch_delete" }>,
+): CleanupAutoResult {
+  const { repo, branch, run, runGit } = input
+  const now = input.now ?? Date.now()
+  const skip = (reason: string): CleanupAutoResult => ({ decision: "skip", kind: "branch_delete", repo, target: branch, reason })
+  const approve = (proof: string): CleanupAutoResult => ({ decision: "approve", kind: "branch_delete", repo, target: branch, proof })
+
+  if (countRecentAutoCleanups(db, now) >= CLEANUP_AUTO_HOURLY_CAP) return skip("hourly_cap")
+  if (PROTECTED_BRANCHES.has(branch.toLowerCase())) return skip("protected_branch")
+
+  const tipRes = safeRunGit(["-C", repo, "rev-parse", "--verify", `refs/heads/${branch}`], runGit)
+  const tip = tipRes.code === 0 ? tipRes.stdout.trim() : ""
+  if (!SHA_RE.test(tip)) return skip("branch_tip_unavailable")
+
+  const fetchRes = runGitNetwork(["-C", repo, "fetch", "--prune", "--quiet", "origin"], runGit)
+  if (fetchRes.code !== 0) return skip("fetch_failed")
+
+  const def = resolveDefaultRef(repo, "origin")
+  if (def && branch === def.def) return skip("protected_branch")
+
+  if (provenMerged(repo, "origin", `refs/heads/${branch}`, branch)) {
+    return approve("merged_in_default")
+  }
+  if (mergedPrMatchesViaRun(repo, branch, tip, run, runGit)) {
+    return approve("merged_pr")
+  }
+
+  const lsRes = runGitNetwork(["-C", repo, "ls-remote", "--heads", "origin", `refs/heads/${branch}`], runGit)
+  if (lsRes.code === 0) {
+    const remoteSha = parseLsRemoteHeads(lsRes.stdout).get(branch)
+    if (remoteSha) {
+      if (remoteSha.toLowerCase() === tip.toLowerCase()) return approve("pushed_on_origin")
+      if (safeRunGit(["-C", repo, "merge-base", "--is-ancestor", tip, remoteSha], runGit).code === 0) {
+        return approve("pushed_on_origin")
+      }
+    }
+  }
+
+  return skip("branch_unmerged_unpushed")
+}
+
+function evaluateWorktreeRemove(
+  db: Database,
+  input: Extract<CleanupAutoInput, { kind: "worktree_remove" }>,
+): CleanupAutoResult {
+  const { repo, path: wtPath, run, runGit } = input
+  const now = input.now ?? Date.now()
+  const skip = (reason: string): CleanupAutoResult => ({ decision: "skip", kind: "worktree_remove", repo, target: wtPath, reason })
+  const approve = (proof: string): CleanupAutoResult => ({ decision: "approve", kind: "worktree_remove", repo, target: wtPath, proof })
+
+  if (countRecentAutoCleanups(db, now) >= CLEANUP_AUTO_HOURLY_CAP) return skip("hourly_cap")
+
+  const st = safeRunGit(["-C", wtPath, "status", "--porcelain"], runGit)
+  if (st.code !== 0) return skip("worktree_status_failed")
+  if (st.stdout.trim().length > 0) return skip("worktree_dirty")
+
+  const ign = safeRunGit(["-C", wtPath, "-c", "core.quotepath=false", "status", "--porcelain", "--ignored"], runGit)
+  if (ign.code !== 0) return skip("worktree_status_failed")
+  for (const raw of ign.stdout.split(/\r?\n/)) {
+    if (!raw) continue
+    if (!raw.startsWith("!! ")) return skip("worktree_dirty")
+    let entry = raw.slice(3)
+    if (entry.startsWith('"') && entry.endsWith('"')) entry = entry.slice(1, -1)
+    if (!entry.endsWith("/")) return skip("ignored_file")
+  }
+
+  const headRes = safeRunGit(["-C", wtPath, "rev-parse", "--verify", "HEAD"], runGit)
+  const head = headRes.code === 0 ? headRes.stdout.trim() : ""
+  if (!SHA_RE.test(head)) return skip("head_unavailable")
+
+  const brRes = safeRunGit(["-C", wtPath, "symbolic-ref", "--short", "-q", "HEAD"], runGit)
+  const branchName = brRes.code === 0 ? brRes.stdout.trim() : ""
+
+  const fetchRes = runGitNetwork(["-C", repo, "fetch", "--prune", "--quiet", "origin"], runGit)
+  if (fetchRes.code !== 0) return skip("fetch_failed")
+
+  const def = resolveDefaultRef(repo, "origin")
+  if (def) {
+    if (safeRunGit(["-C", repo, "merge-base", "--is-ancestor", head, def.defRef], runGit).code === 0) {
+      return approve("head_in_default")
+    }
+    const ch = safeRunGit(["-C", repo, "cherry", def.defRef, head], runGit)
+    if (ch.code === 0) {
+      const lines = ch.stdout.trim().split(/\r?\n/).filter(Boolean)
+      if (lines.length > 0 && lines.every((l) => l.startsWith("-"))) {
+        return approve("head_cherry_on_default")
+      }
+    }
+    if (squashPatchOnDefault(repo, def.defRef, head)) {
+      return approve("head_squash_on_default")
+    }
+    if (branchName && !PROTECTED_BRANCHES.has(branchName.toLowerCase()) && branchName !== def.def) {
+      if (ghMergedPrMatches(repo, branchName, head) || mergedPrMatchesViaRun(repo, branchName, head, run, runGit)) {
+        return approve("head_merged_pr")
+      }
+    }
+  }
+
+  const lsRes = runGitNetwork(["-C", repo, "ls-remote", "--heads", "origin"], runGit)
+  if (lsRes.code === 0) {
+    const liveHeads = parseLsRemoteHeads(lsRes.stdout)
+    for (const sha of liveHeads.values()) {
+      if (sha.toLowerCase() === head.toLowerCase()) return approve("head_on_origin")
+    }
+    const containsRes = safeRunGit(
+      ["-C", repo, "for-each-ref", "--contains", head, "--format=%(refname:strip=3) %(objectname)", "refs/remotes/origin/"],
+      runGit,
+    )
+    if (containsRes.code === 0) {
+      for (const line of containsRes.stdout.split(/\r?\n/)) {
+        const sp = line.lastIndexOf(" ")
+        if (sp <= 0) continue
+        const bname = line.slice(0, sp)
+        const localSha = line.slice(sp + 1).trim()
+        const liveSha = liveHeads.get(bname)
+        if (!liveSha) continue
+        if (liveSha.toLowerCase() === localSha.toLowerCase()) return approve("head_on_origin")
+        if (safeRunGit(["-C", repo, "merge-base", "--is-ancestor", head, liveSha], runGit).code === 0) {
+          return approve("head_on_origin")
+        }
+      }
+    }
+  }
+
+  return skip("head_unpushed")
+}
+
+export async function evaluateCleanupAuto(db: Database, input: CleanupAutoInput): Promise<CleanupAutoResult> {
+  try {
+    if (input.kind === "branch_delete") return evaluateBranchDelete(db, input)
+    return evaluateWorktreeRemove(db, input)
+  } catch {
+    const target = input.kind === "branch_delete" ? input.branch : input.path
+    return { decision: "skip", kind: input.kind, repo: input.repo, target, reason: "error" }
+  }
+}
