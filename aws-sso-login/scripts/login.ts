@@ -798,9 +798,10 @@ async function main(): Promise<void> {
       if (!found) resolveDevice?.(null);
     });
 
+    // aws CLI v2.41 can take 10-12 s just to start, so 15 s was too short (2026-12-13).
     const timeoutHandle = setTimeout(() => {
       if (!found) resolveDevice?.(null);
-    }, 15000);
+    }, 60000);
 
     const device = await devicePromise;
     clearTimeout(timeoutHandle);
