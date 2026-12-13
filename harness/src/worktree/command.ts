@@ -364,7 +364,7 @@ function prepareGitCommand(
     return { ok: false, reason: `${parsed.path} is the main worktree and cannot be removed` }
   }
 
-  const st = run(["-C", parsed.path, "-c", "color.status=never", "status", "--short"])
+  const st = run(["-C", parsed.path, "-c", "color.status=never", "status", "--short", "--untracked-files=all"])
   if (st.code !== 0) {
     return { ok: false, reason: `could not inspect worktree ${parsed.path}: ${st.stderr.trim() || `exit ${st.code}`}` }
   }
@@ -1555,7 +1555,7 @@ function computeStateBinding(
       parts.push(`git:${sha}`)
     } else {
       const head = runGit(["-C", opts.gitParsed.path, "rev-parse", "--verify", "HEAD"])
-      const st = runGit(["-C", opts.gitParsed.path, "-c", "color.status=never", "status", "--short"])
+      const st = runGit(["-C", opts.gitParsed.path, "-c", "color.status=never", "status", "--short", "--untracked-files=all"])
       const diff = runGit(["-C", opts.gitParsed.path, "-c", "color.diff=never", "diff", "HEAD"])
       const h = createHash("sha256")
         .update(head.code === 0 ? head.stdout.trim() : "")

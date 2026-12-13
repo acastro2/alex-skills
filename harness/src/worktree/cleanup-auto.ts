@@ -1,5 +1,7 @@
 // Fail-closed auto-approve policy for safe git cleanups (branch -D, worktree remove --force) in approve_command.
 import type { Database } from "bun:sqlite"
+import { existsSync } from "node:fs"
+import { join } from "node:path"
 import { ghMergedPrMatches, provenMerged, resolveDefaultRef, squashPatchOnDefault } from "../shell/ctx.ts"
 import { REPO_RE, runGhForRepo, spawnGit, type Gh, type Git } from "./merge.ts"
 
@@ -8,6 +10,11 @@ export const CLEANUP_AUTO_WINDOW_MS = 60 * 60_000
 const GIT_FETCH_TIMEOUT_MS = 10_000
 const SHA_RE = /^[0-9a-f]{40}$/i
 const PROTECTED_BRANCHES = new Set(["main", "master", "head"])
+// Ignored dirs a build or install recreates. Accepted gap: a hand-made nested git repo inside one of them is not checked.
+const BUILD_OUTPUT_DIRS = new Set([
+  "node_modules", ".venv", "venv", "__pycache__", ".terraform", "dist", "build", ".next", ".turbo", ".cache",
+  "coverage", ".pytest_cache", ".mypy_cache", ".ruff_cache", "target", ".gradle",
+])
 const GIT_PATH = "/usr/local/bin:/usr/bin:/bin:/home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:/usr/local/git/bin"
 const GIT_BIN = Bun.which("git") ?? Bun.which("git", { PATH: GIT_PATH }) ?? "git"
 
@@ -174,11 +181,23 @@ function evaluateWorktreeRemove(
 
   if (countRecentAutoCleanups(db, now) >= CLEANUP_AUTO_HOURLY_CAP) return skip("hourly_cap")
 
-  const st = safeRunGit(["-C", wtPath, "status", "--porcelain"], runGit)
+  // -uall: a repo config `status.showUntrackedFiles=no` must not hide untracked files from this check.
+  const st = safeRunGit(["-C", wtPath, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], runGit)
   if (st.code !== 0) return skip("worktree_status_failed")
   if (st.stdout.trim().length > 0) return skip("worktree_dirty")
 
-  const ign = safeRunGit(["-C", wtPath, "-c", "core.quotepath=false", "status", "--porcelain", "--ignored"], runGit)
+  // A submodule's own commits live under the worktree's git dir and go with it; status cannot prove them pushed.
+  const subs = safeRunGit(["-C", wtPath, "ls-files", "--stage"], runGit)
+  if (subs.code !== 0) return skip("worktree_status_failed")
+  if (subs.stdout.split(/\r?\n/).some((l) => l.startsWith("160000 "))) return skip("has_submodules")
+  if (existsSync(join(wtPath, ".gitmodules"))) return skip("has_submodules")
+
+  // Traditional --ignored collapses a fully ignored dir to `dir/`, so `cfg/.env` shows as `cfg/`. Only known
+  // build-output dir names count as rebuildable; any other ignored entry asks Alex.
+  const ign = safeRunGit(
+    ["-C", wtPath, "-c", "core.quotepath=false", "-c", "status.showUntrackedFiles=normal", "status", "--porcelain", "--ignored"],
+    runGit,
+  )
   if (ign.code !== 0) return skip("worktree_status_failed")
   for (const raw of ign.stdout.split(/\r?\n/)) {
     if (!raw) continue
@@ -186,6 +205,8 @@ function evaluateWorktreeRemove(
     let entry = raw.slice(3)
     if (entry.startsWith('"') && entry.endsWith('"')) entry = entry.slice(1, -1)
     if (!entry.endsWith("/")) return skip("ignored_file")
+    const name = entry.slice(0, -1).split("/").pop() ?? ""
+    if (!BUILD_OUTPUT_DIRS.has(name)) return skip("ignored_dir_not_build_output")
   }
 
   const headRes = safeRunGit(["-C", wtPath, "rev-parse", "--verify", "HEAD"], runGit)
