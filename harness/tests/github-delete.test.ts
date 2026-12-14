@@ -85,6 +85,9 @@ const ALLOW: string[] = [
   // The word is data, not the mutation: reads that mention a delete name must not be denied.
   `gh api graphql -f query='query{search(query:"deleteRef",type:ISSUE,first:1){issueCount}}'`,
   `gh api graphql -f query='query{repository(owner:"o",name:"deleteRepository"){id}}'`,
+  // Read queries built with shell variables are not mutations: only a fully hidden query is denied.
+  String.raw`gh api graphql -f query="{search(query:\"is:$t org:$o\",type:ISSUE,first:1){issueCount}}"`,
+  String.raw`gh api graphql -f query='query{node(id:"'$(gh api user --jq .node_id)'"){... on User{login}}}'`,
   "gh api -X DELETE repos/o/r/labels/good%20first%20issue",
   "echo 1 | xargs -I{} gh api -X DELETE repos/o/r/hooks/{}",
 ]
@@ -266,6 +269,7 @@ const BYPASS: Array<[string, string?]> = [
   ["gh api /graphql -f query='mutation{deleteRef(input:{}){x}}'"],
   ["gh api graphql -F query=@q.graphql"],
   ['gh api graphql -f query="$Q"'],
+  ['gh api graphql -f query="mutation{$X}"'],
   ["curl -X DELETE https://api.github.com:443/repos/o/r"],
   ["curl -sSX DELETE https://api.github.com/repos/o/r"],
   ["curl -X DELETE https://user@api.github.com/repos/o/r"],
