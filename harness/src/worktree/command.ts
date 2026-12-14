@@ -1306,27 +1306,49 @@ function findPrevProdApplySha(
   return null
 }
 
+interface MergedPrRange {
+  prs: Array<{ number: number; title: string }>
+  files: string[]
+  truncated: boolean
+  prsTotalSeen: number
+  commitsTotal: number
+}
+
 function collectMergedPrsInRange(
   repo: string,
   prevSha: string,
   headSha: string,
   run: Gh,
-): { prs: Array<{ number: number; title: string }>; files: string[] } | null {
+): MergedPrRange | null {
   if (prevSha === headSha) return null
-  const rawCommits = ghJson(
+  const cmp = ghJson(
     repo,
-    ["api", `repos/${repo}/compare/${encodeURIComponent(prevSha)}...${encodeURIComponent(headSha)}`, "--jq", "[.commits[].sha]"],
+    ["api", `repos/${repo}/compare/${encodeURIComponent(prevSha)}...${encodeURIComponent(headSha)}`, "--jq", "{total_commits,commits:[.commits[].sha]}"],
     run,
-  )
-  if (!Array.isArray(rawCommits) || rawCommits.length === 0) return null
-  const shas = rawCommits
-    .filter((s): s is string => typeof s === "string" && s.length > 0)
-    .slice(-DEPLOY_MAX_COMPARE_COMMITS)
-  if (shas.length === 0) return null
+  ) as { total_commits?: unknown; commits?: unknown } | null
+  if (!cmp || typeof cmp !== "object" || !Array.isArray(cmp.commits) || cmp.commits.length === 0) return null
+  const allShas = cmp.commits.filter((s): s is string => typeof s === "string" && s.length > 0)
+  if (allShas.length === 0) return null
+
+  const headInCompare = allShas.includes(headSha)
+  const rawTotalCommits =
+    typeof cmp.total_commits === "number" && Number.isInteger(cmp.total_commits) && cmp.total_commits >= 0
+      ? cmp.total_commits
+      : null
+  const commitsTotal = Math.max(rawTotalCommits ?? 0, allShas.length + (headInCompare ? 0 : 1))
+  const compareTruncated = (rawTotalCommits !== null && rawTotalCommits > allShas.length) || !headInCompare
+
+  // Walk newest -> oldest and always inspect headSha first so the head PR is never dropped on >250-commit compares or caps.
+  const newestFirst = [...allShas].reverse()
+  if (!headInCompare) newestFirst.unshift(headSha)
+  const commitCapHit = newestFirst.length > DEPLOY_MAX_COMPARE_COMMITS
+  const shas = newestFirst.slice(0, DEPLOY_MAX_COMPARE_COMMITS)
 
   const seenPrs = new Set<number>()
   const prNums: number[] = []
-  for (const sha of shas) {
+  let prCapHit = false
+  for (let i = 0; i < shas.length; i++) {
+    const sha = shas[i]!
     const pulls = ghJson(
       repo,
       ["api", `repos/${repo}/commits/${encodeURIComponent(sha)}/pulls`, "--jq", "[.[]|select(.merged_at!=null)|.number]"],
@@ -1336,11 +1358,17 @@ function collectMergedPrsInRange(
     for (const n of pulls) {
       if (typeof n === "number" && Number.isInteger(n) && n > 0 && !seenPrs.has(n)) {
         seenPrs.add(n)
-        prNums.push(n)
-        if (prNums.length >= DEPLOY_MAX_PRS) break
+        if (prNums.length < DEPLOY_MAX_PRS) {
+          prNums.push(n)
+        } else {
+          prCapHit = true
+        }
       }
     }
-    if (prNums.length >= DEPLOY_MAX_PRS) break
+    if (prNums.length >= DEPLOY_MAX_PRS) {
+      if (i < shas.length - 1) prCapHit = true
+      break
+    }
   }
   if (prNums.length === 0) return null
 
@@ -1355,7 +1383,13 @@ function collectMergedPrsInRange(
       fileSet.add(f)
     }
   }
-  return { prs, files: [...fileSet] }
+  return {
+    prs,
+    files: [...fileSet],
+    truncated: compareTruncated || commitCapHit || prCapHit,
+    prsTotalSeen: seenPrs.size,
+    commitsTotal,
+  }
 }
 
 async function checkDeployApproval(
@@ -1432,7 +1466,7 @@ async function checkDeployApproval(
   const headSha = typeof info?.head_sha === "string" && info.head_sha ? cleanLine(info.head_sha) : null
   const rawPr = Array.isArray(info?.pull_requests) ? info.pull_requests[0] : null
   let prNum = typeof rawPr === "number" && Number.isInteger(rawPr) && rawPr > 0 ? rawPr : null
-  let deployPrs: Array<{ number: number; title: string }> | null = null
+  let deployRange: MergedPrRange | null = null
   let prevAppliedSha: string | null = null
   let prMeta: { title: string; files: string[] } | null = null
   if (prNum === null && workflowId !== null && headBranch && headSha) {
@@ -1440,8 +1474,8 @@ async function checkDeployApproval(
     if (prevAppliedSha) {
       const range = collectMergedPrsInRange(repo, prevAppliedSha, headSha, run)
       if (range) {
-        deployPrs = range.prs
-        prNum = range.prs[range.prs.length - 1]!.number
+        deployRange = range
+        prNum = range.prs[0]!.number
         prMeta = {
           title:
             range.prs.length === 1
@@ -1538,7 +1572,10 @@ async function checkDeployApproval(
     plan_summary: planSummary,
     plan: planLines,
     ...(prNum !== null ? { pr: prNum } : {}),
-    ...(deployPrs ? { prs: deployPrs } : {}),
+    ...(deployRange ? { prs: deployRange.prs } : {}),
+    ...(deployRange?.truncated
+      ? { prs_truncated: true, prs_total_seen: deployRange.prsTotalSeen, commits_total: deployRange.commitsTotal }
+      : {}),
     ...(prevAppliedSha ? { prev_applied_sha: prevAppliedSha } : {}),
     ...(headBranch ? { head_branch: headBranch } : {}),
     ...(headSha ? { head_sha: headSha } : {}),
@@ -1556,7 +1593,10 @@ async function checkDeployApproval(
       repo,
       run_id: runIdNum,
       pr: prNum,
-      ...(deployPrs ? { prs: deployPrs.map((p) => p.number) } : {}),
+      ...(deployRange ? { prs: deployRange.prs.map((p) => p.number) } : {}),
+      ...(deployRange?.truncated
+        ? { prs_truncated: true, prs_total_seen: deployRange.prsTotalSeen, commits_total: deployRange.commitsTotal }
+        : {}),
       plan_summary: planSummary,
       plan_lines: planLines.length,
     },
