@@ -24,7 +24,8 @@ Three invariants override every rule below:
 | `--maintain` | Weekly run, and the default when no flag is given. Reads every daily report note first, then runs the full weekly controls. Publishes the executive portfolio view as a mandatory final step after approved writes are verified. |
 | `--audit` | Discovery plus maintenance in one review. |
 | `--view` / `--rollup` | Renders the standalone Ops Console executive portfolio HTML page and Outlook-safe summary email after the review gate. Uploads a `private` web artifact for review, and shares it only on Alex's explicit yes. Procedure: [pm-exec-view.md](pm-exec-view.md). |
-| `--newsletter` | Co-writes the engineering newsletter (cadence from `config.newsletter.cadence`) from verified evidence. Filters and frames candidates with Jev, publishes the web artifact (mandatory on every real run: private preview first, shared on explicit yes), and hands off an unsent Outlook draft (Graph draft-only via `outlook_draft.py` or the topbar `Copy for Outlook` clipboard fallback). Procedure: [pm-newsletter.md](pm-newsletter.md). |
+| `--changelog` | Updates the rolling Ops Console changelog page in place (one shared artifact URL) from verified shipped work since `newsletter.changelog.last_run` with one batched Jev call and one approval. Procedure: [pm-changelog.md](pm-changelog.md). |
+| `--newsletter` | Builds the monthly engineering newsletter as a one-pass digest from the rolling changelog (`render_changelog.py --digest-since`). Scores candidates in one batched Jev call, uploads a private preview for one approval, shares on explicit yes, and hands off an unsent Outlook draft. Procedure: [pm-newsletter.md](pm-newsletter.md). |
 | `--spend` | Renders the reconciled 30-day AI spend report in Ops Console HTML from local OpenCode and Claude Code logs (`scripts/curator/render_spend.py`). Uploads a `private` web artifact for review, and shares it only on Alex's explicit yes. Procedure: [pm-spend.md](pm-spend.md). |
 
 Why two cadences: a daily run keeps the tracker and wiki close to true. The weekly run still owns stage moves, new rows, row comments, and the roll-up, so it must see everything the daily runs saw.
@@ -59,6 +60,7 @@ Org names, URLs, and vocabulary must never land in this repo, so this skill hold
 | `reports.daily` | Path pattern of the daily report note, default `$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.md`. Resolve the vault from `$OBSIDIAN_VAULT` as desk lessons does, never a literal path |
 | `reports.view` | Path pattern for the generated executive HTML view, default `$OBSIDIAN_VAULT/Reports/Portfolio/<YYYY-Www>.html` (companion summary email uses `.email.html`) |
 | `reports.newsletter` | Output directory pattern for newsletter JSON and rendered files. Default `$OBSIDIAN_VAULT/Reports/Newsletter/<YYYY-MM>` for a monthly cadence, `<YYYY-WNN>` for weekly |
+| `reports.changelog` | Path to the rolling changelog JSON store for `--changelog` and `--daily`. Default `$OBSIDIAN_VAULT/Reports/Newsletter/changelog.json` |
 | `artifacts` | Web artifact store settings for `--view` and `--newsletter` real runs (`create_tool`, `update_tool`, `visibility_preview`, `visibility_publish`, `retention`, `content_type`). Org IDs and URLs live only in the ledger |
 | `outlook` | Optional Graph draft settings for draft-only `scripts/curator/outlook_draft.py` (`tenant` domain or UUID; defaults to `"organizations"`). Never stored under `artifacts` |
 | `newsletter` | Publication settings for `--newsletter`: `name`, `audience`, `brand`, `cadence`, `artifact_tags`, `feedback_url` (see [pm-newsletter.md](pm-newsletter.md)) |
@@ -242,7 +244,14 @@ Write only approved lines, through the tool named in `config`. For a Jira tracke
     "ideas": {},
     "daily": {"last_run": "<ISO 8601 time with offset>", "notes": ["<path of each daily report note written>"]},
     "weekly": {"last_run": "<ISO 8601 time with offset>"},
-    "newsletter": {"issues": []},
+    "newsletter": {
+      "issues": [],
+      "changelog": {
+        "last_run": "<ISO 8601 time with offset>",
+        "artifact_id": "<shared artifact id>",
+        "artifact_url": "https://..."
+      }
+    },
     "open_items": ["<row>: milestone date needs a real date from Alex"],
     "not_doing": [{"what": "<initiative>", "decided": "YYYY-MM-DD", "note": "Declined. Never re-propose."}]
   }
@@ -252,7 +261,7 @@ Write only approved lines, through the tool named in `config`. For a Jira tracke
 - **`tracker`:** stops a re-run from posting a second weekly update or filing the same work twice.
 - **`ideas`:** stops a dropped idea from coming back.
 - **`daily` and `weekly`:** the cursors only (`daily.last_run`, `weekly.last_run`), plus `daily.notes`, the paths of the daily report notes written. The daily log is the note in the vault, one source of truth, so nothing drifts between two copies. Its shape and cursor rules: [pm-daily-pass.md](pm-daily-pass.md).
-- **`newsletter`:** past issues (`newsletter.issues`) with their dates, artifact URLs, and covered items, so `--newsletter` does not repeat shipped items. See [pm-newsletter.md](pm-newsletter.md).
+- **`newsletter`:** past issues (`newsletter.issues`) with their dates, artifact URLs, and covered items so `--newsletter` does not repeat shipped items, plus `newsletter.changelog` (`last_run`, `artifact_id`, `artifact_url`) for the rolling changelog page. See [pm-newsletter.md](pm-newsletter.md) and [pm-changelog.md](pm-changelog.md).
 - **`not_doing`:** evaluated-and-rejected initiatives. Check before proposing any NEW row, because it stops every fresh session from rediscovering the same dead idea.
 
 ## Weekly controls

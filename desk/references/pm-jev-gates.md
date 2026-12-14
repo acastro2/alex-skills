@@ -118,47 +118,49 @@ Thresholds: drop the idea if any of the three nouls is at or below 0.20, and rec
 
 ## Newsletter suitability questions
 
-Make one call per candidate item during `--newsletter` (see [pm-newsletter.md](pm-newsletter.md)), after the hard gates pass. Put the candidate summary, verified evidence (PR, release, doc, metric, or link), and target audience from `config.newsletter.audience` inside `state`.
+Make **ONE batched `ask_jev` call** over all surviving candidates during `--changelog` ([pm-changelog.md](pm-changelog.md)) or `--newsletter` ([pm-newsletter.md](pm-newsletter.md)), after the hard gates pass. Never make one call per item, because per-item calls multiply latency and token cost. Put every numbered candidate (`c1`, `c2`, ...) with its summary, verified evidence (PR, release, doc, metric, or link), and target audience from `config.newsletter.audience` inside `state`, and ask the three questions per candidate (`<id>_worthy`, `<id>_slot`, `<id>_reframe`) in `questions`.
 
-| ID | Type | Answers | Decides |
+| ID pattern | Type | Answers | Decides |
 |---|---|---|---|
-| `newsletter_worthy` | noul | 0–1 | Is this concrete, useful, and ready for the engineering audience this week? |
-| `newsletter_slot` | choice | `headline` / `shipped` / `tip` / `coming_soon` | Best section for the item |
-| `needs_reframe` | noul | 0–1 | Does the draft read like internal plumbing, team status, or a PR title instead of a builder outcome? |
+| `<id>_worthy` | noul | 0-1 | Is candidate `<id>` concrete, useful, and ready for the engineering audience? |
+| `<id>_slot` | choice | `headline` / `shipped` / `tip` / `coming_soon` | Best section for candidate `<id>` |
+| `<id>_reframe` | noul | 0-1 | Does candidate `<id>` read like internal plumbing, team status, or a PR title instead of a builder outcome? |
 
-Thresholds:
+Thresholds (applied per candidate `<id>`):
 
-- **`newsletter_worthy` ≥ 0.80:** **INCLUDE** in the editorial slate.
-- **`newsletter_worthy` ≤ 0.20:** **DROP** and tell Alex what would make it worthy next week.
+- **`<id>_worthy` ≥ 0.80:** **INCLUDE** in the batch or digest slate.
+- **`<id>_worthy` ≤ 0.20:** **DROP** and note what would make it worthy next time.
 - **Between 0.20 and 0.80:** **UNSURE / Needs you**, surfaced to Alex with the score and missing piece.
-- **`newsletter_slot` confidence < 0.80:** show the runner-up slot so Alex can pick.
-- **`needs_reframe` ≥ 0.80:** draft a builder-facing rewrite (what a builder can now do, one proof point, one try-it link) before asking Alex to approve it.
+- **`<id>_slot` confidence < 0.80:** show the runner-up slot so Alex can pick.
+- **`<id>_reframe` ≥ 0.80:** draft a builder-facing rewrite (what a builder can now do, one proof point, one try-it link) before showing the batch or preview.
 
 ```json
 {
-  "state": "<candidate title, summary, verified evidence, try-it link or ETA, and target audience>",
+  "state": "Audience: <config.newsletter.audience>\n\nc1: <title, summary, verified evidence, link or ETA>\nc2: <title, summary, verified evidence, link or ETA>",
   "questions": {
-    "newsletter_worthy": {
+    "c1_worthy": {
       "type": "noul",
-      "instructions": "Is this candidate concrete, useful, and ready to publish in a weekly engineering newsletter for the audience in the state? Answer yes only if a builder can act on it, benefit from it now, or opt into a real preview."
+      "instructions": "Is candidate c1 concrete, useful, and ready to publish for the engineering audience in the state? Answer yes only if a builder can act on it, benefit from it now, or opt into a real preview."
     },
-    "newsletter_slot": {
+    "c1_slot": {
       "type": "choice",
-      "instructions": "Which single newsletter section fits this item best, based on the state?",
+      "instructions": "Which single newsletter section fits candidate c1 best, based on the state?",
       "criteria": {
-        "headline": "The one standout release or workflow upgrade this week with clear proof and broad builder impact",
+        "headline": "The one standout release or workflow upgrade with clear proof and broad builder impact",
         "shipped": "A completed, ready-to-use tool, feature, or platform improvement",
         "tip": "A practical workflow tip, command snippet, or short demo an engineer can run today",
         "coming_soon": "An upcoming capability with a real ETA or early-access opt-in that is not generally available yet"
       }
     },
-    "needs_reframe": {
+    "c1_reframe": {
       "type": "noul",
-      "instructions": "Is the candidate currently written as internal team plumbing, a ticket update, or a PR title rather than a clear outcome for an engineer or builder?"
+      "instructions": "Is candidate c1 currently written as internal team plumbing, a ticket update, or a PR title rather than a clear outcome for an engineer or builder?"
     }
   }
 }
 ```
+
+Repeat the three keys (`c2_worthy`, `c2_slot`, `c2_reframe`, ...) inside the same `questions` object for every candidate in `state`.
 
 ## Not a Jev question
 

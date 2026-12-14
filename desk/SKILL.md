@@ -63,7 +63,7 @@ Recommend by what is most overdue, and say why:
 **Legacy arguments.** Text typed after the command (`prep [person | meeting]`, `weekly`, `--maintain`, `lessons`,
 `idea …`, `spec …`) still selects that job and is applied, but nothing advertises it any more:
 the command asks first, and typed text is read as the answer to the question. The board flags
-(`--daily`, `--maintain`, `--audit`, `--view`, `--newsletter`) and `--spend` keep their meanings
+(`--daily`, `--maintain`, `--audit`, `--view`, `--changelog`, `--newsletter`) and `--spend` keep their meanings
 in [pm-board.md](references/pm-board.md) and [pm-spend.md](references/pm-spend.md).
 
 ## Paths
