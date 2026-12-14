@@ -33,6 +33,8 @@ export interface Parsed {
   tame: Set<string> // parser state: variables that hold a path or a lookup result to a non-guarded binary
   resolved: Map<string, string> // parser state: variables statically resolved to a guarded binary basename
   arrays: Map<string, string[]> // parser state: literal array assignments `R=(a b c)`
+  aliases: Map<string, string> // parser state: same-line `alias name=value` definitions
+  funcs: Map<string, string> // parser state: same-line shell function definitions
 }
 
 const MAX_DEPTH = 16
@@ -180,7 +182,7 @@ const KNOWN_CMD = new Set([
 // Programs that take words as data. `echo rm -rf x` is text, not a command.
 const DATA_ARGS = new Set([
   "echo", "printf", "cat", "grep", "egrep", "fgrep", "rg", "ag", "man", "tldr", "which", "type", "whereis", "ls", "head", "tail", "less", "more", "diff", "sort",
-  "wc", "tr", "cut", "test", "[", "[[", "read", "export", "alias", "help", "file", "stat", "bat", "sleep", "kill", "printenv", "cd", "pushd", "popd", "set",
+  "wc", "tr", "cut", "test", "[", "[[", "read", "export", "alias", "unalias", "help", "file", "stat", "bat", "sleep", "kill", "printenv", "cd", "pushd", "popd", "set",
   "unset", "declare", "local", "readonly", "typeset", "jq", "yq", "tmux", "screen", "ssh", "scp", "sftp", "mosh", "apt", "apt-get", "aptitude", "dpkg",
   "brew", "snap", "flatpak", "npm", "yarn", "pnpm", "pip", "pip3", "pipx", "uv", "gem", "cargo", "go", "nix", "dnf", "yum", "zypper", "pacman", "apk",
   "for", "select", "case", "function", "kubectl", "helm", "podman", "terraform", "tofu", "aws", "gcloud", "az", "make", "just", "notify-send", "say", "true", "false", "pkill", "pgrep",
@@ -979,6 +981,22 @@ function scan(line: string, out: Parsed, depth: number, inScript = false): void 
 
   while (i < n) {
     const c = line[i]
+    if (
+      !inWord &&
+      pending === null &&
+      !inTest() &&
+      seg.every((w) => RESERVED.has(w)) &&
+      /[A-Za-z_]/.test(c)
+    ) {
+      const fn = matchFuncDef(line, i)
+      if (fn) {
+        seg = []
+        out.funcs.set(fn.name, fn.body)
+        scan(fn.body, out, depth + 1, inScript)
+        i = fn.next
+        continue
+      }
+    }
     if (c === "\\") {
       if (line[i + 1] === "\n") i += 2
       else if (i + 1 < n) {
@@ -1191,6 +1209,176 @@ function braceEnd(line: string, i: number): number {
     else if (c === "}" && --d === 0) return j + 1
   }
   return line.length
+}
+
+// Index after the `}` that closes a function body starting at `{` (line[openBrace]).
+function funcBodyEnd(line: string, openBrace: number): number {
+  let d = 0
+  for (let j = openBrace; j < line.length; j++) {
+    const c = line[j]
+    if (c === "\\") j++
+    else if (c === "'") {
+      j = line.indexOf("'", j + 1)
+      if (j < 0) return line.length
+    } else if (c === '"') {
+      for (j++; j < line.length && line[j] !== '"'; j++) {
+        if (line[j] === "\\") j++
+        else if (line[j] === "`") j = closeTick(line, j + 1)
+        else if (line[j] === "$" && line[j + 1] === "(") j = balanced(line, j + 1)
+      }
+    } else if (c === "`") {
+      j = closeTick(line, j + 1)
+    } else if (c === "$" && line[j + 1] === "(") {
+      j = balanced(line, j + 1)
+    } else if (c === "#" && (j === openBrace || /[\s;(]/.test(line[j - 1]))) {
+      const nl = line.indexOf("\n", j + 1)
+      if (nl < 0) return line.length
+      j = nl
+    } else if (c === "{") {
+      d++
+    } else if (c === "}" && --d === 0) {
+      return j + 1
+    }
+  }
+  return line.length
+}
+
+const FUNC_KW_RE = /^function[ \t]+([A-Za-z_][A-Za-z0-9_.-]*)(?:[ \t]*\(\s*\))?[ \t\r\n]*\{/
+const FUNC_POSIX_RE = /^([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*\(\s*\)[ \t\r\n]*\{/
+
+function matchFuncDef(line: string, i: number): { name: string; body: string; next: number } | null {
+  const slice = line.slice(i)
+  const m = FUNC_KW_RE.exec(slice) ?? FUNC_POSIX_RE.exec(slice)
+  if (!m) return null
+  const openBrace = i + m[0].length - 1
+  const end = funcBodyEnd(line, openBrace)
+  const closed = end <= line.length && line[end - 1] === "}"
+  const body = line.slice(openBrace + 1, closed ? end - 1 : end)
+  return { name: m[1], body, next: end }
+}
+
+// Substitute positional parameters ($@, $*, $1..$9, ${1}..) in a shell function body with the call's arguments.
+function substituteFuncArgs(body: string, args: string[]): string {
+  const escDouble = (s: string) => s.replace(/(["\\$`])/g, "\\$1")
+  const allQuoted = () => args.map(q1).join(" ")
+  const argAt = (n: number) => args[n - 1]
+  let out = ""
+  const len = body.length
+  let i = 0
+  while (i < len) {
+    const c = body[i]
+    if (c === "\\") {
+      out += body.slice(i, i + 2)
+      i += 2
+    } else if (c === "'") {
+      const end = body.indexOf("'", i + 1)
+      if (end < 0) {
+        out += body.slice(i)
+        break
+      }
+      out += body.slice(i, end + 1)
+      i = end + 1
+    } else if (c === '"') {
+      if (body.startsWith('"$@"', i)) {
+        out += allQuoted()
+        i += 4
+        continue
+      }
+      if (body.startsWith('"${@}"', i)) {
+        out += allQuoted()
+        i += 6
+        continue
+      }
+      if (body.startsWith('"$*"', i)) {
+        out += args.length ? q1(args.join(" ")) : '""'
+        i += 4
+        continue
+      }
+      if (body.startsWith('"${*}"', i)) {
+        out += args.length ? q1(args.join(" ")) : '""'
+        i += 6
+        continue
+      }
+      out += '"'
+      i++
+      while (i < len && body[i] !== '"') {
+        const d = body[i]
+        if (d === "\\") {
+          out += body.slice(i, i + 2)
+          i += 2
+        } else if (d === "$") {
+          const rest = body.slice(i)
+          const bm = /^\$\{([@*]|[1-9]\d*)\}/.exec(rest)
+          if (bm) {
+            const k = bm[1]
+            const v = k === "@" || k === "*" ? args.join(" ") : (argAt(Number(k)) ?? "")
+            out += escDouble(v)
+            i += bm[0].length
+            continue
+          }
+          const sm = /^\$([@*]|[1-9])/.exec(rest)
+          if (sm) {
+            const k = sm[1]
+            const v = k === "@" || k === "*" ? args.join(" ") : (argAt(Number(k)) ?? "")
+            out += escDouble(v)
+            i += sm[0].length
+            continue
+          }
+          out += d
+          i++
+        } else {
+          out += d
+          i++
+        }
+      }
+      if (i < len) {
+        out += '"'
+        i++
+      }
+    } else if (c === "$") {
+      const rest = body.slice(i)
+      const bm = /^\$\{([@*]|[1-9]\d*)\}/.exec(rest)
+      if (bm) {
+        const k = bm[1]
+        out += k === "@" || k === "*" ? allQuoted() : (argAt(Number(k)) !== undefined ? q1(argAt(Number(k))!) : "")
+        i += bm[0].length
+        continue
+      }
+      const sm = /^\$([@*]|[1-9])/.exec(rest)
+      if (sm) {
+        const k = sm[1]
+        out += k === "@" || k === "*" ? allQuoted() : (argAt(Number(k)) !== undefined ? q1(argAt(Number(k))!) : "")
+        i += sm[0].length
+        continue
+      }
+      out += c
+      i++
+    } else {
+      out += c
+      i++
+    }
+  }
+  return out
+}
+
+function recordAliases(a: string[], out: Parsed): void {
+  if (a[0] === "unalias") {
+    for (const w of a.slice(1)) {
+      if (w === "-a") out.aliases.clear()
+      else if (w !== "--" && !w.startsWith("-")) out.aliases.delete(w)
+    }
+    return
+  }
+  let dd = false
+  for (const w of a.slice(1)) {
+    if (!dd && w === "--") {
+      dd = true
+      continue
+    }
+    if (!dd && w.startsWith("-")) continue
+    const m = /^([A-Za-z_][A-Za-z0-9_.-]*)=([\s\S]*)$/.exec(w)
+    if (m) out.aliases.set(m[1], m[2])
+  }
 }
 
 // Option skipping shared by the wrappers. Returns the index of the first non-option word.
@@ -1433,6 +1621,31 @@ function emit(raw: string[], out: Parsed, depth: number, inScript = false): stri
     ) {
       out.opaque.push(`the command word ${a[0]} comes from a variable`)
     }
+    // Same-line alias expansion (`alias g=gh; g api ...`, `alias g='gh api'; g ...`), non-recursive per alias name.
+    if (!a[0].includes("/") && out.aliases.has(a[0])) {
+      const name = a[0]
+      const val = out.aliases.get(name)!
+      out.aliases.delete(name)
+      try {
+        const expanded = val + (a.length > 1 ? " " + a.slice(1).map(q1).join(" ") : "")
+        scan(expanded, out, depth + 1, inScript)
+      } finally {
+        out.aliases.set(name, val)
+      }
+      return null
+    }
+    // Same-line shell function call (`g() { gh "$@"; }; g api ...`), non-recursive per function name.
+    if (!a[0].includes("/") && out.funcs.has(a[0])) {
+      const name = a[0]
+      const body = out.funcs.get(name)!
+      out.funcs.delete(name)
+      try {
+        scan(substituteFuncArgs(body, a.slice(1)), out, depth + 1, inScript)
+      } finally {
+        out.funcs.set(name, body)
+      }
+      return null
+    }
     a[0] = base
     out.programs.push(a[0])
     const next = unwrap(a, out, depth)
@@ -1442,6 +1655,7 @@ function emit(raw: string[], out: Parsed, depth: number, inScript = false): stri
       out.inlineCmds.push(out.nest > 0)
       out.dirs.push(out.cwd)
       if (a[0] === "cd" || a[0] === "pushd" || a[0] === "popd") applyCd(a, out)
+      else if (a[0] === "alias" || a[0] === "unalias") recordAliases(a, out)
       return a
     }
     a = next
@@ -1473,6 +1687,8 @@ export function parse(line: string): Parsed {
     resolved: new Map(),
     arrays: new Map(),
     loops: new Map(),
+    aliases: new Map(),
+    funcs: new Map(),
   }
   try {
     // ${IFS} and $IFS are whitespace in practice: `rm${IFS}-rf${IFS}/x` is `rm -rf /x`.
