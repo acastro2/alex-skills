@@ -66,3 +66,7 @@ Record every write under `tracker.<key>.updates` with the date and change or com
 Follow "Writing the database board" in `references/pm-team-board.md` for board writes: find the row by Row ID, write approved cells, and read back. Send writes to `board.scratch_database_id` until Alex approves the real database, and never write board fields into a Jira description under `pm-board.md` hard rule 4.
 
 Follow `references/pm-wiki-pass.md` for page writes; `pm-board.md` hard rule 2 defines which wiki content may be written at all. For row comments, see the not-yet-tried note in `references/pm-team-board.md`.
+
+## 6. Weekly Slack message
+
+At the end of a weekly `--maintain` run, if `config.reports.changelog` has entries since the start of the week in `config.week`, run `desk/scripts/curator/render_changelog.py` with `--slack-since <week-start> --slack-kind weekly --page-url <newsletter.changelog.artifact_url> --out-slack <path>`. Run `python3 ../alex-voice/scripts/voice_check.py <path> --register comms` (from the skills root: `alex-voice/scripts/voice_check.py`), fix every blocker and length warning, and print the verified message in the final reply inside a fenced `markdown` block so Alex can paste it into `config.newsletter.slack_channel`. Never send it to Slack.

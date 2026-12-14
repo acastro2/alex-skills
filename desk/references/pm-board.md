@@ -64,6 +64,7 @@ Org names, URLs, and vocabulary must never land in this repo, so this skill hold
 | `artifacts` | Web artifact store settings for `--view` and `--newsletter` real runs (`create_tool`, `update_tool`, `visibility_preview`, `visibility_publish`, `retention`, `content_type`). Org IDs and URLs live only in the ledger |
 | `outlook` | Optional Graph draft settings for draft-only `scripts/curator/outlook_draft.py` (`tenant` domain or UUID; defaults to `"organizations"`). Never stored under `artifacts` |
 | `newsletter` | Publication settings for `--newsletter`: `name`, `audience`, `brand`, `cadence`, `artifact_tags`, `feedback_url` (see [pm-newsletter.md](pm-newsletter.md)) |
+| `newsletter.slack_channel` | Slack channel name Alex pastes changelog updates into, for example `#dev-tools` (never sent automatically) |
 | `spend` | Org-specific settings for `--spend`: `monorepo`, `projects`, `monorepo_features`, `brand`, `related_brief_url`, `actions`, and prose templates (see [pm-spend.md](pm-spend.md)) |
 | `evidence.team_facts` | The `desk weekly` facts file that already holds the team's PRs and tracker tickets |
 
