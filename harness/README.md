@@ -10,7 +10,7 @@ Design history lives in `docs/specs/harness-evolution.md`. Safety targets, invar
 Both Claude Code hooks and the OpenCode plugin translate host events into one `HarnessEvent` shape (`harness/src/types.ts`) and call `decide(event)` (`harness/src/core.ts`).
 Every call appends one hash-chained row to `~/.local/state/harness/ledger.db`.
 Agents use the `harness` MCP server (`harness/src/mcp/agent.ts`) for explicit actions such as creating worktrees, verifying diffs, requesting approvals, and messaging other sessions.
-A local background service (`harness-serve`) runs the dashboard on `127.0.0.1:4317` and executes 9 scheduled jobs.
+A local background service (`harness-serve`) runs the dashboard on `127.0.0.1:4317` and executes 10 scheduled jobs.
 
 ## 2. Architecture
 
@@ -37,18 +37,18 @@ flowchart LR
 | `harness/src/judgment.ts` | Typed Jev judgment wrapper used by approval gates, `wrap_up`, and `stop-finish` |
 | `harness/src/manifest.ts` | Single list of Claude Code hooks and the OpenCode plugin entry |
 | `harness/src/install.ts` | Writes Claude Code `settings.json` hooks and OpenCode plugin shim from `manifest.ts` |
-| `harness/src/cli.ts` | Terminal CLI for `harness requests`, `harness approve <sha8>` (TTY + Touch ID), `harness open [--hours N] [--dry-run]`, and `harness transfer <prepare|stage|release|activate|cancel> ...` |
+| `harness/src/cli.ts` | Terminal CLI for `harness requests`, `harness approve <sha8>` (TTY + Touch ID), `harness open [--hours N] [--dry-run]`, and `harness transfer <prepare|stage|release|activate|cancel|lease-status|renew|reclaim> ...` |
 | `harness/src/open/chats.ts` | Opens in-progress OpenCode root chats as Rex tabs in `opencode-chats`, sorted by roster status (waiting first) |
 | `harness/guard-lite.ts` | Pure fail-closed fallback guard for `tool.before` when the core fails or locks |
 | `harness/src/adapters/` | `claude.ts`, `opencode-plugin.ts`, and `normalize.ts` |
 | `harness/src/shell/` | Structural shell parser (`parse.ts`), rule checks (`rules.ts`), path matching (`paths.ts`), context (`ctx.ts`) |
 | `harness/src/policies/` | Policy modules for guards, stops, workers, prompts, cgroups, janitor, wrap-up, and inter-agent messages |
-| `harness/src/ledger/` | SQLite open/migrate (`db.ts`), hash-chained `journal.ts`, `registry.ts`, `authority.ts`, `integrity.ts`, `killaudit.ts`, `ulid.ts`, and migrations `001` to `017` |
+| `harness/src/ledger/` | SQLite open/migrate (`db.ts`), hash-chained `journal.ts`, `registry.ts`, `authority.ts`, `integrity.ts`, `killaudit.ts`, `ulid.ts`, and migrations `001` to `018` |
 | `harness/src/mcp/` | Stdio MCP server (`agent.ts`), fixed ledger reports (`query.ts`), `roster.ts`, and approval offers (`confirm.ts`) |
 | `harness/src/proof/` | `verify.ts`, `run-verify.ts`, `bundle.ts`, `gate.ts`, `apply.ts`, and `config-apply.ts`. During worker verify, `verify.ts` restores base test files and drops undeclared test files added at head unless listed in `TESTS-CHANGED`. A green worker verdict (except `docs only`) ends with a `Next:` line that tells the parent to spawn the read-only `verifier` agent (`~/.config/opencode/agents/verifier.md`) with only the OBJECTIVE, ACCEPTANCE and worktree path; `wrap_up` enforces this as a gate unless `no_verifier_reason` is given. |
 | `harness/src/worktree/` | `lifecycle.ts` (`worktree_new`, `workstream_update`, `keep_process`, `land`), `command.ts` (`approve_command`), `merge.ts`, `handoff.ts` |
 | `harness/src/waker/` | `waker.ts`, `conflicts.ts`, and `deliver.ts` (OpenCode synthetic wake + Claude inbox) |
-| `harness/src/jobs/` | Scheduler (`jobs.ts`) and job modules (`sweep.ts`, `canary.ts`, `miner.ts`, `gate-report.ts`, `cost.ts`) |
+| `harness/src/jobs/` | Scheduler (`jobs.ts`) and job modules (`sweep.ts`, `lease.ts`, `canary.ts`, `miner.ts`, `gate-report.ts`, `cost.ts`) |
 | `harness/src/serve/` | HTTP/HTTPS dashboard server (`main.ts`, `server.ts`, `auth.ts`, `actions.ts`, `snapshot.ts`, `resources.ts`, `tls.ts`, `db.ts`) |
 | `harness/src/cost/` | Token usage reader (`usage.ts`) and model price table loader (`price.ts`) |
 | `harness/src/eval/` | `guard.ts` (safety eval), `replay.ts` (decision diff), `corpus.ts`, `score.ts`, `daily.ts`, `destructive.ts` |
@@ -154,6 +154,7 @@ Migrations are forward-only SQL files in `harness/src/ledger/migrations/`:
 | `007_token_target.sql` | Adds `tokens.target` for scoped grants |
 | `008_non_journal_indexes.sql` | Keeps `journal` fixed at 7 indexes (including primary/unique) and adds 5 non-journal indexes (`bundles_head_sha`, `workers_parent`, `worktrees_session_state`, `workstreams_owner_updated`, `workstream_steps_ws_pos`) |
 | `017_den_transfer.sql` | Adds `transfers_source`, `transfers_stage`, and `transfer_freezes` for per-session transfer between independent Den VM ledgers, including local transfer signing keys, destination challenges, and the bound release confirmation |
+| `018_den_lease.sql` | Adds `transfer_leases` with one 15-minute ownership lease per activated destination session, its current epoch, expiry time, and renewal/reclaim timestamps |
 
 `sweepTick()` (`harness/src/jobs/sweep.ts`) runs `PRAGMA analysis_limit = 1000; PRAGMA optimize;` every 30 minutes to keep query planner stats current without blocking hooks.
 
@@ -177,7 +178,7 @@ On every `list_tools` and `call_tool` request, `liveTools()` resolves `~/.local/
 | `harness_apply` | Applies an approved harness commit to `applied/<sha>`, flips `current`, and restarts `harness-serve` |
 | `config_request` | Validates and journals a unified diff for live `~/.config/opencode` or `~/.claude` config |
 | `config_apply` | Applies an approved config diff, commits, and pushes to `origin HEAD:main` |
-| `jobs_status` | Lists all 9 scheduled jobs with schedule, `last_run_at`, and `last_result` |
+| `jobs_status` | Lists all 10 scheduled jobs with schedule, `last_run_at`, and `last_result` |
 | `job_run_now` | Journals a `job.requested` row so `harness-serve` runs that job within ~10 s |
 | `approve_command` | Runs a shell-denied `gh` command or force git branch/worktree delete after Alex approves, or deletes a dangling symlink under `$HOME` via `rm <abs-path>` with no tap |
 | `wrap_up` | Verifies production proof and committed docs, closes workstreams, and records `session.wrapup` |
@@ -207,7 +208,7 @@ On every `list_tools` and `call_tool` request, `liveTools()` resolves `~/.local/
 When `harness-tls` has issued a `mkcert` cert under `~/.config/harness/tls/`, the server runs HTTPS.
 The UI (`harness/ui/app/` and `harness/ui/office/`) streams snapshots over SSE (`/api/events`) and exposes authenticated read/action endpoints (`/api/snapshot`, `/api/journal`, `/api/approvals`, `/api/action/<name>`). Working views: Inbox, Approvals (`#/approvals` — read-only history of approved, declined, and auto-approved decisions with reasons), Sessions, Worktrees, Proof bundles, Rules, Journal, Changes, Jobs, and Machine. High-risk actions require a fresh passkey tap.
 
-`startJobs()` (`harness/src/jobs/jobs.ts`) runs 9 built-in cron jobs (local timezone) and polls every 10 s for `job_run_now` requests and missed-schedule catch-up:
+`startJobs()` (`harness/src/jobs/jobs.ts`) runs 10 built-in cron jobs (local timezone) and polls every 10 s for `job_run_now` requests and missed-schedule catch-up:
 
 | Job | Schedule | Purpose |
 | --- | --- | --- |
@@ -215,6 +216,7 @@ The UI (`harness/ui/app/` and `harness/ui/office/`) streams snapshots over SSE (
 | `waker` | `*/2 * * * *` | Polls open watches (PR merges, stalls, conflicts) and wakes owning sessions |
 | `janitor` | `*/2 * * * *` | Kills runaway or orphaned test/build/dev processes |
 | `sweep` | `*/30 * * * *` | Closes sessions idle `>= 6` h, removes clean pushed orphan worktrees, and runs `PRAGMA optimize` |
+| `lease` | `*/5 * * * *` | Renews current unexpired unfrozen Den destination leases; marks overdue leases expired without reviving them |
 | `correction-miner` | `0 9 * * 1` | Mines weekly `correction` journal rows for repeated agent mistakes |
 | `canary` | `0 10 * * 1` | Runs bypass probes against the active guard rules and checks model routing |
 | `gate-report` | `0 18 * * 5` | Writes weekly gate stats, 72 h GitHub outcomes, and nudge rate to `$HARNESS_STATE_DIR/reports/gate-YYYY-MM-DD.md` |
@@ -225,7 +227,7 @@ The UI (`harness/ui/app/` and `harness/ui/office/`) streams snapshots over SSE (
 
 | Entry point | Purpose |
 | --- | --- |
-| `harness/bin/harness` | Runs `harness/src/cli.ts`: `harness requests` (read-only), `harness approve <sha8>` (requires `/dev/tty`, typed digest, and Touch ID on macOS), `harness open [--hours N] [--dry-run]` (opens in-progress OpenCode chats as Rex tabs, waiting first; no TTY needed), and `harness transfer <prepare|stage|release|activate|cancel> ...` (prints clean JSON to stdout) |
+| `harness/bin/harness` | Runs `harness/src/cli.ts`: `harness requests` (read-only), `harness approve <sha8>` (requires `/dev/tty`, typed digest, and Touch ID on macOS), `harness open [--hours N] [--dry-run]` (opens in-progress OpenCode chats as Rex tabs, waiting first; no TTY needed), and `harness transfer <prepare|stage|release|activate|cancel|lease-status|renew|reclaim> ...` (prints clean JSON to stdout) |
 | `harness/bin/harness-rollback` | Out-of-band rollback to the previous verified `applied/<sha>` tree without depending on installed hooks |
 | `harness/bin/harness-service` | Installs, uninstalls, or checks the `harness-serve` user service (`systemd --user` on Linux, LaunchAgent on macOS) |
 | `harness/bin/harness-serve-run` | Execs `bun` against `~/.local/state/harness/current/harness/src/serve/main.ts` so `harness_apply` takes effect on restart |
@@ -320,8 +322,12 @@ sequenceDiagram
 
 - `prepare` requires an existing source session, selects the source session's single owned active worktree (refusing if it owns multiple), and builds a portable payload with only `title`, `objective`, and `steps`. It refuses when the source has an active worker, mints a transfer-specific Ed25519 signing key (private key stays on the source ledger), and stores a fresh random preimage locally with its hash commitment.
 - `stage` reserves only a fresh new-session with no prior history or owner. A pending fresh import stays frozen even when the prepare is refused; an existing unrelated session is rejected without being frozen. One transfer ID per target is allowed. Stage returns a signed, persistent destination challenge bound to that ledger's random challenge and destination key, even when two destinations stage the same prepare with the same target session id.
-- `release` requires the stage JSON on stdin and verifies it against the source commitment and verification key. The first valid stage binds the irreversible release to exactly one confirmation; a repeat call with the same confirmation returns the identical signed receipt, and another confirmation is rejected. `cancel` reopens the source only before release; the destination stays frozen.
-- `activate` requires the matching destination freeze for the transfer, checks the receipt signature with the transfer verification key stored at stage, requires the receipt destination key and challenge to match the local staged identity and commitment, restores the workstream, steps, and target worktree row on the target ledger, and unfreezes only the activated target session.
-- `runTransfer(args, input)` in `harness/src/transfer.ts` is the programmatic entry point. Enforcement runs through `decide()` in `harness/src/core.ts` via `transfer_freezes` checks in `harness/src/policies/transfer.ts`, independent of the kill switch. The CLI validates argument counts, rejects malformed input, and bounds stdin to 256 KiB.
+- `release` requires the stage JSON on stdin and verifies it against the source commitment and verification key. The first valid stage binds the irreversible release to exactly one confirmation only while the source lease is transferable; a repeat call with the same confirmation returns the identical signed receipt even after lease expiry, and another confirmation is rejected. `cancel` reopens the source only before release without activating an expired owner; the destination stays frozen.
+- `activate` requires the matching destination freeze for the transfer, checks the receipt signature with the transfer verification key stored at stage, requires the receipt destination key and challenge to match the local staged identity and commitment, restores the workstream, steps, and target worktree row on the target ledger, unfreezes only the activated target session, and creates its 900 s ownership lease with a fresh random epoch on `transfer_leases` (`018_den_lease.sql`).
+- Lease commands print JSON `{state, epoch, expiresAt}` (`expiresAt` is Unix ms): `lease-status <session>`, `renew <session> <epoch>`, and `reclaim <session> <epoch>`. `lease-status` reports `active` only for the current unexpired unfrozen destination owner, `expired` for a row that is timed out or no longer the current owner (such as an earlier source after an onward move), and `none` only when no row exists. Renew extends an unexpired current lease to `now + 900000` ms and rejects stale epochs, frozen/released sources, and late renewal at or after expiry. Reclaim works only on the exact current destination at its stored epoch after expiry, and atomically rotates the epoch into a fresh 900 s lease. Local sessions with no lease row are never touched.
+- Expiry blocks prompts and tools through `transferFreeze` in `harness/src/policies/transfer.ts`, and blocks `prepare` and the first `release` on the expired session. Cancel of a prepared transfer and a same-confirmation release retry stay allowed without reactivating the expired owner. The `lease` job in `harness/src/jobs/lease.ts` runs every 5 minutes through `startJobs()` / `harness-serve` (`*/5 * * * *`) and renews only current unexpired unfrozen destination leases. It marks overdue leases expired and never revives an expired owner.
+- Prior freeze rules are preserved: `prepare` freezes the source, `stage` freezes a pending destination, `release` keeps the source frozen, and `cancel` reopens the source only before release. After an onward move or release, old sources and old epochs cannot renew, reclaim, or reopen.
+- Recovery limits: leases are enforced only in each VM's own ledger with that VM's local clock. There is no offline global failover, no cross-VM lease arbitration, and no heartbeat or fencing token outside the ledger. If the owner VM is unavailable, another VM cannot reclaim its session because it has no matching lease row or epoch. If an owner is unreachable, the session stays blocked locally at expiry; recovery needs access to that destination ledger to reclaim the exact expired epoch (or an operator decision to stage a fresh transfer). An expired owner is not killed, and tools it started before expiry may still run. No two VMs coordinate clocks, so clock skew shifts the local expiry boundary.
+- `runTransfer(args, input)` in `harness/src/transfer.ts` is the programmatic entry point. Enforcement runs through `decide()` in `harness/src/core.ts` via `transfer_freezes` and expired `transfer_leases` checks in `harness/src/policies/transfer.ts`, independent of the kill switch. The CLI validates argument counts, rejects malformed input, and bounds stdin to 256 KiB.
 
-Targeted test: `cd harness && bun test tests/den-transfer.test.ts`.
+Targeted tests: `cd harness && bun test tests/den-transfer.test.ts tests/den-lease.test.ts tests/ledger.test.ts`.

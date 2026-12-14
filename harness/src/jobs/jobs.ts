@@ -6,6 +6,7 @@ import { janitorTick } from "../policies/janitor.ts"
 import { runCanary } from "./canary.ts"
 import { runCostDaily, runCostWeekly } from "./cost.ts"
 import { runGateReport } from "./gate-report.ts"
+import { leaseRenewTick } from "./lease.ts"
 import { runMiner } from "./miner.ts"
 import { sweepTick } from "./sweep.ts"
 
@@ -100,6 +101,14 @@ export function builtinJobs(db: Database): JobDef[] {
       run: async () => {
         const r = sweepTick(db, Date.now())
         return `ok: closed ${r.closed.length} idle session(s), removed ${r.removed.length + r.gone.length} worktree(s), kept ${r.kept.length}`
+      },
+    },
+    {
+      name: "lease",
+      schedule: "*/5 * * * *",
+      run: async () => {
+        const r = leaseRenewTick(db, Date.now())
+        return `ok: renewed ${r.renewed.length} lease(s), expired ${r.expired.length}`
       },
     },
     { name: "correction-miner", schedule: "0 9 * * 1", run: () => runMiner(db) }, // D57
