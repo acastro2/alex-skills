@@ -79,7 +79,8 @@ export interface ApprovalsQuery {
 }
 
 const DEFAULT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-const SKIP_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
+const SKIP_WINDOW_MS = 120_000;
+const ASKED_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 const AUTO_PAIR_LOOKBACK_MS = 15_000;
 const MAX_LIMIT = 2000;
 const DEFAULT_LIMIT = 500;
@@ -111,11 +112,8 @@ const EVENTS = [
   "command.declined",
   "elicit.declined",
   "merge.auto",
-  "merge.auto_skipped",
   "deploy.auto",
-  "deploy.auto_skipped",
   "cleanup.auto",
-  "cleanup.auto_skipped",
   "question.answered",
   "harness.apply",
   "config.apply",
@@ -264,6 +262,49 @@ function extractWhatFromText(text: string | null): string | null {
     if (m && m[1].trim()) return m[1].trim();
   }
   return null;
+}
+
+/** Extract repo / PR / run_id strictly from structured command text and structured event fields (never free message text). */
+function parseCommandMeta(
+  command: string | null,
+  data?: JsonObj,
+): {
+  repo: string | null;
+  pr: number | null;
+  run_id: number | null;
+} {
+  let repo = data ? validRepo(str(data.repo)) : null;
+  let pr = data ? num(data.pr) : null;
+  let run_id = data ? num(data.run_id) : null;
+  const c = command ?? "";
+  if (!repo && c) {
+    const rFlag = c.match(/(?:-R|--repo)\s+([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/);
+    if (rFlag) repo = validRepo(rFlag[1]);
+  }
+  if (!repo && c) {
+    const apiRepo = c.match(/repos\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\//);
+    if (apiRepo) repo = validRepo(apiRepo[1]);
+  }
+  if (!repo && c) {
+    const urlRepo = c.match(/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d+)/);
+    if (urlRepo) {
+      repo = validRepo(urlRepo[1]);
+      if (pr === null) pr = Number(urlRepo[2]);
+    }
+  }
+  if (pr === null && c) {
+    const m = c.match(/\bgh\s+pr\s+(?:merge|review|close|reopen|edit|comment)\s+(?:(?:-R|--repo)\s+\S+\s+)?(\d+)\b/);
+    if (m) pr = Number(m[1]);
+    else {
+      const apiPr = c.match(/\/pulls\/(\d+)(?:\/merge)?\b/);
+      if (apiPr) pr = Number(apiPr[1]);
+    }
+  }
+  if (run_id === null && c) {
+    const m = c.match(/actions\/runs\/(\d{6,})\b/i);
+    if (m) run_id = Number(m[1]);
+  }
+  return { repo, pr, run_id };
 }
 
 function parseRepoPrRun(
@@ -608,8 +649,6 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
       if (p.data.auto === true && p.row.time >= since) approvedAuto.push(p);
     } else if (ev === "merge.auto" || ev === "deploy.auto" || ev === "cleanup.auto") {
       autoEvents.push(p);
-    } else if (ev === "merge.auto_skipped" || ev === "deploy.auto_skipped" || ev === "cleanup.auto_skipped") {
-      addSkip(p);
     } else if (ev === "command.done" || ev === "command.failed") {
       if (sid) {
         const list = doneOrFailBySession.get(sid) ?? [];
@@ -626,16 +665,18 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     }
   }
 
-  // Batched indexed lookup of missing grant.offer rows (no time window) so grants whose
-  // offer preceded `since` by hours/days still resolve their offer, why, and anchor time.
+  // Batched indexed lookup of ALL grant.offer rows for active sessions (no time window) so:
+  // 1) grants whose offer preceded `since` resolve by offer_id, and
+  // 2) skip->first-offer pairing sees every offer in the session regardless of `since`.
   const neededOfferIds = new Set<string>();
   const offerLookupSessions = new Set<string>();
   for (const g of grants) {
     const oid = str(g.data.offer_id);
-    if (oid && !offersById.has(oid)) {
-      neededOfferIds.add(oid);
-      if (g.row.session_id) offerLookupSessions.add(g.row.session_id);
-    }
+    if (oid && !offersById.has(oid)) neededOfferIds.add(oid);
+    if (g.row.session_id) offerLookupSessions.add(g.row.session_id);
+  }
+  for (const d of explicitDeclines) {
+    if (d.row.session_id) offerLookupSessions.add(d.row.session_id);
   }
   for (const ans of declinedQuestionOffers) {
     if (ans.row.session_id) offerLookupSessions.add(ans.row.session_id);
@@ -673,7 +714,12 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     for (const list of offersBySession.values()) list.sort((a, b) => a.row.seq - b.row.seq);
   }
 
-  // Batched indexed lookup of question.asked for declined question.answered rows (full question text).
+  // Batched indexed lookup of question.asked (and recent grants) for declined question.answered rows.
+  const grantedOfferIds = new Set<string>();
+  for (const g of grants) {
+    const oid = str(g.data.offer_id);
+    if (oid) grantedOfferIds.add(oid);
+  }
   const askedBySession = new Map<string, Parsed[]>();
   const declineSessions = new Set<string>();
   let minDeclineTime = Number.POSITIVE_INFINITY;
@@ -682,7 +728,7 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     if (ans.row.time < minDeclineTime) minDeclineTime = ans.row.time;
   }
   if (declineSessions.size > 0) {
-    const askedMin = Math.max(0, minDeclineTime - SKIP_LOOKBACK_MS);
+    const askedMin = Math.max(0, minDeclineTime - ASKED_LOOKBACK_MS);
     const askedRows = queryBatched([...declineSessions], (chunk) => {
       const ph = chunk.map(() => "?").join(",");
       return db
@@ -701,29 +747,70 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
       list.push({ row, data: parseJson(row.data_json) });
       askedBySession.set(sid, list);
     }
+    // Also record any offer_id granted before `since` in declineSessions so declined offers never claim an already-granted offer.
+    const preGrantRows = queryBatched([...declineSessions], (chunk) => {
+      const ph = chunk.map(() => "?").join(",");
+      return db
+        .query(
+          `SELECT data_json
+           FROM journal
+           WHERE session_id IN (${ph}) AND event = 'grant' AND time >= ? AND time <= ?`,
+        )
+        .all(...chunk, Math.max(0, minDeclineTime - 10 * 60_000), now) as { data_json: string | null }[];
+    });
+    for (const r of preGrantRows) {
+      const oid = str(parseJson(r.data_json).offer_id);
+      if (oid) grantedOfferIds.add(oid);
+    }
   }
 
-  // Batched indexed lookup of *.auto_skipped bounded to 7 days before the earliest offer/anchor time
-  // (NOT before `since`), so asked_after_skip is identical regardless of which `since` was requested.
+  // Pre-match declined question offers to their preceding ungranted grant.offer so we know their exact offer time range.
+  const matchedOfferByDeclineSeq = new Map<number, Parsed>();
+  const claimedDeclineOfferIds = new Set<string>();
+  for (const ans of declinedQuestionOffers) {
+    const sid = ans.row.session_id;
+    const offers = sid ? offersBySession.get(sid) : undefined;
+    if (!offers?.length) continue;
+    for (let i = offers.length - 1; i >= 0; i--) {
+      const o = offers[i];
+      if (o.row.seq >= ans.row.seq) continue;
+      const oid = str(o.data.offer_id);
+      if (oid && (grantedOfferIds.has(oid) || claimedDeclineOfferIds.has(oid))) continue;
+      const dt = ans.row.time - o.row.time;
+      if (dt >= 0 && dt <= 10 * 60_000) {
+        matchedOfferByDeclineSeq.set(ans.row.seq, o);
+        if (oid) claimedDeclineOfferIds.add(oid);
+        break;
+      }
+    }
+  }
+
+  // Load candidate merge/deploy skips strictly by the offers' own time ranges [minOfferTime - 120s, maxOfferTime],
+  // never bounded by `since`.
   const skipSessions = new Set<string>();
-  let minAnchorTime = Number.POSITIVE_INFINITY;
+  let minSkipAnchor = Number.POSITIVE_INFINITY;
+  let maxSkipAnchor = Number.NEGATIVE_INFINITY;
+  const noteAnchor = (sid: string | null, t: number) => {
+    if (!sid) return;
+    skipSessions.add(sid);
+    if (t < minSkipAnchor) minSkipAnchor = t;
+    if (t > maxSkipAnchor) maxSkipAnchor = t;
+  };
   for (const g of grants) {
-    if (g.row.session_id) skipSessions.add(g.row.session_id);
     const oid = str(g.data.offer_id);
     const offer = oid ? offersById.get(oid) : undefined;
-    const t = offer?.row.time ?? g.row.time;
-    if (t < minAnchorTime) minAnchorTime = t;
+    noteAnchor(g.row.session_id, offer?.row.time ?? g.row.time);
   }
   for (const d of explicitDeclines) {
-    if (d.row.session_id) skipSessions.add(d.row.session_id);
-    if (d.row.time < minAnchorTime) minAnchorTime = d.row.time;
+    noteAnchor(d.row.session_id, d.row.time);
   }
   for (const ans of declinedQuestionOffers) {
-    if (ans.row.session_id) skipSessions.add(ans.row.session_id);
-    if (ans.row.time < minAnchorTime) minAnchorTime = ans.row.time;
+    const offer = matchedOfferByDeclineSeq.get(ans.row.seq);
+    noteAnchor(ans.row.session_id, offer?.row.time ?? ans.row.time);
   }
-  if (skipSessions.size > 0 && Number.isFinite(minAnchorTime)) {
-    const skipFrom = Math.max(0, minAnchorTime - SKIP_LOOKBACK_MS);
+  if (skipSessions.size > 0 && Number.isFinite(minSkipAnchor) && Number.isFinite(maxSkipAnchor)) {
+    const skipFrom = Math.max(0, minSkipAnchor - SKIP_WINDOW_MS);
+    const skipTo = maxSkipAnchor;
     const fetchedSkips = queryBatched([...skipSessions], (chunk) => {
       const ph = chunk.map(() => "?").join(",");
       return db
@@ -731,49 +818,96 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
           `SELECT seq, session_id, time, event, outcome, reason, prompt_text, data_json
            FROM journal
            WHERE session_id IN (${ph})
-             AND event IN ('merge.auto_skipped', 'deploy.auto_skipped', 'cleanup.auto_skipped')
+             AND event IN ('merge.auto_skipped', 'deploy.auto_skipped')
              AND time >= ? AND time <= ?
            ORDER BY seq ASC`,
         )
-        .all(...chunk, skipFrom, now) as RawRow[];
+        .all(...chunk, skipFrom, skipTo) as RawRow[];
     });
     for (const row of fetchedSkips) addSkip({ row, data: parseJson(row.data_json) });
     for (const list of skipEventsBySession.values()) list.sort((a, b) => a.row.seq - b.row.seq);
   }
 
-  const usedAutoEventSeqs = new Set<number>();
-  const usedDoneSeqs = new Set<number>();
-  const grantedOfferIds = new Set<string>();
+  function offerStructMeta(o: Parsed): { kind: ApprovalKind; repo: string | null; pr: number | null; run_id: number | null } {
+    const target = str(o.data.target);
+    const cmd = stripCmdTarget(target);
+    // Classify kind and extract pr/run_id ONLY from the structured command/target, never free message text.
+    const kind = classifyKind(cmd, str(o.data.kind), null, target, null);
+    const m = parseCommandMeta(cmd, o.data);
+    return { kind, ...m };
+  }
 
-  function findSkip(
+  function skipMatchesTarget(
+    s: Parsed,
+    targetTime: number,
+    targetKind: ApprovalKind,
+    targetMeta: { repo: string | null; pr: number | null; run_id: number | null },
+  ): boolean {
+    if (s.row.time > targetTime || targetTime - s.row.time > SKIP_WINDOW_MS) return false;
+    const sRepo = validRepo(str(s.data.repo));
+    if (s.row.event === "merge.auto_skipped") {
+      if (targetKind !== "merge") return false;
+      const sPr = num(s.data.pr);
+      if (sPr === null || targetMeta.pr === null || sPr !== targetMeta.pr) return false;
+      if (targetMeta.repo && sRepo && targetMeta.repo !== sRepo && !sRepo.endsWith(`/${shortRepo(targetMeta.repo)}`)) return false;
+      return true;
+    }
+    if (s.row.event === "deploy.auto_skipped") {
+      if (targetKind !== "deploy") return false;
+      const sRun = num(s.data.run_id);
+      if (sRun === null || targetMeta.run_id === null || sRun !== targetMeta.run_id) return false;
+      if (targetMeta.repo && sRepo && targetMeta.repo !== sRepo && !sRepo.endsWith(`/${shortRepo(targetMeta.repo)}`)) return false;
+      return true;
+    }
+    return false;
+  }
+
+  // Pair each skip with at most one offer: the FIRST matching offer after it in the same session.
+  const skipByOfferSeq = new Map<number, Parsed>();
+  const claimedSkipSeqs = new Set<number>();
+  for (const [sid, skips] of skipEventsBySession) {
+    const offers = offersBySession.get(sid);
+    if (!offers?.length) continue;
+    const metas = offers.map(offerStructMeta);
+    for (const s of skips) {
+      for (let i = 0; i < offers.length; i++) {
+        const o = offers[i];
+        if (o.row.time < s.row.time) continue;
+        if (o.row.time - s.row.time > SKIP_WINDOW_MS) break;
+        if (skipMatchesTarget(s, o.row.time, metas[i].kind, metas[i])) {
+          skipByOfferSeq.set(o.row.seq, s);
+          claimedSkipSeqs.add(s.row.seq);
+          break;
+        }
+      }
+    }
+  }
+
+  function findUnclaimedSkipForDecline(
     sid: string | null,
-    beforeTime: number,
+    declineTime: number,
     kind: ApprovalKind,
-    meta: { repo: string | null; pr: number | null; run_id: number | null },
+    cmdMeta: { repo: string | null; pr: number | null; run_id: number | null },
   ): Parsed | null {
-    if (!sid) return null;
+    if (!sid || (kind !== "merge" && kind !== "deploy")) return null;
     const list = skipEventsBySession.get(sid);
     if (!list) return null;
     for (let i = list.length - 1; i >= 0; i--) {
       const s = list[i];
-      const dt = beforeTime - s.row.time;
-      if (dt < -2000) continue;
-      if (dt > SKIP_LOOKBACK_MS) break;
-      const sPr = num(s.data.pr);
-      const sRun = num(s.data.run_id);
-      const sRepo = validRepo(str(s.data.repo));
-      const prMatches = meta.pr !== null && sPr !== null && meta.pr === sPr;
-      const runMatches = meta.run_id !== null && sRun !== null && meta.run_id === sRun;
-      if (s.row.event === "merge.auto_skipped" && kind !== "merge" && !prMatches) continue;
-      if (s.row.event === "deploy.auto_skipped" && kind !== "deploy" && !runMatches) continue;
-      if (s.row.event === "cleanup.auto_skipped" && kind !== "cleanup") continue;
-      if (meta.pr !== null && sPr !== null && meta.pr !== sPr) continue;
-      if (meta.run_id !== null && sRun !== null && meta.run_id !== sRun) continue;
-      if (meta.repo && sRepo && meta.repo !== sRepo && !sRepo.endsWith(`/${shortRepo(meta.repo)}`)) continue;
-      return s;
+      if (claimedSkipSeqs.has(s.row.seq)) continue;
+      if (s.row.time > declineTime) continue;
+      if (declineTime - s.row.time > SKIP_WINDOW_MS) break;
+      if (skipMatchesTarget(s, declineTime, kind, cmdMeta)) {
+        claimedSkipSeqs.add(s.row.seq);
+        return s;
+      }
     }
     return null;
   }
+
+  const usedAutoEventSeqs = new Set<number>();
+  const usedDoneSeqs = new Set<number>();
+  const usedOfferSkipSeqs = new Set<number>();
 
   function findDoneOrFail(sid: string | null, afterSeq: number, afterTime: number, command: string | null): Parsed | null {
     if (!sid) return null;
@@ -823,8 +957,13 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     const requestId = str(g.data.request_id) ?? str(offer?.data.request_id);
     const applied = requestId ? applyByRequest.get(requestId) ?? null : null;
 
-    const target = str(g.data.target) ?? str(offer?.data.target);
-    const command = str(approved?.data.command) ?? stripCmdTarget(target);
+    const target = str(offer?.data.target) ?? str(g.data.target);
+    const offerCmd = stripCmdTarget(str(offer?.data.target));
+    const approvedCmd = str(approved?.data.command);
+    const command =
+      approvedCmd && !approvedCmd.includes("[redacted]")
+        ? approvedCmd
+        : offerCmd ?? approvedCmd ?? stripCmdTarget(str(g.data.target));
     const offerQuestion = str(offer?.data.question);
     const approvedMsg = str(approved?.data.message);
     const message = offerQuestion ?? approvedMsg;
@@ -834,9 +973,11 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     const whatText = extractWhatFromText(message);
     const why = str(approved?.data.reason) ?? extractWhyFromText(offerQuestion) ?? extractWhyFromText(approvedMsg) ?? str(g.row.reason);
 
-    const anchorTime = offer?.row.time ?? g.row.time;
-    const skip = findSkip(g.row.session_id, anchorTime, kind, meta);
-    const skipCode = str(skip?.data.reason) ?? offerQuestion?.match(/AUTO:\s*skipped\s*[—-]\s*([a-z0-9_]+)/i)?.[1] ?? null;
+    const rawSkip =
+      offer && (kind === "merge" || kind === "deploy") ? skipByOfferSeq.get(offer.row.seq) ?? null : null;
+    const skip = rawSkip && !usedOfferSkipSeqs.has(rawSkip.row.seq) ? rawSkip : null;
+    if (skip) usedOfferSkipSeqs.add(skip.row.seq);
+    const skipCode = str(skip?.data.reason);
     const jevP = num(skip?.data.p);
 
     const done = approved
@@ -864,7 +1005,7 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
       why,
       auto_reason: formatSkipLead(skipCode, jevP),
       auto_code: skipCode,
-      asked_after_skip: Boolean(skip || skipCode),
+      asked_after_skip: Boolean(skip),
       jev_p: jevP,
       jev_complete: num(skip?.data.complete),
       jev_factors: parseFactors(skip?.data.factors),
@@ -1016,8 +1157,8 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     const message = str(d.data.message);
     const meta = parseRepoPrRun(command, message, d.data, sessionRepoOf(d.row.session_id));
     const kind = classifyKind(command, d.data.action === "harness-apply" ? "harness" : null, null, str(d.data.target), message);
-    const skip = findSkip(d.row.session_id, d.row.time, kind, meta);
-    const skipCode = str(skip?.data.reason) ?? message?.match(/AUTO:\s*skipped\s*[—-]\s*([a-z0-9_]+)/i)?.[1] ?? null;
+    const skip = findUnclaimedSkipForDecline(d.row.session_id, d.row.time, kind, parseCommandMeta(command, d.data));
+    const skipCode = str(skip?.data.reason);
     const jevP = num(skip?.data.p);
 
     const summary = buildSummary(kind, command, str(d.data.target), extractWhatFromText(message), {
@@ -1039,7 +1180,7 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
       why: extractWhyFromText(message) ?? str(d.row.reason),
       auto_reason: formatSkipLead(skipCode, jevP),
       auto_code: skipCode,
-      asked_after_skip: Boolean(skip || skipCode),
+      asked_after_skip: Boolean(skip),
       jev_p: jevP,
       jev_complete: num(skip?.data.complete),
       jev_factors: parseFactors(skip?.data.factors),
@@ -1063,21 +1204,7 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
   for (const ans of declinedQuestionOffers) {
     if (ans.row.time < since) continue;
     const sid = ans.row.session_id;
-    const offers = sid ? offersBySession.get(sid) : undefined;
-    let matchedOffer: Parsed | null = null;
-    if (offers?.length) {
-      for (let i = offers.length - 1; i >= 0; i--) {
-        const o = offers[i];
-        const oid = str(o.data.offer_id);
-        if (oid && grantedOfferIds.has(oid)) continue;
-        const dt = ans.row.time - o.row.time;
-        if (dt >= 0 && dt <= 10 * 60_000) {
-          matchedOffer = o;
-          if (oid) grantedOfferIds.add(oid);
-          break;
-        }
-      }
-    }
+    const matchedOffer = matchedOfferByDeclineSeq.get(ans.row.seq) ?? null;
 
     const argStr = str(ans.data.arg);
     let matchedAsked: Parsed | null = null;
@@ -1087,7 +1214,7 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
         const a = askedList[i];
         if (a.row.seq >= ans.row.seq) continue;
         const dt = ans.row.time - a.row.time;
-        if (dt < 0 || dt > SKIP_LOOKBACK_MS) continue;
+        if (dt < 0 || dt > ASKED_LOOKBACK_MS) continue;
         const aArg = str(a.data.arg);
         if (argStr && aArg && aArg.slice(0, 80) !== argStr.slice(0, 80)) continue;
         matchedAsked = a;
@@ -1104,8 +1231,11 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     const header = str(matchedOffer?.data.header) ?? argStr?.match(OFFER_HEADER_RE)?.[1] ?? null;
     const grantKind = str(matchedOffer?.data.kind) ?? (header === "Apply patch" || header === "Apply config" ? "harness" : null);
     const kind = classifyKind(command, grantKind, null, target, question);
-    const skip = findSkip(sid, matchedOffer?.row.time ?? matchedAsked?.row.time ?? ans.row.time, kind, meta);
-    const skipCode = str(skip?.data.reason) ?? question?.match(/AUTO:\s*skipped\s*[—-]\s*([a-z0-9_]+)/i)?.[1] ?? null;
+    const rawSkip =
+      matchedOffer && (kind === "merge" || kind === "deploy") ? skipByOfferSeq.get(matchedOffer.row.seq) ?? null : null;
+    const skip = rawSkip && !usedOfferSkipSeqs.has(rawSkip.row.seq) ? rawSkip : null;
+    if (skip) usedOfferSkipSeqs.add(skip.row.seq);
+    const skipCode = str(skip?.data.reason);
     const jevP = num(skip?.data.p);
 
     allRows.push({
@@ -1125,7 +1255,7 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
       why: extractWhyFromText(question),
       auto_reason: formatSkipLead(skipCode, jevP),
       auto_code: skipCode,
-      asked_after_skip: Boolean(skip || skipCode),
+      asked_after_skip: Boolean(skip),
       jev_p: jevP,
       jev_complete: num(skip?.data.complete),
       jev_factors: parseFactors(skip?.data.factors),
