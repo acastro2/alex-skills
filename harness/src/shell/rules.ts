@@ -779,7 +779,7 @@ function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
 
 // ---- github-delete ----
 // Alex 2026-12-13: deny dangerous GitHub DELETEs (denylist; other DELETE paths stay allowed) and route to approve_command.
-const GH_SEG = String.raw`(?:[\w.-]+|:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})`
+const GH_SEG = String.raw`(?:[\w.-]+|:[a-zA-Z_]\w*|\{(?:owner|repo|)\})`
 const GH_DEL_REPO = new RegExp(`^repos/${GH_SEG}/${GH_SEG}$`, "i")
 const GH_DEL_REPO_ID = /^repositories\/[^/]+(?:\/.*)?$/i
 const GH_DEL_REF = new RegExp(`^repos/${GH_SEG}/${GH_SEG}/git/refs/.+`, "i")
@@ -796,6 +796,10 @@ const DELETE_GRAPHQL_MUTATIONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bdeleteRepositoryRuleset\b/, "a ruleset"],
 ]
 const DELETE_GRAPHQL_ANY = /\b(?:deleteRepository|deleteRef|deleteBranchProtectionRule|deleteEnvironment|deleteRepositoryRuleset)\b/
+const DELETE_GRAPHQL_CALLS: ReadonlyArray<readonly [RegExp, string]> = DELETE_GRAPHQL_MUTATIONS.map(([re, what]) => [
+  new RegExp(`${re.source}\\s*[({]`),
+  what,
+])
 const HTTP_CLIENT_VAL_FLAGS = set(
   "-X", "--request", "--method",
   "-H", "--header",
@@ -812,18 +816,34 @@ const HTTP_CLIENT_VAL_FLAGS = set(
 )
 
 function dangerousGithubPathWhat(rawPath: string): string | null {
-  const noQuery = rawPath.split(/[?#]/)[0]
+  let noQuery = rawPath.split(/[?#]/)[0]
+  if (noQuery.includes("%")) {
+    try {
+      noQuery = decodeURIComponent(noQuery).split(/[?#]/)[0]
+    } catch {
+      return "a GitHub resource"
+    }
+  }
   const noLead = noQuery.replace(/^\//, "")
   if (
-    noQuery.includes("%") ||
     noLead.startsWith("/") ||
     noLead.includes("//") ||
-    /(?:^|\/)\.\.?(?:\/|$)/.test(noLead) ||
-    noLead.includes("{}")
+    /(?:^|\/)\.\.?(?:\/|$)/.test(noLead)
   ) {
     return "a GitHub resource"
   }
-  const clean = noLead.replace(/\/+$/, "")
+  const clean = noLead.replace(/^api\/v3\//i, "").replace(/\/+$/, "")
+  const withoutAllowedBraces = clean.replace(/\{(?:owner|repo|)\}/g, "")
+  if (withoutAllowedBraces.includes("{") || withoutAllowedBraces.includes("}")) {
+    return "a GitHub resource"
+  }
+  if (
+    clean === "{}" ||
+    /^repos\/[^/]+\/[^/]+\/\{\}(?:\/|$)/i.test(clean) ||
+    /^orgs\/[^/]+\/\{\}(?:\/|$)/i.test(clean)
+  ) {
+    return "a GitHub resource"
+  }
   if (GH_DEL_REPO_ID.test(clean)) return "a repository"
   if (GH_DEL_REPO.test(clean)) return "a repository"
   if (GH_DEL_REF.test(clean)) return "a git ref"
@@ -839,24 +859,122 @@ function isGithubGraphqlPath(rawPath: string): boolean {
     .split(/[?#]/)[0]
     .replace(/^https?:\/\/[^/\s]+(?:\/api\/v3)?\//i, "")
     .replace(/^\/+/, "")
+    .replace(/^api\/v3\//i, "")
     .replace(/\/+$/, "")
     .toLowerCase()
   return norm === "graphql" || norm === "api/graphql"
 }
 
-function hasOpaqueGraphqlQuery(val: string): boolean {
-  if (!val || val.startsWith("@") || val.includes("`") || /\\u/i.test(val)) return true
-  if (!val.includes("$")) return false
-  if (val.includes("$(")) return true
-  // Allow literal read-only GraphQL `query($var: Type) { ... }` where every `$var` is declared in the query header.
-  const m = /\bquery\b[^{]*\(([^)]*)\)\s*\{/.exec(val)
-  if (!m) return true
-  const declared = new Set([...m[1].matchAll(/\$([A-Za-z_]\w*)\s*:/g)].map((x) => x[1]))
-  if (!declared.size) return true
-  for (const u of val.matchAll(/\$\{?([A-Za-z_]\w*)\}?/g)) {
-    if (u[0].startsWith("${") || !declared.has(u[1])) return true
+function stripGraphqlStringsAndComments(q: string): string {
+  return q
+    .replace(/"""[\s\S]*?"""/g, '""')
+    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/#[^\n]*/g, "")
+}
+
+function graphqlDeleteMutationWhat(query: string): string | null {
+  const stripped = stripGraphqlStringsAndComments(query)
+  if (!/\bmutation\b/.test(stripped)) return null
+  for (const [re, what] of DELETE_GRAPHQL_CALLS) {
+    if (re.test(stripped)) return what
   }
-  return false
+  return null
+}
+
+function stripShellInterpolations(s: string): string {
+  let out = ""
+  for (let i = 0; i < s.length; ) {
+    if (s[i] === "$" && s[i + 1] === "(") {
+      let depth = 1
+      let j = i + 2
+      while (j < s.length && depth > 0) {
+        if (s[j] === "\\") j += 2
+        else if (s[j] === "(") {
+          depth++
+          j++
+        } else if (s[j] === ")") {
+          depth--
+          j++
+        } else j++
+      }
+      out += " "
+      i = j
+    } else if (s[i] === "$" && s[i + 1] === "{") {
+      const end = s.indexOf("}", i + 2)
+      out += " "
+      i = end < 0 ? s.length : end + 1
+    } else if (s[i] === "$") {
+      const m = /^\$[A-Za-z_]\w*/.exec(s.slice(i))
+      out += " "
+      i += m ? m[0].length : 1
+    } else if (s[i] === "`") {
+      let j = i + 1
+      while (j < s.length && s[j] !== "`") {
+        if (s[j] === "\\") j += 2
+        else j++
+      }
+      out += " "
+      i = j < s.length ? j + 1 : s.length
+    } else {
+      out += s[i++]
+    }
+  }
+  return out
+}
+
+function isDeclaredGraphqlReadVars(val: string): boolean {
+  if (val.includes("`") || val.includes("$(") || val.includes("${")) return false
+  const m = /\bquery\b[^{]*\(([^)]*)\)\s*\{/.exec(val)
+  if (!m) return false
+  const declared = new Set([...m[1].matchAll(/\$([A-Za-z_]\w*)\s*:/g)].map((x) => x[1]))
+  if (!declared.size) return false
+  for (const u of val.matchAll(/\$([A-Za-z_]\w*)/g)) {
+    if (!declared.has(u[1])) return false
+  }
+  return true
+}
+
+function checkGraphqlQuery(val: string, hasOperationName: boolean): string | null {
+  if (!val || val.startsWith("@") || /\\u/i.test(val)) return "a GitHub resource"
+  const mutWhat = graphqlDeleteMutationWhat(val)
+  if (mutWhat) return mutWhat
+  if (!val.includes("$") && !val.includes("`")) return null
+  if (isDeclaredGraphqlReadVars(val)) return null
+  // Safe read-only GraphQL document with shell interpolation: literal prefix starts with `{` or `query`,
+  // no `mutation` keyword or delete* name in the literal parts, and no `operationName` field.
+  if (!hasOperationName) {
+    const firstInterp = val.search(/[$`]/)
+    const prefix = (firstInterp < 0 ? val : val.slice(0, firstInterp)).trimStart()
+    if (/^(?:\{|query\b)/.test(prefix)) {
+      const lit = stripShellInterpolations(val)
+      if (!/\bmutation\b/.test(lit) && !DELETE_GRAPHQL_ANY.test(lit)) return null
+    }
+  }
+  return "a GitHub resource"
+}
+
+function extractHttpGraphqlQuery(body: string): { query: string; hasOperationName: boolean } | null {
+  const trimmed = body.trim()
+  if (!trimmed || trimmed === "-" || trimmed.startsWith("@")) return null
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.query === "string") {
+        const hasOp = parsed.operationName !== undefined && parsed.operationName !== null && parsed.operationName !== ""
+        return { query: parsed.query, hasOperationName: hasOp }
+      }
+    } catch {
+      // Fall back to raw JSON field extraction when shell interpolation breaks JSON syntax.
+      if (/\\u/i.test(trimmed)) return null
+      const qm = /"query"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(trimmed)
+      if (qm) {
+        const query = qm[1].replace(/\\"/g, '"').replace(/\\n/g, "\n").replace(/\\\\/g, "\\")
+        const hasOp = /"operationName"\s*:/.test(trimmed)
+        return { query, hasOperationName: hasOp }
+      }
+    }
+  }
+  return { query: body, hasOperationName: false }
 }
 
 function isDeleteOrVarMethod(method: string | null): boolean {
@@ -893,7 +1011,13 @@ function httpClientUrls(prog: string, args: string[]): string[] {
     else if (a.startsWith("--url=")) urls.push(a.slice("--url=".length))
   }
   for (const p of positionals(args, HTTP_CLIENT_VAL_FLAGS)) {
-    if ((prog === "http" || prog === "https" || prog === "xh") && (/^(?:GET|PUT|POST|PATCH|DELETE|HEAD|OPTIONS)$/i.test(p) || /^[A-Za-z_][\w-]*[:=]=?/.test(p))) continue
+    if (
+      (prog === "http" || prog === "https" || prog === "xh") &&
+      (/^(?:GET|PUT|POST|PATCH|DELETE|HEAD|OPTIONS)$/i.test(p) ||
+        (!/^https?:\/\//i.test(p) && /^[A-Za-z_][\w-]*(:?=@|==|:?=|:)/.test(p)))
+    ) {
+      continue
+    }
     urls.push(p)
   }
   return urls
@@ -902,9 +1026,24 @@ function httpClientUrls(prog: string, args: string[]): string[] {
 const HTTP_BODY_FLAGS = set("-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json", "--post-data", "--body-data")
 const HTTP_FILE_BODY_FLAGS = set("--post-file", "--body-file", "-T", "--upload-file")
 
-function httpClientBodies(prog: string, args: string[]): { bodies: string[]; opaque: boolean } {
+function httpClientBodies(prog: string, args: string[]): { bodies: string[]; opaque: boolean; hasOperationName: boolean } {
   const bodies: string[] = []
   let opaque = false
+  let hasOperationName = false
+  const addForm = (val: string, isLiteral: boolean) => {
+    const eq = val.indexOf("=")
+    const key = eq >= 0 ? val.slice(0, eq) : ""
+    const v = eq >= 0 ? val.slice(eq + 1) : val
+    if (key === "operationName") {
+      if (v) hasOperationName = true
+      return
+    }
+    if (!isLiteral && (v.startsWith("@") || v.startsWith("<"))) {
+      opaque = true
+      return
+    }
+    if (key === "query" || eq < 0) bodies.push(v)
+  }
   const b = beforeDD(args)
   for (let i = 0; i < b.length; i++) {
     const a = b[i]
@@ -915,6 +1054,15 @@ function httpClientBodies(prog: string, args: string[]): { bodies: string[]; opa
     const bm = /^(?:-d|--(?:data(?:-(?:raw|binary|urlencode|ascii))?|json|post-data|body-data)=)(.*)$/.exec(a)
     if (bm) {
       bodies.push(bm[1])
+      continue
+    }
+    if (a === "-F" || a === "--form" || a === "--form-string") {
+      if (b[i + 1] !== undefined) addForm(b[++i], a === "--form-string")
+      continue
+    }
+    const fm = /^(?:-F|--form=|--form-string=)(.*)$/.exec(a)
+    if (fm) {
+      addForm(fm[1], a.startsWith("--form-string="))
       continue
     }
     if (HTTP_FILE_BODY_FLAGS.has(a)) {
@@ -929,14 +1077,19 @@ function httpClientBodies(prog: string, args: string[]): { bodies: string[]; opa
   }
   if (prog === "http" || prog === "https" || prog === "xh") {
     for (const p of positionals(args, HTTP_CLIENT_VAL_FLAGS)) {
-      const m = /^[A-Za-z_][\w-]*(:?=|=@)(.*)$/.exec(p)
+      if (/^https?:\/\//i.test(p)) continue
+      const m = /^([A-Za-z_][\w-]*)(:?=@|:?=)(.*)$/.exec(p)
       if (m) {
-        if (m[1] === "=@") opaque = true
-        else bodies.push(m[2])
+        if (m[1] === "operationName") {
+          if (m[3]) hasOperationName = true
+          continue
+        }
+        if (m[2].endsWith("@")) opaque = true
+        else if (m[1] === "query") bodies.push(m[3])
       }
     }
   }
-  return { bodies, opaque }
+  return { bodies, opaque, hasOperationName }
 }
 
 function normalizeUrlHost(authority: string): string {
@@ -968,15 +1121,15 @@ function githubDelete(P: Parsed): string | null {
           if (what) return ghDeleteMsg(what, false)
         }
         if (isGithubGraphqlPath(apiPath)) {
-          for (const kv of ghApiFieldValues(args)) {
-            for (const [re, what] of DELETE_GRAPHQL_MUTATIONS) {
-              if (re.test(kv)) return ghDeleteMsg(what, false)
-            }
+          const kvs = ghApiFieldValues(args)
+          const hasOperationName = kvs.some((kv) => kv.startsWith("operationName=") && kv.length > "operationName=".length)
+          for (const kv of kvs) {
             const eq = kv.indexOf("=")
             const key = eq >= 0 ? kv.slice(0, eq) : ""
             const val = eq >= 0 ? kv.slice(eq + 1) : kv
-            if ((key === "query" || eq < 0) && hasOpaqueGraphqlQuery(val)) {
-              return ghDeleteMsg("a GitHub resource", false)
+            if (key === "query" || eq < 0) {
+              const what = checkGraphqlQuery(val, hasOperationName)
+              if (what) return ghDeleteMsg(what, false)
             }
           }
           if (ghApiWrites(args) && ghApiOpaqueInput(args, fromInline, P, DELETE_GRAPHQL_ANY)) {
@@ -999,15 +1152,13 @@ function githubDelete(P: Parsed): string | null {
         const host = normalizeUrlHost(noScheme.slice(0, slash))
         const rest = noScheme.slice(slash + 1)
         if ((host === "api.github.com" || /[$`]/.test(host)) && isGithubGraphqlPath(rest)) {
-          const { bodies, opaque } = httpClientBodies(c[0], args)
+          const { bodies, opaque, hasOperationName } = httpClientBodies(c[0], args)
           if (opaque) return ghDeleteMsg("a GitHub resource", true)
           for (const body of bodies) {
-            for (const [re, what] of DELETE_GRAPHQL_MUTATIONS) {
-              if (re.test(body)) return ghDeleteMsg(what, true)
-            }
-            if (body === "-" || hasOpaqueGraphqlQuery(body)) {
-              return ghDeleteMsg("a GitHub resource", true)
-            }
+            const extracted = extractHttpGraphqlQuery(body)
+            if (!extracted) return ghDeleteMsg("a GitHub resource", true)
+            const what = checkGraphqlQuery(extracted.query, hasOperationName || extracted.hasOperationName)
+            if (what) return ghDeleteMsg(what, true)
           }
           if (!bodies.length && (c[0] === "http" || c[0] === "https" || c[0] === "xh") && (method === "POST" || method === "PUT" || method === "PATCH")) {
             return ghDeleteMsg("a GitHub resource", true)
@@ -1019,8 +1170,15 @@ function githubDelete(P: Parsed): string | null {
           const noScheme = u.replace(/^https?:\/\//i, "")
           const slash = noScheme.indexOf("/")
           if (slash >= 0) {
-            const host = normalizeUrlHost(noScheme.slice(0, slash))
+            const authority = noScheme.slice(0, slash)
+            const host = normalizeUrlHost(authority)
             const rest = noScheme.slice(slash + 1)
+            if (
+              /[$`]/.test(authority) &&
+              (/api\.github\.com/i.test(authority) || /^(?:api\/v3\/)?(?:repos|repositories|orgs)\b/i.test(rest))
+            ) {
+              return ghDeleteMsg("a GitHub resource", true)
+            }
             if (host === "api.github.com" || /[$`]/.test(host)) {
               if (!rest || /[$`]/.test(rest)) return ghDeleteMsg("a GitHub resource", true)
               const what = dangerousGithubPathWhat(rest)
@@ -1367,12 +1525,18 @@ const MERGE_PATH = String.raw`\/pulls?\/[^/\s"'\x60]+\/merge(?![\w-])`
 const MERGE_CALL = new RegExp(String.raw`\.put\s*\([^)]*${MERGE_PATH}|(?:fetch|\.request|Request|urlopen|axios|got|curl_setopt)\s*\([^)]*(?:${MERGE_PATH}[^)]*\bPUT\b|\bPUT\b[^)]*${MERGE_PATH})`, "i")
 const NET_CALL = /\b(?:urlopen|urlretrieve|fetch|requests\.\w+|httpx\.\w+|http\.request|https\.request|urllib|Net::HTTP|LWP|axios)\b/
 const WRITE_HTTP_CODE = /\.(?:post|put|patch)\s*\(|method\s*[:=]\s*['"](?:POST|PUT|PATCH)['"]|['"](?:POST|PUT|PATCH)['"]/i
-const DELETE_HTTP_CODE = /\.delete\s*\(|method\s*[:=]\s*['"]DELETE['"]|['"]DELETE['"]/i
+const DELETE_NET_CALL = /\b(?:urlopen|urlretrieve|fetch|requests\.\w+|httpx\.\w+|aiohttp|urllib3?|http\.client|HTTPS?Connection|http\.request|https\.request|Net::HTTP|Faraday|HTTParty|RestClient|LWP|axios|got|superagent|undici|curl_setopt|Request)\b|\.(?:delete|request)\s*\(/i
+const DELETE_HTTP_CODE = /\.delete\s*\(|\b(?:Net::HTTP::Delete|HTTP::Delete)\b|method\s*[:=]\s*['"`]DELETE['"`]|['"`]DELETE['"`]/i
 const CODE_GH_URL = /(?:https?:\/\/)?(?:[^\s"'`/@]+@)?api\.github\.com\.?(?::\d*)?\/([^\s"'`)\]},;]+)/gi
+const CODE_GH_PATH_LIT = /['"`](\/?(?:api\/v3\/)?(?:repos|repositories|orgs)\/[^'"`\s]+)['"`]/gi
 
 export function checkGithubDeleteCode(code: string): string | null {
-  if (!NET_CALL.test(code)) return null
-  if (DELETE_GRAPHQL_ANY.test(code)) return ghDeleteMsg("a GitHub resource", true)
+  if (!DELETE_NET_CALL.test(code)) return null
+  if (/\bmutation\b/.test(code)) {
+    for (const [re, what] of DELETE_GRAPHQL_CALLS) {
+      if (re.test(code)) return ghDeleteMsg(what, true)
+    }
+  }
   if (!DELETE_HTTP_CODE.test(code)) return null
   let sawGhUrl = false
   for (const m of code.matchAll(CODE_GH_URL)) {
@@ -1383,7 +1547,15 @@ export function checkGithubDeleteCode(code: string): string | null {
     if (what) return ghDeleteMsg(what, true)
   }
   if (!sawGhUrl && /api\.github\.com/i.test(code)) {
-    return ghDeleteMsg("a GitHub resource", true)
+    let sawPathLit = false
+    for (const pm of code.matchAll(CODE_GH_PATH_LIT)) {
+      sawPathLit = true
+      const p = pm[1]!
+      if (/[$`]/.test(p)) return ghDeleteMsg("a GitHub resource", true)
+      const what = dangerousGithubPathWhat(p)
+      if (what) return ghDeleteMsg(what, true)
+    }
+    if (!sawPathLit) return ghDeleteMsg("a GitHub resource", true)
   }
   return null
 }
