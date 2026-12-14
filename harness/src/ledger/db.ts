@@ -63,6 +63,15 @@ function migrate(db: Database): void {
   }).immediate()
 }
 
+// For read-only callers (harness open): never creates, migrates, or changes pragmas on the ledger.
+export function openLedgerReadonly(path?: string): Database {
+  const file = path ?? defaultPath()
+  if (!existsSync(file)) throw new Error(`harness ledger not found: ${file}`)
+  const db = new Database(file, { readonly: true })
+  db.exec(`PRAGMA busy_timeout = ${busyMs}`)
+  return db
+}
+
 export function openLedger(path?: string): Database {
   const file = path ?? defaultPath()
   mkdirSync(dirname(file), { recursive: true })

@@ -6,7 +6,7 @@ import { closeSync, existsSync, openSync, readSync, statSync, writeSync } from "
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { isatty } from "node:tty"
-import { openLedger } from "./ledger/db.ts"
+import { openLedger, openLedgerReadonly } from "./ledger/db.ts"
 import { command } from "./ledger/authority.ts"
 import { upsertSession } from "./ledger/journal.ts"
 import { openChats } from "./open/chats.ts"
@@ -203,7 +203,12 @@ export function main(argv: string[]): number {
     const openOpts = verb === "open" ? parseOpenArgs(rest) : null
     const tty = verb === "approve" ? openTty() : null
     try {
-      const db = openLedger()
+      let db: Database
+      try {
+        db = verb === "open" ? openLedgerReadonly() : openLedger()
+      } catch (e) {
+        throw new Exit(1, e instanceof Error ? e.message : String(e))
+      }
       try {
         const out =
           verb === "requests" ? requests(db) : verb === "approve" ? approve(db, rest[0], tty!) : openCmd(db, openOpts!)
