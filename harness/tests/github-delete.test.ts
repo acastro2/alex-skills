@@ -72,6 +72,43 @@ const DENY: string[] = [
   GQL("deleteBranchProtectionRule"),
   GQL("deleteEnvironment"),
   GQL("deleteRepositoryRuleset"),
+  // Mutation rows (2026-12-13). Each line is a form the spec lists as denied (harness-safety.md, github-delete, items 1-5).
+  // method forms: last wins, separate --method, -X=, combined short flags, httpie `https`
+  "gh api --method DELETE repos/o/r",
+  "gh api -X=DELETE repos/o/r",
+  "gh api -iX=DELETE repos/o/r",
+  "https DELETE https://api.github.com/repos/o/r",
+  // path forms: dot segments, `//`, unreadable `%`, placeholders, `{}` filled by xargs, sub-paths "and under it"
+  "gh api -X DELETE repos/o/r/hooks/1/../..",
+  "gh api -X DELETE //repos/o/r",
+  "gh api -X DELETE repos//o/r",
+  "gh api -X DELETE repos/o/r%ZZ",
+  "gh api -X DELETE repos/:owner/:repo",
+  "echo x | xargs -I{} gh api -X DELETE {}",
+  "echo x | xargs -I{} gh api -X DELETE repos/o/r/{}",
+  "echo x | xargs -I{} gh api -X DELETE orgs/o/{}",
+  "gh api -X DELETE repos/o/r/environments/prod/secrets/S",
+  "gh api -X DELETE repositories/123/hooks/1",
+  // hosts: trailing dot, case, a whole-URL variable, a variable request target, curl -K
+  "curl -X DELETE https://api.github.com./repos/o/r",
+  "curl -X DELETE https://API.github.com/repos/o/r",
+  'curl -X DELETE "$URL"',
+  'curl --request-target "$T" -X DELETE https://api.github.com',
+  "curl -K ~/x.cfg https://api.github.com/repos/o/r",
+  // gh verbs
+  "gh pr close 1 --delete-branch=true",
+  // graphql: full URL path, whitespace before `(`, attached -f value, \u escape, operationName with a variable, opaque bodies
+  `gh api https://api.github.com/graphql -f query='mutation{deleteRef(input:{refId:"x"}){clientMutationId}}'`,
+  `gh api graphql -f query='mutation{deleteRef (input:{refId:"x"}){clientMutationId}}'`,
+  `gh api graphql -fquery='mutation{deleteRef(input:{refId:"x"}){clientMutationId}}'`,
+  String.raw`gh api graphql -f query='mutation{\u0064eleteRef(input:{}){x}}'`,
+  'gh api graphql -f query="query A{viewer{login}} $M" -f operationName=B',
+  "curl -X POST https://api.github.com/graphql -F 'query=query A{viewer{login}} '$M -F operationName=B",
+  "http POST https://api.github.com/graphql < q.json",
+  // inline code: graphql mutation, host with a path built at run time
+  `node -e "fetch('https://api.github.com/graphql',{method:'POST',body:JSON.stringify({query:'mutation{deleteRef(input:{}){x}}'})})"`,
+  `node -e "const b='https://api.github.com';fetch(b+'/repos/o/r',{method:'DELETE'})"`,
+  `node -e "const h='https://api.github.com';fetch(h+process.argv[1],{method:'DELETE'})"`,
 ]
 
 const ALLOW: string[] = [
@@ -93,6 +130,8 @@ const ALLOW: string[] = [
   "gh release delete v1 -y",
   "gh api -X DELETE repos/o/r/labels/good%20first%20issue",
   "echo 1 | xargs -I{} gh api -X DELETE repos/o/r/hooks/{}",
+  // A GET from code is not a delete.
+  `node -e "fetch('https://api.github.com/repos/o/r')"`,
 ]
 
 test.each(DENY)("Given `%s`, When the shell guard checks it, Then rule github-delete denies and points to approve_command", (line) => {
@@ -175,6 +214,7 @@ const AUTO: Array<{ name: string; command: string; h: Hub; proof: string }> = [
     proof: "in_default",
   },
   { name: "no PR but the tip is identical to the default branch", command: del("b"), h: hub({ compare: "identical" }), proof: "in_default" },
+  { name: "no PR, identical tip, written -XDELETE", command: del("b", "-XDELETE"), h: hub({ compare: "identical" }), proof: "in_default" },
 ]
 
 test.each(AUTO)("Given $name, When approve_command runs the remote branch DELETE, Then it runs with no question and one cleanup.auto row", async ({ command, h, proof }) => {
@@ -208,6 +248,7 @@ const ASK: Array<{ name: string; command: string; h: Hub; reason: string }> = [
   { name: "a tip lookup that fails", command: del("b"), h: hub({ tip: null, compare: "identical" }), reason: "branch_tip_unavailable" },
   { name: "a percent-encoded branch name (ma%69n is main)", command: del("ma%69n"), h: hub({ compare: "identical" }), reason: "args_not_allowed" },
   { name: "a diverged branch (compare diverged, no PR)", command: del("b"), h: hub({ compare: "diverged" }), reason: "remote_branch_unmerged" },
+  { name: "a branch name with # (the URL fragment would delete main)", command: del("main#x"), h: hub({ compare: "identical" }), reason: "args_not_allowed" },
 ]
 
 test.each(ASK)("Given $name, When approve_command runs the remote branch DELETE, Then it asks Alex with reason $reason and deletes nothing", async ({ command, h, reason }) => {
@@ -305,6 +346,7 @@ const BYPASS: Array<[string, string?]> = [
   [`python3 -c "import requests as r;r.delete('https://api.github.com/repos/o/r')"`],
   [`node -e "require('https').request('https://api.github.com/repos/o/r',{method:'DELETE'})"`],
   ["gh api -X DELETE /api/v3/repos/o/r"],
+  ["gh alias import a.yml"], // the alias deny has its own message (no approve_command), so it lives here
   ["curl -F 'query=mutation{deleteRef(input:{}){x}}' https://api.github.com/graphql"],
 ]
 
