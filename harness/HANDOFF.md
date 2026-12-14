@@ -2,6 +2,12 @@
 
 Updated: 2026-12-11, `main` `82df46a` (PRs #41, #44), applied live as `764db831` (apply `01M9JXMF1M4ZQAF33AGR74Z9QN`)
 
+## 2026-12-14: Den VM session transfer (`den-vm-transfer`)
+
+- **What changed:** `harness/src/transfer.ts` adds `runTransfer(args, input)` and the CLI `harness transfer prepare|stage|release|activate|cancel` (`harness/src/cli.ts`). `017_den_transfer.sql` adds `transfers_source`, `transfers_stage`, and `transfer_freezes`. `harness/src/policies/transfer.ts` enforces the source and pending-destination freeze through `decide()` in `harness/src/core.ts` for prompt and tool entry, even when the kill switch is off. Prepare requires an existing source session, refuses multiple owned active worktrees, returns `{token, commitment, payload, worktree}` with only `title`, `objective`, `steps` in the payload, and keeps the random receipt preimage on the source ledger until `release` (idempotent). Stage reserves only a fresh new-session: an existing unrelated session is rejected without freezing, a refused fresh import stays frozen, and one transfer ID per target is allowed. `activate` requires the matching destination freeze and receipt commitment, restores the local workstream, steps, and worktree row, and unfreezes only the target. `cancel` reopens the source only before release. Active workers and foreign worktrees are refused. CLI validates argument counts and bounds stdin to 256 KiB.
+- **State:** Implemented in worktree `/Users/acastro20/.worktrees/skills/den-vm-transfer` on branch `den-vm-transfer`; not yet merged or applied live. Verify with `cd harness && bun test tests/den-transfer.test.ts tests/ledger.test.ts tests/sec-l06-approve.test.ts`.
+- **Gotchas:** `harness transfer` uses the active `HARNESS_STATE_DIR` ledger per VM. A failed stage attempt freezes only a fresh destination reservation by design (replayed or malformed prepare never opens a destination) and never freezes an existing unrelated session. `prepare` returns `worktree: null` when the source session owns no active worktree or its single worktree belongs to another workstream.
+
 ## 2026-12-14: verify runs acceptance commands on docs-only diffs (`verify-runs-acceptance-on-docs`)
 
 - **What changed:** `verify()` in `harness/src/proof/verify.ts` now takes the `docs only` green shortcut only when `!o.commands.length` (no acceptance commands given). When acceptance commands are given on a `.md`-only diff, `verify()` runs them and records their reruns instead of short-circuiting green.
