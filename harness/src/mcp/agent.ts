@@ -22,6 +22,7 @@ import { sendAgentMessage } from "../policies/agentmsg.ts"
 import type { Deliver } from "../waker/deliver.ts"
 import { query, REPORTS } from "./query.ts"
 import { AGENT_STATUSES, listAgents } from "./roster.ts"
+import { openChats } from "../open/chats.ts"
 import { elicitGrant, offerHarnessApply, questionToolClient } from "./confirm.ts"
 import { handleConfigApply, requestConfig } from "../proof/config-apply.ts"
 
@@ -505,6 +506,22 @@ export const TOOLS: Tool[] = [
         since_hours: int(a, "since_hours"),
         limit: int(a, "limit"),
         include_workers: bool(a, "include_workers"),
+      }),
+  },
+  {
+    name: "open_chats",
+    description:
+      "Open every in-progress OpenCode root chat (not archived, updated in the last N hours, not already open locally) as its own Rex tab on the user's machine in session 'opencode-chats', sorted by roster status (waiting first). Set dry_run=true to return the list without opening tabs.",
+    inputSchema: schema({
+      hours: { type: "integer", minimum: 1, maximum: 720, description: "Look-back window in hours. Default 24." },
+      dry_run: { type: "boolean", description: "Return matching chats without opening Rex tabs. Default false." },
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    run: (a, c) =>
+      openChats(c.db, {
+        hours: int(a, "hours"),
+        dryRun: bool(a, "dry_run"),
+        selfIds: [c.session],
       }),
   },
   {
