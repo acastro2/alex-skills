@@ -812,7 +812,7 @@ const HTTP_CLIENT_VAL_FLAGS = set(
   "-b", "--cookie", "-c", "--cookie-jar",
   "-w", "--write-out", "-m", "--max-time", "--connect-timeout",
   "-x", "--proxy", "-T", "--upload-file",
-  "-K", "--config", "--url", "--resolve", "--cacert", "--cert", "--key",
+  "-K", "--config", "--url", "--request-target", "--resolve", "--cacert", "--cert", "--key",
 )
 
 function dangerousGithubPathWhat(rawPath: string): string | null {
@@ -834,7 +834,12 @@ function dangerousGithubPathWhat(rawPath: string): string | null {
   }
   const clean = noLead.replace(/^api\/v3\//i, "").replace(/\/+$/, "")
   const withoutAllowedBraces = clean.replace(/\{(?:owner|repo|)\}/g, "")
-  if (withoutAllowedBraces.includes("{") || withoutAllowedBraces.includes("}")) {
+  if (
+    withoutAllowedBraces.includes("{") ||
+    withoutAllowedBraces.includes("}") ||
+    withoutAllowedBraces.includes("[") ||
+    withoutAllowedBraces.includes("]")
+  ) {
     return "a GitHub resource"
   }
   if (
@@ -956,6 +961,18 @@ function checkGraphqlQuery(val: string, hasOperationName: boolean): string | nul
 function extractHttpGraphqlQuery(body: string): { query: string; hasOperationName: boolean } | null {
   const trimmed = body.trim()
   if (!trimmed || trimmed === "-" || trimmed.startsWith("@")) return null
+  if (trimmed.startsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (typeof parsed === "string") return { query: parsed, hasOperationName: false }
+    } catch {
+      if (/\\u/i.test(trimmed)) return null
+      if (trimmed.endsWith('"') && trimmed.length >= 2) {
+        const unescaped = trimmed.slice(1, -1).replace(/\\"/g, '"').replace(/\\n/g, "\n").replace(/\\\\/g, "\\")
+        return { query: unescaped, hasOperationName: false }
+      }
+    }
+  }
   if (trimmed.startsWith("{")) {
     try {
       const parsed = JSON.parse(trimmed) as Record<string, unknown>
@@ -1085,11 +1102,22 @@ function httpClientBodies(prog: string, args: string[]): { bodies: string[]; opa
           continue
         }
         if (m[2].endsWith("@")) opaque = true
-        else if (m[1] === "query") bodies.push(m[3])
+        else if (m[1] === "query" || /\bmutation\b/.test(m[3])) bodies.push(m[3])
       }
     }
   }
   return { bodies, opaque, hasOperationName }
+}
+
+function curlRequestTargets(args: string[]): string[] {
+  const out: string[] = []
+  const b = beforeDD(args)
+  for (let i = 0; i < b.length; i++) {
+    const a = b[i]
+    if (a === "--request-target" && b[i + 1] !== undefined) out.push(b[++i])
+    else if (a.startsWith("--request-target=")) out.push(a.slice("--request-target=".length))
+  }
+  return out
 }
 
 function normalizeUrlHost(authority: string): string {
@@ -1144,14 +1172,14 @@ function githubDelete(P: Parsed): string | null {
         return ghDeleteMsg("a GitHub resource", true)
       }
       const urls = httpClientUrls(c[0], args)
+      const reqTargets = c[0] === "curl" ? curlRequestTargets(args) : []
       // Any HTTP client call to api.github.com/graphql with a delete* mutation or opaque body.
       for (const u of urls) {
         const noScheme = u.replace(/^https?:\/\//i, "")
         const slash = noScheme.indexOf("/")
-        if (slash < 0) continue
-        const host = normalizeUrlHost(noScheme.slice(0, slash))
-        const rest = noScheme.slice(slash + 1)
-        if ((host === "api.github.com" || /[$`]/.test(host)) && isGithubGraphqlPath(rest)) {
+        const host = normalizeUrlHost(slash >= 0 ? noScheme.slice(0, slash) : noScheme)
+        const rest = slash >= 0 ? noScheme.slice(slash + 1) : ""
+        if ((host === "api.github.com" || /[$`]/.test(host)) && (isGithubGraphqlPath(rest) || reqTargets.some((t) => isGithubGraphqlPath(t)))) {
           const { bodies, opaque, hasOperationName } = httpClientBodies(c[0], args)
           if (opaque) return ghDeleteMsg("a GitHub resource", true)
           for (const body of bodies) {
@@ -1169,23 +1197,29 @@ function githubDelete(P: Parsed): string | null {
         for (const u of urls) {
           const noScheme = u.replace(/^https?:\/\//i, "")
           const slash = noScheme.indexOf("/")
-          if (slash >= 0) {
-            const authority = noScheme.slice(0, slash)
-            const host = normalizeUrlHost(authority)
-            const rest = noScheme.slice(slash + 1)
-            if (
-              /[$`]/.test(authority) &&
-              (/api\.github\.com/i.test(authority) || /^(?:api\/v3\/)?(?:repos|repositories|orgs)\b/i.test(rest))
-            ) {
-              return ghDeleteMsg("a GitHub resource", true)
+          const authority = slash >= 0 ? noScheme.slice(0, slash) : noScheme
+          const host = normalizeUrlHost(authority)
+          const rest = slash >= 0 ? noScheme.slice(slash + 1) : ""
+          if (
+            /[$`]/.test(authority) &&
+            (/api\.github\.com/i.test(authority) ||
+              /^(?:api\/v3\/)?(?:repos|repositories|orgs)\b/i.test(rest) ||
+              reqTargets.length > 0 ||
+              slash < 0)
+          ) {
+            return ghDeleteMsg("a GitHub resource", true)
+          }
+          if (host === "api.github.com" || /[$`]/.test(host)) {
+            for (const t of reqTargets) {
+              if (!t || /[$`]/.test(t)) return ghDeleteMsg("a GitHub resource", true)
+              const what = dangerousGithubPathWhat(t)
+              if (what) return ghDeleteMsg(what, true)
             }
-            if (host === "api.github.com" || /[$`]/.test(host)) {
+            if (slash >= 0) {
               if (!rest || /[$`]/.test(rest)) return ghDeleteMsg("a GitHub resource", true)
               const what = dangerousGithubPathWhat(rest)
               if (what) return ghDeleteMsg(what, true)
             }
-          } else if (/[$`]/.test(u)) {
-            return ghDeleteMsg("a GitHub resource", true)
           }
         }
       }
