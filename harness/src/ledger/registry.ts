@@ -56,6 +56,7 @@ export const RULES: Rule[] = [
   also(rule("inject-ui", "tool.before", "inject", "7", "inject"), "tool.after"), // OpenCode injects after the edit
   also(rule("inject-coding", "tool.before", "inject", "7", "inject"), "tool.after"),
   also(rule("stale-worker", "tool.after", "staleworker", "5", "inject"), "prompt", "waker"),
+  also(rule("worker-runtime", "tool.after", "staleworker", "9", "inject"), "prompt"),
 ]
 
 const WRONG_LIMIT = 3

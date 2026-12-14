@@ -14,7 +14,7 @@ import { objectiveLine } from "./policies/objective.ts"
 import { rememberAgentPid } from "./policies/cgroup.ts"
 import { killedLine } from "./policies/janitor.ts"
 import { handlePrompt } from "./policies/prompt.ts"
-import { agentData, agentOf, endWorkerProcesses, lastProcId, staleInjections, workerStartData } from "./policies/staleworker.ts"
+import { agentData, agentOf, endWorkerProcesses, lastProcId, runtimeInjections, staleInjections, workerStartData } from "./policies/staleworker.ts"
 import { focusInjections } from "./policies/focus.ts"
 import { agentMessageInjections, drainQueuedAgentMessages } from "./policies/agentmsg.ts"
 import { stopChecks } from "./policies/stop.ts"
@@ -345,7 +345,7 @@ export async function decide(ev: HarnessEvent): Promise<Decision> {
     const inj =
       base.outcome === "deny" || base.outcome === "ask"
         ? []
-        : [...injections(env), ...staleInjections(env), ...focusInjections(env), ...agentMessageInjections(env)]
+        : [...injections(env), ...staleInjections(env), ...runtimeInjections(env), ...focusInjections(env), ...agentMessageInjections(env)]
     const sent = inj.filter((i) => !i.advise).map((i) => i.text)
     // The outcome stays as it was: an allow that carries context is an allow with a note.
     const d: Decision = sent.length ? { ...base, context: joinContext([base.context, ...sent]) } : base
