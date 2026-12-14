@@ -36,14 +36,19 @@ Keep org names, vault paths, and artifact IDs in gitignored `curated.json`.
 1. **Gather candidates since `newsletter.changelog.last_run`.** Record `window_to` as the timestamp when evidence reads start. Collect merged PRs, shipped releases, and harness `wrap_up` `shipped` rows in that window. On the first run with no cursor, start from the latest issue date in `newsletter.issues` or 14 days back.
 2. **Apply hard gates.** Drop any candidate that fails the four rules in [pm-newsletter.md](pm-newsletter.md#step-a-hard-gates-rules-never-jev): exclusion screen, no live weaknesses or internal plumbing failures, verified real evidence read in this run, and not already present in `changelog.json`.
 3. **Run ONE batched `ask_jev` call.** Score all surviving candidates together in one request using [pm-jev-gates.md](pm-jev-gates.md#newsletter-suitability-questions), because one call per item adds latency and token cost.
-4. **Draft one-line builder-facing entries (Voice rule).** Write every entry `title` as a short phrase that reads after `"Shipped"` (for example `"one-command local sandboxes"`, not `"Spin up a full local sandbox in one command"` and never a PR title or ticket key). Write every `summary` in [Alex's voice](../../alex-voice/SKILL.md): plain words, active voice, what a builder can now do, and a real link. Pick `kind` from `new`, `improved`, or `fixed`.
-5. **Check voice and ask Alex ONCE through the `question` tool.** Before showing the batch to Alex, write the entry text and Slack message to a file and run `python3 ../alex-voice/scripts/voice_check.py <file> --register comms` (resolve from the skills root as `alex-voice/scripts/voice_check.py`). Fix every blocker and every length warning, and never hand over output that fails. Show the full batch with each proposed entry (`date`, `kind`, `tag`, `title`, `summary`, `url`, `sources`). Offer three options: keep all (recommended), edit entries, or drop selected entries. If Alex edits any text, re-screen every edited field against Step 2 and re-run `voice_check.py` before writing. Never publish without Alex's explicit yes.
-6. **Append and render.** Append approved entries to `changelog.json` at `config.reports.changelog` (resolve `$OBSIDIAN_VAULT` the same way desk lessons does). Set top-level `updated` to today (`YYYY-MM-DD`). Render the standalone HTML page with `desk/scripts/curator/render_changelog.py`.
-7. **Publish to the same URL in place.**
+4. **Draft one-line builder-facing entries (Voice rule).** Frame every entry as a new or better tool an engineer can try today, so the changelog reads like a tool shelf instead of a commit log. Write every entry `title` as a short phrase that reads after `"Shipped"` (for example `"one-command local sandboxes"`, not `"Spin up a full local sandbox in one command"` and never a PR title or ticket key). Write every `summary` in [Alex's voice](../../alex-voice/SKILL.md): plain words, active voice, what a builder can now do, and a real link. Pick `kind` from `new`, `improved`, or `fixed`. Set `ui_url` on every entry that has a live UI or tool (open and verify it in this run) alongside its PR in `sources`. Set `rank` (`1`, `2`, `3`) on the three best new tools in the batch: `rank` drives both the top `"Try these first"` card panel on the page and the lead order in the Slack post, so engineers see the best new tools first instead of whichever three merged last.
+5. **Build one isometric icon per entry.** Icons make each tool recognizable at a glance on the shared page (96 px in `"Try these first"`, 72 px in the dated log). Write an `icons.js` file next to `changelog.json` with one icon scene per entry (`opt: { icon: true }`, a block or two, signal tone on the main block, and one Lucide glyph from `GL`). Build and audit the icons at 72 px:
+   ```bash
+   node ops-console-scenes/scripts/build.mjs icons.js --icons --out <issue-dir>
+   ```
+   This writes `<issue-dir>/icons.json` and `<issue-dir>/scene.css` only when the 72 px audit has zero problems. Reference both files in top-level `icons` (`{"file": "icons.json", "css": "scene.css"}`) and set each entry's `icon` to its scene id. `render_changelog.py` parses every icon SVG against a strict element and attribute allowlist and re-serializes the tree, because denylists miss HTML injection and exotic SVG payloads.
+6. **Check voice and ask Alex ONCE through the `question` tool.** Before showing the batch to Alex, write the entry text and Slack message to a file and run `python3 ../alex-voice/scripts/voice_check.py <file> --register comms` (resolve from the skills root as `alex-voice/scripts/voice_check.py`). Fix every blocker and every length warning, and never hand over output that fails. Show the full batch with each proposed entry (`date`, `kind`, `tag`, `rank`, `icon`, `title`, `summary`, `url`, `ui_url`, `sources`). Offer three options: keep all (recommended), edit entries, or drop selected entries. If Alex edits any text, re-screen every edited field against Step 2 and re-run `voice_check.py` before writing. Never publish without Alex's explicit yes.
+7. **Append and render.** Append approved entries to `changelog.json` at `config.reports.changelog` (resolve `$OBSIDIAN_VAULT` the same way desk lessons does). Set top-level `updated` to today (`YYYY-MM-DD`). Render the standalone HTML page with `desk/scripts/curator/render_changelog.py`.
+8. **Publish to the same URL in place.**
    - **First run** (no `newsletter.changelog.artifact_id`): upload with `config.artifacts.create_tool` using `config.artifacts.visibility_publish`, `config.artifacts.retention`, `config.artifacts.content_type`, and `config.newsletter.artifact_tags`. Store the returned ID and URL in `newsletter.changelog.artifact_id` and `newsletter.changelog.artifact_url`.
    - **Later runs:** call `config.artifacts.update_tool` on `newsletter.changelog.artifact_id` so the shared URL never changes.
-8. **Verify live and move the cursor.** Open or read back `newsletter.changelog.artifact_url` and confirm the new entries appear (wait for the new size if the artifact store lags up to a minute). Only after verification, set `newsletter.changelog.last_run` to `window_to` (the time evidence reads started, never the time the run ended, so changes landing mid-run are not missed).
-9. **Build the paste-ready Slack message.** After the live page verifies, run `desk/scripts/curator/render_changelog.py` for the batch window (`--slack-kind daily`, `--page-url` set to `newsletter.changelog.artifact_url`), and save the output next to the daily report note (for example `$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.slack.md`). Run `voice_check.py --register comms` on the saved message and fix any blocker or length warning. Print the message in your reply inside a fenced `markdown` block so Alex can copy and paste it into `config.newsletter.slack_channel`. Never send it to Slack.
+9. **Verify live and move the cursor.** Open or read back `newsletter.changelog.artifact_url` and confirm the new entries appear (wait for the new size if the artifact store lags up to a minute). Only after verification, set `newsletter.changelog.last_run` to `window_to` (the time evidence reads started, never the time the run ended, so changes landing mid-run are not missed).
+10. **Build the paste-ready Slack message.** After the live page verifies, run `desk/scripts/curator/render_changelog.py` for the batch window (`--slack-kind daily`, `--page-url` set to `newsletter.changelog.artifact_url`), and save the output next to the daily report note (for example `$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.slack.md`). Run `voice_check.py --register comms` on the saved message and fix any blocker or length warning. Print the message in your reply inside a fenced `markdown` block so Alex can copy and paste it into `config.newsletter.slack_channel`. Never send it to Slack.
 
 ## 4. Schema (`changelog.json`)
 
@@ -55,6 +60,10 @@ Validated by `desk/scripts/curator/render_changelog.py` (tests in `desk/tests/cu
   "brand": "ops-orange",
   "updated": "2026-12-01",
   "feedback_url": "https://chat.acme.test/channels/dev-tools",
+  "icons": {
+    "file": "icons.json",
+    "css": "scene.css"
+  },
   "entries": [
     {
       "id": "2026-12-01-local-sandbox",
@@ -63,7 +72,10 @@ Validated by `desk/scripts/curator/render_changelog.py` (tests in `desk/tests/cu
       "summary": "Run acme dev up to start a seeded database and hot reload in under 90 seconds.",
       "kind": "new",
       "tag": "LOCAL DEV",
+      "rank": 1,
+      "icon": "local-sandbox",
       "url": "https://docs.acme.test/local-sandbox",
+      "ui_url": "https://sandbox.acme.test/",
       "sources": [
         {"label": "PR 412", "url": "https://github.acme.test/org/cli/pull/412"}
       ]
@@ -72,7 +84,22 @@ Validated by `desk/scripts/curator/render_changelog.py` (tests in `desk/tests/cu
 }
 ```
 
-Required fields: `publication`, non-empty `entries`, and per entry: unique `id`, `date` (`YYYY-MM-DD` real calendar date), `title`, `summary`, `kind` (`new`, `improved`, or `fixed`), and `url` (`http://` or `https://`). Optional fields: `brand`, `updated` (`YYYY-MM-DD`), `feedback_url` (`http://` or `https://`), entry `tag`, and entry `sources` (`[{label, url}]`).
+Required fields: `publication`, non-empty `entries`, and per entry: unique `id`, `date` (`YYYY-MM-DD` real calendar date), `title`, `summary`, `kind` (`new`, `improved`, or `fixed`), and `url` (`http://` or `https://`). Optional fields: `brand`, `updated` (`YYYY-MM-DD`), `feedback_url` (`http://` or `https://`), top-level `icons` (`{"file", "css"}`, relative paths inside the input file's directory), entry `tag`, entry `icon` (id in `icons.json`), entry `ui_url` (`http://` or `https://`, rendered as `"Open"` beside `sources`), entry `rank` (integer `>= 1`; orders Slack titles ascending before unranked entries while keeping the page newest first), and entry `sources` (`[{label, url}]`).
+
+Worked `icons.js` example for the entry above:
+
+```js
+var SCENES = {
+  "local-sandbox": {
+    label: "Local sandbox terminal icon",
+    opt: { icon: true },
+    build: function (s, GL) {
+      s.tile(0, 0, 0, 2, 2, 0.25, { tone: "sunk", r: 0.15 });
+      s.tile(0.3, 0.3, 0.25, 1.4, 1.4, 0.55, { tone: "signal", r: 0.15, glyph: GL["terminal"] });
+    }
+  }
+};
+```
 
 ## 5. CLI usage
 

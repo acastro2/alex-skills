@@ -5,7 +5,7 @@ description: "Fast animated isometric scenes of systems in Alex's Ops Console st
 
 # Ops Console scenes
 
-Version 1.5 (2026-12-09). Changelog at the end.
+Version 1.6 (2026-12-14). Changelog at the end.
 
 ## Asking
 
@@ -204,6 +204,23 @@ Words inside a scene follow `../alex-voice/SKILL.md`. Alex supplies the photos. 
 
 Tested against a bright busy image, a pale one and hard stripes. The busy one erased paths until the wash went to 46%; do not lower it. Real photographs are still untested.
 
+## Icons
+
+Use icon mode when a list, changelog row, or card needs a small Ops Console isometric badge instead of a full scene. Icons render as static SVG with no JavaScript required, so they drop inline into any Ops Console page and follow light/dark and brand tokens through `scene.css`.
+
+Rules for an icon scene (`opt: { icon: true }`):
+
+- **No labels.** No `callout`, `card`, zone label, or pin. The 72 px audit rejects them with `icon has labels`.
+- **One glyph.** Put one Lucide glyph (`GL["name"]`) on the main block, sized so it draws at least 16 px across at 72 px width. If the glyph would be skipped, the audit fails with `glyph too small for icon`.
+- **At most three blocks.** A base slab plus one or two blocks keeps the silhouette readable at 72 px. Use `tone: "signal"` on the main block.
+- **Static, square, 72 px audit.** Icon mode uses `pad: 2`, `motion: false`, audits at 72 px (the smallest display box), and emits 96x96 static SVG using only plain vector elements (`svg`, `g`, `polygon`, `polyline`, `path`, `line`, `rect`, `circle`, `ellipse`, `title`, `desc`) and safe presentation attributes (`style` carries only CSS custom properties like `--i:0`). Build with `--icons --out <dir>`:
+
+```bash
+node ops-console-scenes/scripts/build.mjs icons.js --icons --out out/
+```
+
+The build audits every icon scene at 72 px, exits 1 on any problem, and writes `icons.json` (`{id: svgString}`) and `scene.css` into the output directory.
+
 ## Stills for slides, Word and PDF
 
 Build the page, set theme and brand, and screenshot the scene element with Playwright at `deviceScaleFactor: 2` under `reducedMotion: "reduce"`. Use the light theme for paper. Give the picture real alt text.
@@ -242,6 +259,7 @@ Measured on the examples: 53 parts in about 8 ms, 127 parts in about 15 ms, 940 
 
 ## Changelog
 
+- **1.6 (2026-12-14):** added icon mode (`opt.icon: true`) and `build.mjs --icons --out <dir>` to audit static isometric icons at 72 px (no labels, 16 px glyph minimum enforced as an audit problem) and emit 96x96 `icons.json` and `scene.css`.
 - **1.5 (2026-12-09):** glyphs and monograms under 16 px are no longer drawn (they rendered as black blobs on small tiles). A leader dot that would land on a block standing in front of its own block moves past that block too.
 - **1.4 (2026-12-09):** the halo is now a ring on the floor around the block's footprint, drawn in the isometric plane, so it no longer floats as a tilted circle above the top face. Callout leaders start on the edge of the block they name, so the dot no longer sits on the glyph in the middle of the top face.
 - **1.3 (2026-12-03):** planned (`ghost`) blocks are filled with the card surface, so ground dots and zone borders no longer show through them. Labels clear zones as well as blocks when there is room. The audit reports a label that hits a zone name. The platform example's blocked path now ends on a visible face.

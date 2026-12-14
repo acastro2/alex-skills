@@ -19,6 +19,7 @@ import datetime as dt
 import json
 import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from render_newsletter import (
@@ -30,6 +31,7 @@ from render_newsletter import (
     _opt_url,
     _req_str,
     _req_url,
+    _resolve_local_file,
     _svg_icon,
     _validate_sources,
     resolve_brand,
@@ -59,6 +61,164 @@ MONTH_NAMES: tuple[str, ...] = (
 
 class ChangelogError(ValueError):
     """Raised when changelog input, dates, brand, or URLs fail validation."""
+
+
+SVG_NS = "http://www.w3.org/2000/svg"
+ALLOWED_SVG_ELEMENTS: frozenset[str] = frozenset(
+    {"svg", "g", "polygon", "polyline", "path", "line", "rect", "circle", "ellipse", "title", "desc"}
+)
+ALLOWED_SVG_ATTRS: frozenset[str] = frozenset(
+    {
+        "class",
+        "points",
+        "d",
+        "x",
+        "y",
+        "x1",
+        "y1",
+        "x2",
+        "y2",
+        "cx",
+        "cy",
+        "r",
+        "rx",
+        "ry",
+        "width",
+        "height",
+        "viewBox",
+        "role",
+        "aria-label",
+        "transform",
+        "fill",
+        "stroke",
+        "stroke-width",
+        "opacity",
+        "style",
+    }
+)
+STYLE_NAME_RE = re.compile(r"^--[a-z0-9-]+$", re.IGNORECASE)
+STYLE_VAL_RE = re.compile(r"^[-0-9.a-z %]+$", re.IGNORECASE)
+
+
+def _strip_svg_ns(tag: str, icon_id: str) -> str:
+    if tag.startswith("{"):
+        ns, local = tag[1:].split("}", 1)
+        if ns != SVG_NS:
+            raise ChangelogError(f"changelog.icons: icon {icon_id!r} has disallowed namespace {ns!r} on <{local}>")
+        return local
+    return tag
+
+
+def _validate_svg_style(value: str, icon_id: str, tag: str) -> str:
+    raw = value.strip()
+    if not raw:
+        raise ChangelogError(f"changelog.icons: icon {icon_id!r} has empty style attribute on <{tag}>")
+    parts = raw.split(";")
+    if parts and not parts[-1].strip():
+        parts = parts[:-1]
+    if not parts:
+        raise ChangelogError(f"changelog.icons: icon {icon_id!r} has empty style attribute on <{tag}>")
+    cleaned_decls: list[str] = []
+    for part in parts:
+        decl = part.strip()
+        if ":" not in decl:
+            raise ChangelogError(
+                f"changelog.icons: icon {icon_id!r} has disallowed style declaration {decl!r} on <{tag}>"
+            )
+        prop, val = decl.split(":", 1)
+        prop = prop.strip()
+        val = val.strip()
+        if not STYLE_NAME_RE.fullmatch(prop) or not STYLE_VAL_RE.fullmatch(val):
+            raise ChangelogError(
+                f"changelog.icons: icon {icon_id!r} has disallowed style declaration {decl!r} on <{tag}>"
+            )
+        cleaned_decls.append(f"{prop}:{val}")
+    return ";".join(cleaned_decls)
+
+
+def _serialize_svg_element(el: ET.Element, icon_id: str) -> str:
+    local = _strip_svg_ns(el.tag, icon_id)
+    if local not in ALLOWED_SVG_ELEMENTS:
+        raise ChangelogError(f"changelog.icons: icon {icon_id!r} has disallowed element <{local}>")
+
+    attr_parts: list[str] = []
+    for attr_name, attr_val in el.attrib.items():
+        if attr_name not in ALLOWED_SVG_ATTRS:
+            raise ChangelogError(
+                f"changelog.icons: icon {icon_id!r} has disallowed attribute {attr_name!r} on <{local}>"
+            )
+        val = _validate_svg_style(attr_val, icon_id, local) if attr_name == "style" else attr_val
+        attr_parts.append(f' {attr_name}="{_esc(val)}"')
+
+    attrs_str = "".join(attr_parts)
+    inner_parts: list[str] = []
+    if el.text:
+        inner_parts.append(_esc(el.text))
+    for child in el:
+        inner_parts.append(_serialize_svg_element(child, icon_id))
+        if child.tail:
+            inner_parts.append(_esc(child.tail))
+
+    if not inner_parts:
+        return f"<{local}{attrs_str}/>"
+    return f"<{local}{attrs_str}>{''.join(inner_parts)}</{local}>"
+
+
+def _validate_svg(raw: object, icon_id: str) -> str:
+    if not isinstance(raw, str):
+        raise ChangelogError(f"changelog.icons: icon {icon_id!r} must be an SVG string")
+    cleaned = raw.strip()
+    if "<!" in cleaned:
+        raise ChangelogError(f"changelog.icons: icon {icon_id!r} contains disallowed '<!' construct")
+    try:
+        root = ET.fromstring(cleaned)
+    except ET.ParseError as exc:
+        raise ChangelogError(f"changelog.icons: icon {icon_id!r} is not valid XML: {exc}") from exc
+
+    root_local = _strip_svg_ns(root.tag, icon_id)
+    if root_local != "svg":
+        raise ChangelogError(f"changelog.icons: icon {icon_id!r} root element must be 'svg', got <{root_local}>")
+    return _serialize_svg_element(root, icon_id)
+
+
+def _load_icons(
+    icons_cfg: dict[str, str] | None,
+    entries: list[dict],
+    base_dir: Path | None,
+) -> tuple[dict[str, str], str | None]:
+    if icons_cfg is None:
+        for entry in entries:
+            if entry["icon"] is not None:
+                raise ChangelogError(
+                    f"changelog.entries[{entry['id']}]: icon {entry['icon']!r} requires top-level 'icons'"
+                )
+        return {}, None
+
+    try:
+        _, file_path = _resolve_local_file(icons_cfg["file"], base_dir, (".json",), "changelog.icons.file")
+        _, css_path = _resolve_local_file(icons_cfg["css"], base_dir, (".css",), "changelog.icons.css")
+    except NewsletterError as exc:
+        raise ChangelogError(str(exc)) from exc
+
+    try:
+        raw_icons = json.loads(file_path.read_text(encoding="utf-8"))
+        css_text = css_path.read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        raise ChangelogError(f"changelog.icons: failed to read icon assets: {exc}") from exc
+
+    if not isinstance(raw_icons, dict):
+        raise ChangelogError("changelog.icons.file: must be a JSON object mapping icon ids to SVG strings")
+
+    validated: dict[str, str] = {}
+    for entry in entries:
+        icon_id = entry["icon"]
+        if icon_id is None or icon_id in validated:
+            continue
+        if icon_id not in raw_icons:
+            raise ChangelogError(f"changelog.entries[{entry['id']}]: unknown icon {icon_id!r}")
+        validated[icon_id] = _validate_svg(raw_icons[icon_id], icon_id)
+
+    return validated, css_text
 
 
 def _validate_iso_date(value: object, where: str, key: str) -> str:
@@ -93,6 +253,19 @@ def _validate_data(data: object) -> dict:
     updated_raw = data.get("updated")
     updated = _validate_iso_date(updated_raw, "changelog", "updated") if updated_raw is not None else None
 
+    icons_raw = data.get("icons")
+    icons_cfg: dict[str, str] | None = None
+    if icons_raw is not None:
+        if not isinstance(icons_raw, dict):
+            raise ChangelogError("changelog: 'icons' must be a JSON object")
+        try:
+            icons_cfg = {
+                "file": _req_str(icons_raw, "file", "changelog.icons"),
+                "css": _req_str(icons_raw, "css", "changelog.icons"),
+            }
+        except NewsletterError as exc:
+            raise ChangelogError(str(exc)) from exc
+
     raw_entries = data.get("entries")
     if not isinstance(raw_entries, list) or not raw_entries:
         raise ChangelogError("changelog: 'entries' must be a non-empty list")
@@ -110,9 +283,18 @@ def _validate_data(data: object) -> dict:
             kind = _req_str(raw, "kind", where)
             tag = _opt_str(raw, "tag", where)
             url = _req_url(raw, "url", where)
+            ui_url = _opt_url(raw, "ui_url", where)
+            icon = _opt_str(raw, "icon", where)
             sources = _validate_sources(raw.get("sources"), where)
         except NewsletterError as exc:
             raise ChangelogError(str(exc)) from exc
+
+        rank_raw = raw.get("rank")
+        rank: int | None = None
+        if rank_raw is not None:
+            if isinstance(rank_raw, bool) or not isinstance(rank_raw, int) or rank_raw < 1:
+                raise ChangelogError(f"{where}: 'rank' must be an integer >= 1, got {rank_raw!r}")
+            rank = rank_raw
 
         if entry_id in seen_ids:
             raise ChangelogError(f"{where}: duplicate entry id {entry_id!r}")
@@ -132,6 +314,9 @@ def _validate_data(data: object) -> dict:
                 "kind": kind,
                 "tag": tag,
                 "url": url,
+                "ui_url": ui_url,
+                "icon": icon,
+                "rank": rank,
                 "sources": sources,
             }
         )
@@ -147,13 +332,15 @@ def _validate_data(data: object) -> dict:
         "updated": effective_updated,
         "feedback_url": feedback_url,
         "feedback_label": feedback_label,
+        "icons": icons_cfg,
         "entries": entries,
     }
 
 
-def render(data: dict) -> str:
+def render(data: dict, base_dir: Path | None = None) -> str:
     """Render validated changelog data as a standalone Ops Console HTML page."""
     clean = _validate_data(data)
+    icon_map, scene_css = _load_icons(clean["icons"], clean["entries"], base_dir)
     palette = clean["palette"]
     sig_l, ink_l, on_l = palette["light"]["signal"], palette["light"]["ink"], palette["light"]["on"]
     sig_d, ink_d, on_d = palette["dark"]["signal"], palette["dark"]["ink"], palette["dark"]["on"]
@@ -182,12 +369,20 @@ def render(data: dict) -> str:
             kind_html = f'<span class="pill {kind_cls}">{sym} {_esc(item["kind"])}</span>'
             tag_html = f'<span class="tag-pill">{_esc(item["tag"])}</span>' if item["tag"] else ""
             sources_html = ""
-            if item["sources"]:
-                links = " &middot; ".join(
-                    f'<a href="{_esc(s["url"])}" target="_blank" rel="noopener">{_esc(s["label"])}</a>'
-                    for s in item["sources"]
-                )
+            source_links = [
+                f'<a href="{_esc(s["url"])}" target="_blank" rel="noopener">{_esc(s["label"])}</a>'
+                for s in item["sources"]
+            ]
+            if item["ui_url"]:
+                source_links.append(f'<a href="{_esc(item["ui_url"])}" target="_blank" rel="noopener">Open</a>')
+            if source_links:
+                links = " &middot; ".join(source_links)
                 sources_html = f'<div class="sources"><span class="sources-lbl">Sources //</span> {links}</div>'
+            title_html = f'<h3 class="entry-title"><a href="{_esc(item["url"])}" target="_blank" rel="noopener">{_esc(item["title"])}</a></h3>'
+            if item["icon"]:
+                head_html = f'<div class="entry-head"><div class="entry-icon">{icon_map[item["icon"]]}</div>{title_html}</div>'
+            else:
+                head_html = title_html
             rows.append(
                 f"""        <article class="entry" id="{_esc(item['id'])}">
           <div class="entry-meta">
@@ -195,7 +390,7 @@ def render(data: dict) -> str:
             {kind_html}
             {tag_html}
           </div>
-          <h3 class="entry-title"><a href="{_esc(item['url'])}" target="_blank" rel="noopener">{_esc(item['title'])}</a></h3>
+          {head_html}
           <p class="prose">{_esc(item['summary'])}</p>
           {sources_html}
         </article>"""
@@ -214,6 +409,39 @@ def render(data: dict) -> str:
     </section>"""
         )
 
+    ranked = sorted([e for e in clean["entries"] if e["rank"] is not None], key=lambda item: item["rank"])
+    try_first_html = ""
+    if ranked:
+        try_count_lbl = f"{len(ranked)} {'pick' if len(ranked) == 1 else 'picks'}"
+        try_cards: list[str] = []
+        for item in ranked:
+            card_icon_html = (
+                f'<div class="try-icon">{icon_map[item["icon"]]}</div>' if item["icon"] else ""
+            )
+            cta_url = item["ui_url"] or (item["sources"][0]["url"] if item["sources"] else item["url"])
+            try_cards.append(
+                f"""          <div class="try-card">
+            {card_icon_html}
+            <h3 class="try-title"><a href="{_esc(item['url'])}" target="_blank" rel="noopener">{_esc(item['title'])}</a></h3>
+            <p class="try-summary">{_esc(item['summary'])}</p>
+            <a class="try-cta" href="{_esc(cta_url)}" target="_blank" rel="noopener">Open</a>
+          </div>"""
+            )
+        try_first_html = (
+            f"""    <section class="try-first" id="try-first" aria-labelledby="h-try-first">
+      <div class="panel">
+        <div class="strip">
+          <h2 id="h-try-first" class="strip-title">Try these first</h2>
+          <span class="strip-meta">{_esc(try_count_lbl)}</span>
+        </div>
+        <div class="try-grid">
+{chr(10).join(try_cards)}
+        </div>
+      </div>
+    </section>
+"""
+        )
+
     feedback_html = ""
     if clean["feedback_url"]:
         fb_label = _esc(clean["feedback_label"] or "Send feedback")
@@ -221,6 +449,110 @@ def render(data: dict) -> str:
             f'<a class="inline-cta" href="{_esc(clean["feedback_url"])}" '
             f'target="_blank" rel="noopener">{fb_label} &rarr;</a>'
         )
+
+    extra_css_parts: list[str] = []
+    if ranked:
+        extra_css_parts.append(
+            ".try-first {\n"
+            "  margin-bottom: 20px;\n"
+            "}\n"
+            ".try-grid {\n"
+            "  display: grid;\n"
+            "  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));\n"
+            "  gap: 14px;\n"
+            "  padding: 16px 18px;\n"
+            "}\n"
+            ".try-card {\n"
+            "  display: flex;\n"
+            "  flex-direction: column;\n"
+            "  gap: 10px;\n"
+            "  padding: 14px;\n"
+            "  border: 1px dashed var(--soft);\n"
+            "  border-radius: 3px;\n"
+            "  background: var(--bg);\n"
+            "}\n"
+            ".try-icon {\n"
+            "  width: 96px;\n"
+            "  height: 96px;\n"
+            "  flex: 0 0 96px;\n"
+            "}\n"
+            ".try-icon svg {\n"
+            "  width: 100%;\n"
+            "  height: auto;\n"
+            "  display: block;\n"
+            "}\n"
+            ".try-title {\n"
+            "  margin: 0;\n"
+            "  font: 500 0.96rem/1.35 var(--mono);\n"
+            "  overflow-wrap: anywhere;\n"
+            "  word-break: break-word;\n"
+            "}\n"
+            ".try-title a {\n"
+            "  color: var(--fg);\n"
+            "  text-decoration: underline;\n"
+            "  text-decoration-color: var(--signal);\n"
+            "  text-underline-offset: 3px;\n"
+            "}\n"
+            ".try-title a:hover {\n"
+            "  color: var(--signal-ink);\n"
+            "}\n"
+            ".try-summary {\n"
+            "  margin: 0;\n"
+            "  font: 400 0.9rem/1.55 var(--sans);\n"
+            "  color: var(--muted);\n"
+            "  flex: 1 1 auto;\n"
+            "  overflow-wrap: anywhere;\n"
+            "  word-break: break-word;\n"
+            "}\n"
+            ".try-cta {\n"
+            "  align-self: flex-start;\n"
+            "  display: inline-flex;\n"
+            "  align-items: center;\n"
+            "  padding: 6px 14px;\n"
+            "  border-radius: 999px;\n"
+            "  border: 1px solid var(--fg);\n"
+            "  background: var(--fg);\n"
+            "  color: var(--bg);\n"
+            "  font: 500 0.72rem/1.3 var(--mono);\n"
+            "  text-transform: uppercase;\n"
+            "  letter-spacing: 0.08em;\n"
+            "  text-decoration: none;\n"
+            "}\n"
+            ".try-cta:hover {\n"
+            "  background: var(--signal);\n"
+            "  border-color: var(--signal);\n"
+            "  color: var(--on-signal);\n"
+            "}\n"
+        )
+    if scene_css is not None:
+        safe_css = re.sub(r"</style", "<\\/style", scene_css, flags=re.IGNORECASE)
+        extra_css_parts.append(
+            ":root {\n"
+            "  --warn: light-dark(#8A5A00, #D29922);\n"
+            "  --crit: light-dark(#C62531, #F85149);\n"
+            "}\n"
+            ".entry-head {\n"
+            "  display: flex;\n"
+            "  align-items: center;\n"
+            "  gap: 14px;\n"
+            "  margin-bottom: 6px;\n"
+            "}\n"
+            ".entry-head .entry-title {\n"
+            "  margin: 0;\n"
+            "}\n"
+            ".entry-icon {\n"
+            "  width: 72px;\n"
+            "  height: 72px;\n"
+            "  flex: 0 0 72px;\n"
+            "}\n"
+            ".entry-icon svg {\n"
+            "  width: 100%;\n"
+            "  height: auto;\n"
+            "  display: block;\n"
+            "}\n"
+            f"{safe_css}"
+        )
+    icons_style_html = f"\n<style>\n{''.join(extra_css_parts)}</style>" if extra_css_parts else ""
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -470,7 +802,7 @@ footer.foot {{
   .strip {{ padding: 10px 14px; }}
   .panel-body {{ padding: 4px 14px; }}
 }}
-</style>
+</style>{icons_style_html}
 </head>
 <body>
   <header class="hero dots">
@@ -481,7 +813,7 @@ footer.foot {{
     </div>
   </header>
   <main class="wrap">
-{chr(10).join(month_sections)}
+{try_first_html}{chr(10).join(month_sections)}
   </main>
   <footer class="foot">
     <div class="wrap foot-row">
@@ -589,6 +921,7 @@ def slack(
     if not (kind == "daily" and len(in_window) == 1) and not validated_page_url:
         raise ChangelogError("slack: 'page_url' is required except for daily with 1 entry")
 
+    in_window = sorted(in_window, key=lambda item: (item["rank"] is None, item["rank"] or 0))
     titles = [_sanitize_slack_title(entry["title"]) for entry in in_window]
     count = len(titles)
 
@@ -662,9 +995,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        raw_text = Path(args.input).read_text(encoding="utf-8")
+        input_path = Path(args.input)
+        raw_text = input_path.read_text(encoding="utf-8")
         data = json.loads(raw_text)
-        html_out = render(data) if want_render else None
+        html_out = render(data, base_dir=input_path.resolve().parent) if want_render else None
         digest_out = digest(data, args.digest_since, args.digest_until) if want_digest else None
         slack_out = (
             slack(data, args.slack_since, args.slack_until, args.slack_kind, args.page_url)
