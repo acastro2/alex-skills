@@ -1,7 +1,7 @@
 // Open every in-progress OpenCode root chat as its own Rex tab, sorted by harness roster status (waiting first).
 // Read-only against both opencode.db and ledger.db.
 import { Database } from "bun:sqlite"
-import { existsSync, statSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { listAgents, type AgentStatus } from "../mcp/roster.ts"
@@ -53,6 +53,30 @@ function localOpenSessionIds(): Set<string> {
   const re = /(?:^|\s)(?:-s|--session)(?:\s+|=)([^\s'"]+)/g
   for (const m of out.matchAll(re)) {
     if (m[1]) ids.add(m[1])
+  }
+  return ids
+}
+
+// A plain `opencode` TUI does not name its session in its args. The `open-sessions` TUI plugin in
+// ~/.config/opencode writes <dir>/<pid>.json = { pid, sessionID }. A killed TUI leaves its file, so keep live pids only.
+function presenceSessionIds(dir = join(homedir(), ".cache", "opencode", "open-sessions")): Set<string> {
+  const ids = new Set<string>()
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return ids
+  }
+  for (const name of names) {
+    if (!/^\d+\.json$/.test(name)) continue
+    try {
+      const d = JSON.parse(readFileSync(join(dir, name), "utf8")) as { pid?: unknown; sessionID?: unknown }
+      if (typeof d.pid !== "number" || typeof d.sessionID !== "string") continue
+      process.kill(d.pid, 0)
+      ids.add(d.sessionID)
+    } catch {
+      // Unreadable file or dead pid: not open.
+    }
   }
   return ids
 }
@@ -109,6 +133,7 @@ export function openChats(ledgerDb: Database, opts: OpenChatsOpts = {}): OpenCha
   }
 
   const openIds = localOpenSessionIds()
+  for (const id of presenceSessionIds()) openIds.add(id)
   const filtered: CandidateRow[] = []
   let already_open = 0
   for (const c of candidates) {
@@ -128,8 +153,8 @@ export function openChats(ledgerDb: Database, opts: OpenChatsOpts = {}): OpenCha
     const r = bySession.get(c.id)
     const status: ChatStatus = r?.status ?? "unknown"
     const open_question = r?.open_question ?? false
-    const wt = activeWorktreePath(ledgerDb, c.id)
-    const cwd = wt ?? (isDir(c.directory) ? c.directory : home)
+    // OpenCode attaches in the session's own directory (a session move updates it); a ledger worktree can be stale.
+    const cwd = isDir(c.directory) ? c.directory : (activeWorktreePath(ledgerDb, c.id) ?? home)
     const title = (c.title ?? "").replace(/[\r\n\t]+/g, " ").trim() || c.id
     return {
       row: { id: c.id, title, status, open_question, cwd } satisfies ChatRow,
