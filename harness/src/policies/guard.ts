@@ -1,6 +1,6 @@
 // tool.before for shell, edit, write and Code Mode execute: destructive, authority, path and code guards (Phase 1).
 import { homedir } from "node:os"
-import { checkShell } from "../shell/rules.ts"
+import { checkGithubDeleteCode, checkShell } from "../shell/rules.ts"
 import { checkPath } from "../shell/paths.ts"
 import { shellCtx } from "../shell/ctx.ts"
 import { guardEgress } from "./egress.ts"
@@ -10,7 +10,7 @@ import { hit, allow, type Env, type Out } from "./util.ts"
 import { guardPush } from "./worker.ts"
 import { guardWorktree } from "./worktree.ts"
 
-const SHELL_RULES = ["recursive-delete", "merge-in-shell", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "local-iac", "long-wait", "opaque-exec"]
+const SHELL_RULES = ["recursive-delete", "merge-in-shell", "github-delete", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "local-iac", "long-wait", "opaque-exec"]
 export const FORCE_WORKTREE_MSG = "Force-removing a worktree discards modified and untracked files. Remove without `force: true`, or ask Alex."
 export const OPAQUE_TOOLS_MSG = "Code Mode `execute` must call `tools.<namespace>.<tool>(...)` directly with literal names (no aliasing or computed bracket access)."
 const PAGE_PORT_MSG = "The harness page is Alex's. Agents read state through the `harness_status` MCP tool."
@@ -714,6 +714,11 @@ export function guardExecute(env: Env): Out | null {
   }
   const portDeny = note(guardPagePort({ ...env, ev: { ...env.ev, toolName: "mcp:browse:eval", input: { code } } }))
   if (portDeny) return portDeny
+  const ghDelCode = checkGithubDeleteCode(code)
+  if (ghDelCode) {
+    const denied = note(hit(env, "github-delete", ghDelCode))
+    if (denied) return denied
+  }
   const { commands, forceWorktree, pagePort, opaqueTools } = inspectExecute(code)
   if (pagePort) {
     const denied = note(hit(env, "page-port", PAGE_PORT_MSG))

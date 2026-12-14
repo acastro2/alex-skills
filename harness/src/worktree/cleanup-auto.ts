@@ -1,4 +1,4 @@
-// Fail-closed auto-approve policy for safe git cleanups (branch -D, worktree remove --force) in approve_command.
+// Fail-closed auto-approve policy for safe cleanups (git branch -D, git worktree remove --force, remote branch DELETE) in approve_command.
 import type { Database } from "bun:sqlite"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
@@ -18,7 +18,7 @@ const BUILD_OUTPUT_DIRS = new Set([
 const GIT_PATH = "/usr/local/bin:/usr/bin:/bin:/home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:/usr/local/git/bin"
 const GIT_BIN = Bun.which("git") ?? Bun.which("git", { PATH: GIT_PATH }) ?? "git"
 
-export type CleanupKind = "branch_delete" | "worktree_remove"
+export type CleanupKind = "branch_delete" | "worktree_remove" | "remote_branch_delete"
 
 export type CleanupAutoInput =
   | {
@@ -35,6 +35,14 @@ export type CleanupAutoInput =
       path: string
       run: Gh
       runGit: Git
+      now?: number
+    }
+  | {
+      kind: "remote_branch_delete"
+      repo: string
+      branch: string
+      argsAllowed: boolean
+      run: Gh
       now?: number
     }
 
@@ -280,12 +288,90 @@ function evaluateWorktreeRemove(
   return skip("head_unpushed")
 }
 
+function evaluateRemoteBranchDelete(
+  db: Database,
+  input: Extract<CleanupAutoInput, { kind: "remote_branch_delete" }>,
+): CleanupAutoResult {
+  const { repo, branch, argsAllowed, run } = input
+  const now = input.now ?? Date.now()
+  const skip = (reason: string): CleanupAutoResult => ({
+    decision: "skip",
+    kind: "remote_branch_delete",
+    repo,
+    target: branch,
+    reason,
+  })
+  const approve = (proof: string): CleanupAutoResult => ({
+    decision: "approve",
+    kind: "remote_branch_delete",
+    repo,
+    target: branch,
+    proof,
+  })
+
+  if (!argsAllowed) return skip("args_not_allowed")
+  if (countRecentAutoCleanups(db, now) >= CLEANUP_AUTO_HOURLY_CAP) return skip("hourly_cap")
+  if (!REPO_RE.test(repo)) return skip("args_not_allowed")
+  if (PROTECTED_BRANCHES.has(branch.toLowerCase())) return skip("protected_branch")
+
+  const defRes = runGhForRepo(repo, ["api", `repos/${repo}`, "--jq", ".default_branch"], run).r
+  const defaultBranch = defRes.code === 0 ? defRes.stdout.trim() : ""
+  if (!defaultBranch) return skip("default_branch_unavailable")
+  if (branch === defaultBranch) return skip("protected_branch")
+
+  const protRes = runGhForRepo(
+    repo,
+    ["api", `repos/${repo}/branches/${branch}`, "--jq", ".protected"],
+    run,
+  ).r
+  if (protRes.code !== 0 || protRes.stdout.trim() !== "false") return skip("protected_branch")
+
+  const tipRes = runGhForRepo(
+    repo,
+    ["api", `repos/${repo}/git/ref/heads/${branch}`, "--jq", ".object.sha"],
+    run,
+  ).r
+  const tip = tipRes.code === 0 ? tipRes.stdout.trim() : ""
+  if (!SHA_RE.test(tip)) return skip("branch_tip_unavailable")
+
+  const prRes = runGhForRepo(
+    repo,
+    ["pr", "list", "-R", repo, "--head", branch, "--state", "merged", "--json", "headRefOid"],
+    run,
+  ).r
+  if (prRes.code === 0) {
+    try {
+      const prs = JSON.parse(prRes.stdout)
+      const want = tip.toLowerCase()
+      if (
+        Array.isArray(prs) &&
+        prs.some((p) => p && typeof p === "object" && typeof p.headRefOid === "string" && p.headRefOid.toLowerCase() === want)
+      ) {
+        return approve("merged_pr")
+      }
+    } catch {}
+  }
+
+  const cmpRes = runGhForRepo(
+    repo,
+    ["api", `repos/${repo}/compare/${defaultBranch}...${tip}`, "--jq", ".status"],
+    run,
+  ).r
+  const status = cmpRes.code === 0 ? cmpRes.stdout.trim() : ""
+  if (status === "identical" || status === "behind") {
+    return approve("in_default")
+  }
+
+  return skip("remote_branch_unmerged")
+}
+
 export async function evaluateCleanupAuto(db: Database, input: CleanupAutoInput): Promise<CleanupAutoResult> {
   try {
     if (input.kind === "branch_delete") return evaluateBranchDelete(db, input)
+    if (input.kind === "remote_branch_delete") return evaluateRemoteBranchDelete(db, input)
     return evaluateWorktreeRemove(db, input)
   } catch {
-    const target = input.kind === "branch_delete" ? input.branch : input.path
+    const target = input.kind === "worktree_remove" ? input.path : input.branch
     return { decision: "skip", kind: input.kind, repo: input.repo, target, reason: "error" }
   }
 }

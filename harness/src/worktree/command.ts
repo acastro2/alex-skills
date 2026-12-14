@@ -1194,6 +1194,51 @@ function parseGhApiArgs(args: string[]): ParsedGhApi {
   return { method, effectiveMethod, hasBody, hasInput, inputFiles, hasAtFile, atFiles, fields, path }
 }
 
+const REMOTE_HEAD_REF_RE = /^\/?repos\/([\w.-]+\/[\w.-]+)\/git\/refs\/heads\/(.+)$/
+
+function parseRemoteBranchDelete(args: string[]): { repo: string; branch: string; argsAllowed: boolean } | null {
+  if (args[0] !== "api") return null
+  const api = parseGhApiArgs(args)
+  if (api.effectiveMethod !== "DELETE" || !api.path) return null
+  const m = REMOTE_HEAD_REF_RE.exec(api.path)
+  if (!m) return null
+  const repo = m[1]!
+  const branch = m[2]!
+
+  let methodCount = 0
+  let pathCount = 0
+  let strict = true
+  for (let i = 1; i < args.length; i++) {
+    const a = args[i]!
+    if (a === "-X" || a === "--method") {
+      const v = args[++i]
+      if (!v || v.toUpperCase() !== "DELETE") {
+        strict = false
+        break
+      }
+      methodCount++
+    } else if (/^(?:--method=|-X=?)delete$/i.test(a)) {
+      methodCount++
+    } else if (a === api.path) {
+      pathCount++
+    } else {
+      strict = false
+      break
+    }
+  }
+
+  const branchSyntaxOk =
+    !branch.includes("%") &&
+    !branch.includes("?") &&
+    !branch.includes("#") &&
+    !branch.includes("$") &&
+    !branch.includes("`") &&
+    (PROTECTED_BRANCHES.has(branch.toLowerCase()) || validateBranchName(branch) === null)
+
+  const argsAllowed = strict && methodCount === 1 && pathCount === 1 && REPO_RE.test(repo) && branchSyntaxOk
+  return { repo, branch, argsAllowed }
+}
+
 function parseDeployApproval(args: string[]): { repo: string; runId: string; environmentIds: string[]; path: string } | null {
   const api = parseGhApiArgs(args)
   if (!API_WRITE_METHODS.has(api.effectiveMethod)) return null
@@ -1983,16 +2028,19 @@ export async function approveCommand(
   }
 
   const tryAutoCleanup = async (extraLines: string[], envLabel?: string): Promise<boolean> => {
-    if (!isGit || !gitParsed) return false
+    const remoteDel = !isGit ? parseRemoteBranchDelete(args) : null
+    if ((!isGit || !gitParsed) && !remoteDel) return false
     seed(db)
     const autoMode = mode(db, "cleanup-auto")
     if (autoMode !== "enforce" && autoMode !== "advise") return false
 
     const res = await evaluateCleanupAuto(
       db,
-      gitParsed.action === "branch-delete"
-        ? { kind: "branch_delete", repo: gitParsed.repo, branch: gitParsed.branch, run, runGit }
-        : { kind: "worktree_remove", repo: gitParsed.repo, path: gitParsed.path, run, runGit },
+      remoteDel
+        ? { kind: "remote_branch_delete", repo: remoteDel.repo, branch: remoteDel.branch, argsAllowed: remoteDel.argsAllowed, run }
+        : gitParsed!.action === "branch-delete"
+          ? { kind: "branch_delete", repo: gitParsed!.repo, branch: gitParsed!.branch, run, runGit }
+          : { kind: "worktree_remove", repo: gitParsed!.repo, path: gitParsed!.path, run, runGit },
     )
 
     if (autoMode === "advise") {
