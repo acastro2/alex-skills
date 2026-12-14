@@ -1,0 +1,208 @@
+// Spec-first tests for the `github-delete` shell rule and the cleanup-auto kind `remote_branch_delete`.
+// Source of every expected value: the delete-guard spec (Alex 2026-12-13, "dangerous paths only").
+// Rows marked ALLOW pass on the code before the rule exists, by design: they pin that harmless DELETEs stay allowed.
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import type { Database } from "bun:sqlite"
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { join } from "node:path"
+import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
+import type { judge } from "../src/judgment.ts"
+import { openLedger } from "../src/ledger/db.ts"
+import { seed } from "../src/ledger/registry.ts"
+import { checkShell } from "../src/shell/rules.ts"
+import { shellCtx } from "../src/shell/ctx.ts"
+import { approveCommand } from "../src/worktree/command.ts"
+import { spawnGit, type Gh } from "../src/worktree/merge.ts"
+
+let dir: string
+let db: Database
+
+beforeEach(() => {
+  mkdirSync("/tmp/opencode", { recursive: true })
+  dir = mkdtempSync(join("/tmp/opencode", "harness-github-delete-"))
+  process.env.HARNESS_STATE_DIR = dir
+  delete process.env.HARNESS_DISABLE
+  db = openLedger()
+  seed(db)
+})
+
+afterEach(() => {
+  db.close()
+  delete process.env.HARNESS_STATE_DIR
+  rmSync(dir, { recursive: true, force: true })
+})
+
+// ---------- A. shell rule ----------
+
+const GQL = (m: string) => `gh api graphql -f query='mutation{${m}(input:{refId:"x"}){clientMutationId}}'`
+
+const DENY: string[] = [
+  // dangerous paths, every path form
+  "gh api -X DELETE repos/o/r",
+  "gh api -X DELETE /repos/o/r",
+  "gh api -X DELETE https://api.github.com/repos/o/r",
+  "gh api -X DELETE repos/o/r/git/refs/heads/b",
+  "gh api -X DELETE repos/o/r/git/refs/tags/v1",
+  "gh api -X DELETE repos/o/r/branches/main/protection",
+  "gh api -X DELETE repos/o/r/branches/x/protection/required_status_checks",
+  "gh api -X DELETE repos/o/r/rulesets/5",
+  "gh api -X DELETE orgs/o/rulesets/5",
+  "gh api -X DELETE repos/o/r/environments/prod",
+  "gh api -X DELETE orgs/o",
+  // every method form
+  "gh api -XDELETE repos/o/r",
+  "gh api --method=delete repos/o/r",
+  // a variable can hide a dangerous path: fail closed
+  "gh api -X DELETE repos/o/r/hooks/$ID",
+  'gh api -X DELETE "$P"',
+  // other tools and verbs
+  "curl -X DELETE https://api.github.com/repos/o/r",
+  "gh repo delete o/r --yes",
+  GQL("deleteRef"),
+  GQL("deleteRepository"),
+]
+
+const ALLOW: string[] = [
+  "gh api -X DELETE repos/o/r/hooks/12",
+  "gh api -X DELETE repos/o/r/issues/comments/9",
+  "gh api -X DELETE repos/o/r/labels/x",
+  "gh api -X DELETE repos/o/r/actions/runs/1",
+  "gh api repos/o/r",
+  "gh api graphql -f query='query{viewer{login}}'",
+  "curl -X DELETE https://example.com/repos/o/r",
+]
+
+test.each(DENY)("Given `%s`, When the shell guard checks it, Then rule github-delete denies and points to approve_command", (line) => {
+  const hit = checkShell(line, shellCtx(dir))
+  expect(hit?.ruleId).toBe("github-delete")
+  expect(hit?.message).toContain("approve_command")
+})
+
+test.each(ALLOW)("Given `%s`, When the shell guard checks it, Then it stays allowed", (line) => {
+  expect(checkShell(line, shellCtx(dir))).toBeNull()
+})
+
+// ---------- C. cleanup-auto kind remote_branch_delete (through approve_command) ----------
+
+const TIP = "a".repeat(40)
+const OTHER = "b".repeat(40)
+
+interface Hub {
+  default: string
+  protected: boolean | "error"
+  tip: string | null
+  merged: Array<{ head: string; oid: string }>
+  compare: "ahead" | "behind" | "identical" | "diverged"
+  calls: string[][]
+}
+
+const hub = (over: Partial<Hub> = {}): Hub => ({ default: "main", protected: false, tip: TIP, merged: [], compare: "ahead", calls: [], ...over })
+
+// Only the Gh seam is fake. It answers the read calls the spec names and records every DELETE.
+function makeGh(h: Hub): Gh {
+  return (args) => {
+    h.calls.push(args)
+    if (args[0] === "auth") return { code: 1, stdout: "", stderr: "" }
+    if (args[0] === "pr" && args[1] === "list") {
+      const i = args.indexOf("--head")
+      const head = i >= 0 ? args[i + 1] : undefined
+      const list = h.merged.filter((m) => !head || m.head === head)
+      return { code: 0, stdout: JSON.stringify(list.map((m) => ({ number: 7, state: "MERGED", headRefName: m.head, headRefOid: m.oid, mergedAt: "2026-12-01T00:00:00Z" }))), stderr: "" }
+    }
+    if (args[0] === "api") {
+      if (/delete/i.test(args.join(" "))) return { code: 0, stdout: "", stderr: "" }
+      const path = (args.find((a) => /^\/?repos\//.test(a)) ?? "").replace(/^\//, "")
+      const ok = (s: string) => ({ code: 0, stdout: `${s}\n`, stderr: "" })
+      if (path === "repos/o/bt-x") return ok(h.default)
+      if (/^repos\/o\/bt-x\/branches\/[^/]+$/.test(path)) return h.protected === "error" ? { code: 1, stdout: "", stderr: "boom" } : ok(String(h.protected))
+      if (/^repos\/o\/bt-x\/git\/ref\/heads\//.test(path)) return h.tip ? ok(h.tip) : { code: 1, stdout: "", stderr: "Not Found" }
+      if (/^repos\/o\/bt-x\/compare\//.test(path)) return ok(h.compare)
+    }
+    return { code: 0, stdout: "{}", stderr: "" }
+  }
+}
+
+const deletes = (h: Hub) => h.calls.filter((c) => c[0] === "api" && /delete/i.test(c.join(" ")))
+
+const noJudge: typeof judge = async () => ({ matters: { value: 0.1, source: "jev" } })
+const questionServer = { getClientVersion: () => ({ name: "opencode", version: "1.0.0" }), getClientCapabilities: () => ({}) } as unknown as Server
+
+function rows(event: string) {
+  const r = db.query("select rule_id, session_id, data_json from journal where event = ? order by seq asc").all(event) as Array<{ rule_id: string | null; session_id: string; data_json: string }>
+  return r.filter((x) => x.session_id === "s1").map((x) => ({ rule_id: x.rule_id, data: JSON.parse(x.data_json) as Record<string, any> }))
+}
+
+const approve = (command: string, h: Hub) => approveCommand(questionServer, db, { session: "s1", command }, makeGh(h), spawnGit, noJudge)
+
+const del = (b: string, method = "-X DELETE") => `gh api ${method} repos/o/bt-x/git/refs/heads/${b}`
+
+const AUTO: Array<{ name: string; command: string; h: Hub; proof: string }> = [
+  {
+    name: "a merged PR for head b whose headRefOid is the branch tip",
+    command: del("b"),
+    h: hub({ merged: [{ head: "b", oid: TIP }] }),
+    proof: "merged_pr",
+  },
+  {
+    name: "no PR but the tip is behind the default branch (--method=DELETE form)",
+    command: del("b", "--method=DELETE"),
+    h: hub({ compare: "behind" }),
+    proof: "in_default",
+  },
+]
+
+test.each(AUTO)("Given $name, When approve_command runs the remote branch DELETE, Then it runs with no question and one cleanup.auto row", async ({ command, h, proof }) => {
+  const out = await approve(command, h)
+
+  expect(out.ok).toBe(true)
+  expect(out.needs_question).toBeFalsy()
+  expect(out.questions).toBeUndefined()
+  expect(deletes(h)).toHaveLength(1)
+  expect(deletes(h)[0]!.join(" ")).toContain("repos/o/bt-x/git/refs/heads/b")
+  const auto = rows("cleanup.auto")
+  expect(auto).toHaveLength(1)
+  expect(auto[0]!.rule_id).toBe("cleanup-auto")
+  expect(auto[0]!.data.kind).toBe("remote_branch_delete")
+  expect(auto[0]!.data.proof).toBe(proof)
+  expect(rows("cleanup.auto_skipped")).toHaveLength(0)
+})
+
+const ASK: Array<{ name: string; command: string; h: Hub; reason: string }> = [
+  { name: "an unmerged branch (compare ahead, no PR)", command: del("b"), h: hub(), reason: "remote_branch_unmerged" },
+  { name: "a merged PR whose headRefOid is not the tip", command: del("b"), h: hub({ merged: [{ head: "b", oid: OTHER }] }), reason: "remote_branch_unmerged" },
+  { name: "the default branch (develop)", command: del("develop"), h: hub({ default: "develop", compare: "identical" }), reason: "protected_branch" },
+  { name: "a branch GitHub marks protected", command: del("b"), h: hub({ protected: true, compare: "identical" }), reason: "protected_branch" },
+  { name: "an extra --hostname flag", command: `${del("b")} --hostname x`, h: hub({ compare: "identical" }), reason: "args_not_allowed" },
+]
+
+test.each(ASK)("Given $name, When approve_command runs the remote branch DELETE, Then it asks Alex with reason $reason and deletes nothing", async ({ command, h, reason }) => {
+  const out = await approve(command, h)
+
+  expect(out.ok).toBe(false)
+  expect(out.needs_question).toBe(true)
+  expect(deletes(h)).toHaveLength(0)
+  expect(rows("cleanup.auto")).toHaveLength(0)
+  const skipped = rows("cleanup.auto_skipped")
+  expect(skipped).toHaveLength(1)
+  expect(skipped[0]!.data.reason).toBe(reason)
+})
+
+test("Given a tag ref DELETE that looks provably safe, When approve_command runs it, Then it asks Alex and journals no cleanup.auto row", async () => {
+  const h = hub({ compare: "identical" })
+  const out = await approve("gh api -X DELETE repos/o/bt-x/git/refs/tags/v1", h)
+
+  expect(out.needs_question).toBe(true)
+  expect(deletes(h)).toHaveLength(0)
+  expect(rows("cleanup.auto")).toHaveLength(0)
+})
+
+// ---------- B. other dangerous deletes reach approve_command ----------
+
+test("Given gh api -X DELETE on a ruleset, When approve_command runs it, Then it asks Alex instead of answering Not needed", async () => {
+  const h = hub()
+  const out = await approve("gh api -X DELETE repos/o/bt-x/rulesets/5", h)
+
+  expect(out.message).not.toContain("Not needed")
+  expect(out.needs_question).toBe(true)
+  expect(deletes(h)).toHaveLength(0)
+})
