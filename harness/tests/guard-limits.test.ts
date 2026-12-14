@@ -53,6 +53,9 @@ const DENY: Array<[string, string]> = [
   ["alias g=gh; g api -X DELETE repos/o/r", "github-delete"],
   ["alias g=gh; g pr merge 1 --admin", "merge-in-shell"],
   ['g() { gh "$@"; }; g api -X DELETE repos/o/r', "github-delete"],
+  // local-iac: a wrapper function named like the tool must not hide the IaC call (replay regression)
+  ['tofu() { mise x opentofu@latest -- tofu "$@"; }; tofu init -backend=false -input=false', "local-iac"],
+  ['tofu() { mise x opentofu@1.12.0 -- tofu "$@"; }\ntofu apply -auto-approve -input=false', "local-iac"],
 ]
 
 const ALLOW: string[] = [
