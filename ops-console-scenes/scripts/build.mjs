@@ -2,6 +2,7 @@
 // Build and audit Ops Console scenes.
 //
 //   node scripts/build.mjs scenes.js --out dir          audit, then write dir/scenes.fragment.html and dir/page.html
+//   node scripts/build.mjs scenes.js --icons --out dir  audit icon scenes at 72 px, then write dir/icons.json and dir/scene.css
 //   node scripts/build.mjs scenes.js --audit            audit only; exit 1 on any problem
 //
 // scenes.js is a plain script that defines
@@ -19,7 +20,7 @@ const src = args.find((a) => !a.startsWith("--"));
 const flag = (n) => args.includes("--" + n);
 const opt = (n, d) => (args.includes("--" + n) ? args[args.indexOf("--" + n) + 1] : d);
 if (!src) {
-  console.error("usage: node scripts/build.mjs scenes.js [--out dir] [--audit]");
+  console.error("usage: node scripts/build.mjs scenes.js [--out dir] [--icons] [--audit]");
   process.exit(2);
 }
 
@@ -38,6 +39,51 @@ const GL = new Proxy(glyphs, {
   },
 });
 const { SCENES, PAGE } = new Function("Scene", recipes + "\n" + source + '\n;return {SCENES:SCENES,PAGE:typeof PAGE==="undefined"?null:PAGE}')(Scene);
+
+// ---- icon mode: audit at 72 px, write icons.json and scene.css ----
+if (flag("icons")) {
+  const iconEntries = Object.entries(SCENES).filter(([, sc]) => sc.opt && sc.opt.icon);
+  if (!iconEntries.length) {
+    console.error("FAIL: no icon scenes found (set opt: { icon: true }).");
+    process.exit(1);
+  }
+  let problems = 0;
+  const rows = [];
+  for (const [id, sc] of iconEntries) {
+    const s = new Scene();
+    sc.build(s, GL);
+    const t = process.hrtime.bigint();
+    const a = s.audit(72, { maxUnit: sc.opt && sc.opt.maxUnit, icon: true });
+    const ms = Number(process.hrtime.bigint() - t) / 1e6;
+    rows.push(`${id.padEnd(12)} ${String(72).padStart(5)}px  ${String(a.stats.parts).padStart(4)} parts  ${ms.toFixed(1).padStart(6)} ms  ${a.problems.length ? "✕ " + a.problems.length + " problems" : "✓ clean"}`);
+    a.problems.forEach((p) => rows.push("      ✕ " + p));
+    a.warnings.forEach((p) => rows.push("      ▲ " + p));
+    problems += a.problems.length;
+  }
+  console.log(rows.join("\n"));
+  console.log(problems ? `\nFAIL: ${problems} problem(s). Fix the geometry, then build again.` : `\nPASS: ${iconEntries.length} icon(s) clean at 72 px.`);
+  if (problems || flag("audit")) process.exit(problems ? 1 : 0);
+
+  const out = opt("out", ".");
+  fs.mkdirSync(out, { recursive: true });
+  const icons = {};
+  for (const [id, sc] of iconEntries) {
+    const s = new Scene();
+    sc.build(s, GL);
+    icons[id] = s.render(96, {
+      motion: false,
+      icon: true,
+      label: sc.label || sc.title || id,
+      maxUnit: sc.opt && sc.opt.maxUnit,
+    });
+  }
+  const iconsPath = path.join(out, "icons.json");
+  const cssPath = path.join(out, "scene.css");
+  fs.writeFileSync(iconsPath, JSON.stringify(icons, null, 2) + "\n");
+  fs.writeFileSync(cssPath, A("scene.css"));
+  console.log(`wrote ${iconsPath} (${iconEntries.length} icons) and ${cssPath}`);
+  process.exit(0);
+}
 
 // ---- audit: three widths, zero problems ----
 let problems = 0;

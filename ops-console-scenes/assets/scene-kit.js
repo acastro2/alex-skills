@@ -69,7 +69,7 @@ function inPoly(pt,poly){var c=false,n=poly.length,i,j;for(i=0,j=n-1;i<n;j=i++){
 
 /* ---------- render ---------- */
 P.render=function(width,opt){
-  opt=opt||{};var pad=opt.pad==null?12:opt.pad,mo=opt.motion!==false,avail=width-2*pad,ex=opt.explode||0;
+  opt=opt||{};var icon=!!opt.icon,pad=opt.pad==null?(icon?2:12):opt.pad,mo=icon?false:opt.motion!==false,avail=width-2*pad,ex=opt.explode||0;
   var L=[],labels=[],ground=null,maxLv=0,segN={};
   this.it.forEach(function(i){
     if(i.o.lv>maxLv)maxLv=i.o.lv;
@@ -83,7 +83,7 @@ P.render=function(width,opt){
     if(i.o.move){var mvv=U(i.o.move[0],i.o.move[1],i.o.move[2]||0);b[0]=Math.min(b[0],s[0]+mvv[0]);b[1]=Math.max(b[1],s[1]+mvv[0]);b[2]=Math.min(b[2],s[2]+mvv[1]);b[3]=Math.max(b[3],s[3]+mvv[1])}
     b[0]=Math.min(b[0],s[0]);b[1]=Math.max(b[1],s[1]);b[2]=Math.min(b[2],s[2]-up);b[3]=Math.max(b[3],s[3])});
   if(b[0]>b[1])b=[0,1,0,1];
-  var sw=b[1]-b[0],uFull=Math.min(opt.maxUnit||44,avail/sw),hulls=solids.map(function(i){return hull(i.bx)}),zhulls=hulls.concat(L.filter(function(i){return i.k==="zone"}).map(function(i){return hull(i.bx)}));
+  var sw=b[1]-b[0],sh=b[3]-b[2],uFull=icon?Math.min(opt.maxUnit||avail,avail/Math.max(sw,sh,E)):Math.min(opt.maxUnit||44,avail/sw),hulls=solids.map(function(i){return hull(i.bx)}),zhulls=hulls.concat(L.filter(function(i){return i.k==="zone"}).map(function(i){return hull(i.bx)}));
   /* label metrics */
   labels.forEach(function(i){var t=String(i.text),w,h,pr=i.o.kind==="prompt";i.pin=i.band=null;
     if(i.k==="call"){w=t.length*(i.o.cap?7.7:8);if(i.o.sub)w=Math.max(w,String(i.o.sub).length*7.3);i.w=w+4;i.h=i.o.sub?33:15}
@@ -104,19 +104,19 @@ P.render=function(width,opt){
         (az?zhulls:hulls).forEach(function(hp){var v=extent(hp,ya,yb,sg);if(v!=null&&(edge==null||sg*v>sg*edge))edge=v});
         edge=edge==null?i.ax:Math.max(sg*edge*u,sg*i.ax)*sg;i.lx=sg>0?edge+24:edge-24-i.w;i.ly=i.cy-i.h/2})});
     var o=[b[0]*u,b[1]*u,b[2]*u,b[3]*u];labels.forEach(function(i){o[0]=Math.min(o[0],i.lx);o[1]=Math.max(o[1],i.lx+i.w);o[2]=Math.min(o[2],i.ly-2);o[3]=Math.max(o[3],i.ly+i.h+2)});return grow(o,u)}
-  var u=uFull,box,k,cmp=!!opt.compact&&labels.length>0;
+  var u=uFull,box,k,cmp=!icon&&!!opt.compact&&labels.length>0;
   /* labels clear zones as well as blocks, so no text sits on a zone's fill, unless that shrinks the drawing by more than 15% */
   function fit(az){var v=uFull;for(k=0;k<14;k++){box=place(v,az);if(box[1]-box[0]<=avail+.5)break;v=Math.max(4,v*avail/(box[1]-box[0])*0.99)}return v}
-  var uz=fit(true),u0=fit(false),AZ=uz>=u0*0.85;
-  if(!cmp){u=AZ?uz:u0;
+  var uz=icon?uFull:fit(true),u0=icon?uFull:fit(false),AZ=uz>=u0*0.85;
+  if(!cmp&&!icon){u=AZ?uz:u0;
     if(labels.length&&opt.compact!==false&&(u<uFull*0.58||u<9))cmp=true}
   var band={top:0,bottom:0},legend=[],pins=0;
   if(cmp){u=uFull;box=[b[0]*u,b[1]*u-10,b[2]*u,b[3]*u];
     labels.forEach(function(i){i.ax=i.a[0]*u;i.ay=i.a[1]*u;if(i.k==="card"){var bn=(i.o.dy==null?-1:i.o.dy)<0?"top":"bottom";i.band=bn;i.w=Math.min(i.w,avail);if(i.o.note)i.h-=17;i.off=band[bn];band[bn]+=i.h+12}else{i.pin=++pins;legend.push({pin:i.pin,text:i.text,sub:i.o.sub})}});
     zones.forEach(function(i,n){i.zpin=String.fromCharCode(65+n);legend.push({pin:i.zpin,text:i.label,sq:1})})}
-  box=cmp?box:place(u,AZ);
+  box=icon?[b[0]*u,b[1]*u,b[2]*u,b[3]*u]:(cmp?box:place(u,AZ));
   var rowH=legend.some(function(i){return i.sub&&(String(i.text).length+String(i.sub).length)*7.7+44>avail})?36:22,legH=legend.length?legend.length*rowH+14:0;
-  var W=width,top=band.top+maxLv*ex,H=Math.ceil(box[3]-box[2]+2*pad+top+band.bottom+legH),ox=pad+(avail-(box[1]-box[0]))/2-box[0],oy=pad-box[2]+top,uid="sc"+(++UID)+"_",ux=K*u,uy=.5*u;
+  var W=width,top=band.top+maxLv*ex,H=icon?W:Math.ceil(box[3]-box[2]+2*pad+top+band.bottom+legH),ox=pad+(avail-(box[1]-box[0]))/2-box[0],oy=icon?pad+(avail-(box[3]-box[2]))/2-box[2]:pad-box[2]+top,uid="sc"+(++UID)+"_",ux=K*u,uy=.5*u;
   function Q(x,y,z){var p=U(x,y,z);return [+(p[0]*u+ox).toFixed(1),+(p[1]*u+oy).toFixed(1)]}
   function pts(a){return a.map(function(p){return p[0]+","+p[1]}).join(" ")}
   function pg(cls,a,extra){return '<polygon class="'+cls+'" points="'+pts(a)+'"'+(extra||'')+'/>'}
@@ -153,12 +153,14 @@ P.render=function(width,opt){
       else if(m.l){p0=onFace(bx,m.f,m.l[0],m.l[1]);p1=onFace(bx,m.f,m.l[2],m.l[3]);s+='<path class="m-l'+(m.t?" "+m.t:"")+'" d="M'+p0[0]+" "+p0[1]+"L"+p1[0]+" "+p1[1]+'"/>'}
       else if(m.d){p0=onFace(bx,m.f,m.d[0],m.d[1]);s+='<circle class="m-d'+(m.t?" "+m.t:"")+'" cx="'+p0[0]+'" cy="'+p0[1]+'" r="'+(m.rad||1.5)+'"/>'}});
     return s}
-  var SYM={ok:"\u2713",warn:"\u25B2",crit:"\u2715",info:"i"};
+  var SYM={ok:"\u2713",warn:"\u25B2",crit:"\u2715",info:"i"},skippedGlyphs=[];
   function topArt(i){var bx=i.bx,o=i.o,a=bx[3]-bx[0],bb=bx[4]-bx[1],s="",sym=!o.glyph&&!o.mono&&!o.logo&&SYM[o.tone];
     if(sym){o={mono:sym,gs:.95}}
     /* an icon too small to read is a blob: below 16px across it is not drawn */
-    if((o.glyph||o.mono||o.logo)&&Math.min(a,bb)*(o.gs||0.6)*u>=16){var gs=Math.min(a,bb)*(o.gs||0.6),sc=gs/24,go=Q(bx[0]+(a-gs)/2,bx[1]+(bb-gs)/2,bx[5]),mt='matrix('+(ux*sc).toFixed(4)+' '+(uy*sc).toFixed(4)+' '+(-ux*sc).toFixed(4)+' '+(uy*sc).toFixed(4)+' '+go[0]+' '+go[1]+')';
+    var wantArt=!!(o.glyph||o.mono||o.logo),gsFrac=o.gs||(icon?0.68:0.6),artPx=Math.min(a,bb)*gsFrac*u;
+    if(wantArt&&artPx>=16){var gs=Math.min(a,bb)*gsFrac,sc=gs/24,go=Q(bx[0]+(a-gs)/2,bx[1]+(bb-gs)/2,bx[5]),mt='matrix('+(ux*sc).toFixed(4)+' '+(uy*sc).toFixed(4)+' '+(-ux*sc).toFixed(4)+' '+(uy*sc).toFixed(4)+' '+go[0]+' '+go[1]+')';
       s+=o.logo?'<g transform="'+mt+'"><image href="'+esc(o.logo)+'" width="24" height="24"/></g>':o.glyph?'<g class="sc-glyph" transform="'+mt+'">'+o.glyph+'</g>':'<g transform="'+mt+'"><text class="sc-mono" x="12" y="17" text-anchor="middle">'+esc(o.mono)+'</text></g>'}
+    else if(wantArt){skippedGlyphs.push({i:i,px:artPx})}
     if(i.o.led){var l2=Q(bx[0]+Math.min(.18,a/4),bx[1]+Math.min(.18,bb/4),bx[5]);s+='<circle class="sc-led" cx="'+l2[0]+'" cy="'+l2[1]+'" r="2.6"/>'}
     return s}
   var out="",pk={},left={},zl=[],clipN=0;
@@ -217,7 +219,7 @@ P.render=function(width,opt){
       var t=out1(h,0),lim=area(h)*4,n=0;if(t==null)return A;
       while(n++<4){var q=U(P(t)),nb=hulls.filter(function(g){return g!==h&&area(g)<lim&&inPoly(q,g)})[0];if(!nb)break;var t2=out1(nb,t);if(t2==null)break;t=t2;h=nb}
       var r=P(t);return[+r[0].toFixed(1),+r[1].toFixed(1)]};
-  labels.forEach(function(i){var o=i.o,A=[+(i.ax+ox).toFixed(1),+(i.ay+oy).toFixed(1)],g='<g class="sc-'+i.k+(o.kind==="prompt"?" prompt":"")+' sc-i"'+st()+ga(i)+'>',x,y,ty,pr=o.kind==="prompt";
+  if(!icon)labels.forEach(function(i){var o=i.o,A=[+(i.ax+ox).toFixed(1),+(i.ay+oy).toFixed(1)],g='<g class="sc-'+i.k+(o.kind==="prompt"?" prompt":"")+' sc-i"'+st()+ga(i)+'>',x,y,ty,pr=o.kind==="prompt";
     if(i.pin){g+='<circle class="sc-pinb" cx="'+A[0]+'" cy="'+A[1]+'" r="9"/><text class="sc-pint" x="'+A[0]+'" y="'+(A[1]+3.2)+'" text-anchor="middle">'+i.pin+'</text>';out+=wrap(i,g+'</g>');return}
     if(i.band){x=(W-i.w)/2;y=i.band==="top"?pad+i.off:H-pad-band.bottom+12+i.off;if(!pr||o.lead){A=snap(A,[A[0],i.band==="top"?y+i.h:y]);g+='<path class="sc-lead" d="M'+A[0]+" "+A[1]+"L"+A[0]+" "+(i.band==="top"?y+i.h:y).toFixed(1)+'"/><circle class="sc-pin" cx="'+A[0]+'" cy="'+A[1]+'" r="2.5"/>'}}
     else{x=i.lx+ox;y=i.ly+oy;var ex2=i.dir>0?x:x+i.w,ey=y+(i.k==="call"?(o.sub?10:7):i.h/2);if(!pr||o.lead||!i.manual){var EE=[+(ex2-i.dir*(i.k==="call"?5:0)).toFixed(1),+ey.toFixed(1)];A=snap(A,EE);g+='<path class="sc-lead" d="M'+A[0]+" "+A[1]+"L"+EE[0]+" "+EE[1]+'"/><circle class="sc-pin" cx="'+A[0]+'" cy="'+A[1]+'" r="2.5"/>'}}
@@ -228,12 +230,12 @@ P.render=function(width,opt){
       else g+='<rect class="sc-bar" x="'+(x+.5).toFixed(1)+'" y="'+(y+.5).toFixed(1)+'" width="3" height="'+(i.h-1)+'"/><text class="sc-h" x="'+(x+16).toFixed(1)+'" y="'+ty.toFixed(1)+'">'+esc(i.text)+'</text>'+(o.sub?'<text class="sc-sub" x="'+(x+16).toFixed(1)+'" y="'+(ty+17).toFixed(1)+'">'+esc(o.sub)+'</text>':'')+(o.note&&!i.band?'<text class="sc-note" x="'+(x+16).toFixed(1)+'" y="'+(ty+(o.sub?34:17)).toFixed(1)+'">'+esc(o.note)+'</text>':'')}
     out+=wrap(i,g+'</g>')});
   if(legend.length){var ly=H-pad-band.bottom-legH+18;out+='<g class="sc-legend">';legend.forEach(function(i,n){var y=ly+n*rowH;out+=(i.sq?'<rect class="sc-pinb" x="'+(pad+2)+'" y="'+(y-11)+'" width="14" height="14"/>':'<circle class="sc-pinb" cx="'+(pad+9)+'" cy="'+(y-4)+'" r="9"/>')+'<text class="sc-pint" x="'+(pad+9)+'" y="'+(y-.8)+'" text-anchor="middle">'+i.pin+'</text><text class="sc-lab" x="'+(pad+26)+'" y="'+y+'">'+esc(i.text)+(i.sub&&rowH===22?'<tspan class="sc-sub" dx="10">'+esc(i.sub)+'</tspan>':'')+'</text>'+(i.sub&&rowH===36?'<text class="sc-sub" x="'+(pad+26)+'" y="'+(y+15)+'">'+esc(i.sub)+'</text>':'')});out+='</g>'}
-  this._L={u:u,W:W,H:H,ox:ox,oy:oy,compact:cmp,lbox:lbox,zl:zl,hulls:hulls,solids:solids,pen:S.pen,cycles:S.cycles,items:L.length,segs:L.filter(function(i){return i.k==="seg"}),labels:labels.length};
+  this._L={u:u,W:W,H:H,ox:ox,oy:oy,compact:cmp,lbox:lbox,zl:zl,hulls:hulls,solids:solids,pen:S.pen,cycles:S.cycles,items:L.length,segs:L.filter(function(i){return i.k==="seg"}),labels:labels.length,rawLabels:labels,labeledZones:zones,pins:pins,skippedGlyphs:skippedGlyphs};
   return '<svg class="sc" viewBox="0 0 '+W+" "+H+'" width="'+W+'" height="'+H+'" role="img" aria-label="'+esc(opt.label||"Isometric scene")+'">'+out+'</svg>'};
 
 /* ---------- audit: measure, then look ---------- */
 /* Returns {problems:[], warnings:[], stats:{}}. A scene ships with problems at zero. */
-P.audit=function(width,opt){var t0=Date.now();opt=opt||{};this.render(width||960,{motion:false,compact:opt.compact,maxUnit:opt.maxUnit});
+P.audit=function(width,opt){var t0=Date.now();opt=opt||{};var icon=!!opt.icon;this.render(width||(icon?72:960),{motion:false,compact:icon?false:opt.compact,maxUnit:opt.maxUnit,icon:icon});
   var L=this._L,pr=[],wn=[],S=L.solids,i,j,name=function(s){return (s.o.title||s.o.mono||s.k)+"@"+[s.bx[0],s.bx[1],s.bx[2]].map(function(v){return +v.toFixed(2)}).join(",")};
   L.pen.forEach(function(p){var a=p[0],b=p[1];if(a.pri===4&&b.pri===4)pr.push("overlap: "+name(a)+" and "+name(b)+" occupy the same space");else if((a.k==="seg"||b.k==="seg")&&(a.pri===4||b.pri===4)){var s=a.k==="seg"?a:b,q=a.k==="seg"?b:a;pr.push("path through solid: a "+s.path.kind+" path passes through "+name(q))}});
   if(L.cycles)pr.push("depth order: "+L.cycles+" part(s) could not be ordered; split a long part or move it");
@@ -243,6 +245,12 @@ P.audit=function(width,opt){var t0=Date.now();opt=opt||{};this.render(width||960
     if(a.i.k==="call"){var hit=0,gx,gy;for(gx=0;gx<=4&&!hit;gx++)for(gy=0;gy<=2&&!hit;gy++){var pt=[(a.x+a.w*gx/4-L.ox)/L.u,(a.y+a.h*gy/2-L.oy)/L.u];if(L.hulls.some(function(h){return inPoly(pt,h)}))hit=1}if(hit)pr.push('label on geometry: "'+a.i.text+'" sits on a block')}}
   L.zl.forEach(function(z){L.lbox.forEach(function(a){if(a.x<z.x+z.w&&z.x<a.x+a.w&&a.y<z.y+z.h&&z.y<a.y+a.h)pr.push('label clash: "'+a.i.text+'" and zone name "'+z.i.label+'"; move the zone name with at')})});
   L.zl.forEach(function(a){var hit=0,gx;for(gx=0;gx<=4&&!hit;gx++){var pt=[(a.x+a.w*gx/4-L.ox)/L.u,(a.y+a.h*(gx%2)-L.oy)/L.u];if(L.hulls.some(function(h){return inPoly(pt,h)}))hit=1}if(hit)pr.push('zone label covered: "'+a.i.label+'" sits behind a block; move it with at:"left", "right" or "front"')});
+  if(icon){
+    L.rawLabels.forEach(function(lb){pr.push('icon has labels: '+(lb.k==="call"?"callout":lb.k)+' "'+lb.text+'"')});
+    L.labeledZones.forEach(function(z){pr.push('icon has labels: zone "'+z.label+'"')});
+    if(L.pins)pr.push('icon has labels: '+L.pins+' pin(s)');
+    L.skippedGlyphs.forEach(function(g){pr.push('glyph too small for icon: '+name(g.i)+' ('+g.px.toFixed(1)+'px < 16px)')});
+  }
   var sig=S.filter(function(s){return s.o.tone==="signal"}).length,hot={};L.segs.forEach(function(s){if(s.path.kind==="hot")hot[s.path.seq]=1});hot=Object.keys(hot).length;
   if(sig>1)wn.push(sig+" signal blocks; the rule is one");if(hot>1)wn.push(hot+" live paths; the rule is one");
   if(L.labels>7)wn.push(L.labels+" labels; aim for five or fewer, seven at most");
