@@ -4,20 +4,19 @@ Read this guide when running `desk --newsletter`. This mode turns verified team 
 
 ## 1. End-to-end flow
 
+The monthly newsletter is a one-pass digest built from the rolling changelog ([pm-changelog.md](pm-changelog.md)). It replaces the old item-by-item co-writing loop so Alex reviews one complete draft and approves once.
+
 ```mermaid
 flowchart LR
-  E[Gather evidence & pitches] --> H[Hard gates: rules]
-  H --> J[Jev suitability rubric]
-  J --> F[Framing advice]
-  F --> C[Co-writing loop with Alex]
-  C --> R[Review gate & re-screen]
-  R --> N1[Render artifact + email]
-  N1 --> U[Upload artifact: private - mandatory]
-  U --> A{Alex approves?}
-  A -->|edit| C
-  A -->|yes| P[Share artifact + re-render email with URL]
-  P --> D[Create Graph Outlook draft or clipboard fallback]
-  D --> L[Record issue in curated.json]
+  C["render_changelog.py --digest-since"] --> P[Pick 1 headline + up to 4 shipped + tips]
+  P --> H[Hard gates + one batched ask_jev]
+  H --> D[Write full draft + link to changelog]
+  D --> N1[Render artifact + email]
+  N1 --> U[Upload private preview]
+  U --> A{One approval}
+  A -->|edits| D
+  A -->|yes| S[Share artifact + re-render email]
+  S --> O[Outlook draft + record in curated.json]
 ```
 
 ## 2. Config in `curated.json`
@@ -38,9 +37,20 @@ Store all publication and org settings under `config.newsletter`, `config.artifa
 
 If any required config key including `config.artifacts` is missing before the first real run, ask Alex once and save his answers to `curated.json`.
 
-## 3. Judging if an item belongs and how to frame it
+## 3. Building the digest from the changelog
 
-Run every candidate through three steps in order, whether it came from git, the tracker, daily notes, or a direct pitch from Alex.
+Start from the rolling changelog rather than re-gathering every PR from scratch.
+
+1. Run `desk/scripts/curator/render_changelog.py` with `--digest-since <last issue date>` (from the newest entry in `newsletter.issues`, or the start of the month on the first run) to produce the raw digest JSON:
+
+```bash
+python3 desk/scripts/curator/render_changelog.py \
+  --input "$OBSIDIAN_VAULT/Reports/Newsletter/changelog.json" \
+  --digest-since 2026-11-01 \
+  --out-digest "$OBSIDIAN_VAULT/Reports/Newsletter/2026-11/digest.json"
+```
+
+2. Run every candidate in the digest (plus any direct tip or coming-soon pitch from Alex) through Steps A, B, and C below.
 
 ### Step A: Hard gates (rules, never Jev)
 
@@ -51,36 +61,29 @@ Drop any candidate that fails one of these four rules before calling Jev:
 3. **Verified real evidence.** Require a real source read in this run for every item: a merged PR, a shipped release, a published doc, or a working demo. Never pad an issue with unverified chat.
 4. **Not already sent.** Check `newsletter.issues` in `curated.json`. Repeat an item only when a material new milestone shipped, such as moving from preview to general availability.
 
-### Step B: Typed `ask_jev` suitability rubric
+### Step B: One batched `ask_jev` call
 
-Run one `ask_jev` call per surviving candidate using the three newsletter questions (`newsletter_worthy`, `newsletter_slot`, and `needs_reframe`), then apply the decision thresholds in [pm-jev-gates.md](pm-jev-gates.md#newsletter-suitability-questions).
+Score all surviving candidates together in **ONE** `ask_jev` call using the batched newsletter questions (`<id>_worthy`, `<id>_slot`, and `<id>_reframe` per candidate) in [pm-jev-gates.md](pm-jev-gates.md#newsletter-suitability-questions). Never make one Jev call per item.
 
-### Step C: Editorial framing rubric
+### Step C: Select the digest slate
 
-An engineering newsletter serves builders, not status accounting. Give Alex a crisp editorial card for every candidate, including items he pitches himself:
+Pick a tight monthly cut from the scored digest:
 
-```
-[INCLUDE | UNSURE | DROP] <Working title>
-Jev: worthy 0.88 · slot shipped (0.91) · reframe 0.84
-Why: <one plain sentence on why engineers care, or what is missing>
-How to frame it:
-- Lead with what a builder can now do (never a ticket key, internal service rename, or PR title).
-- Add one concrete proof point from evidence (time saved, error drop, pilot count).
-- Add one try-it link or command; if nothing is tryable yet, move to Coming soon with a real ETA.
-Draft rewrite: "<title>": <1-2 sentence builder-facing summary>
-```
+- **Headline (Spotlight):** at most 1 standout release with clear proof and broad builder impact.
+- **Shipped:** at most 4 ready-to-use improvements.
+- **Tips & Demos / Coming Soon:** 1 to 2 concrete workflows or upcoming previews with real ETAs.
+- **Full changelog link:** add a link to `newsletter.changelog.artifact_url` in the intro or footer so readers can see every shipped change without bloating the email.
 
-For every **DROP** or weak **UNSURE** item, add one concrete line on **what would make it worthy in the next issue**, such as: "Ship the quickstart doc and a real benchmark from one pilot repo, then pitch it as Shipped".
+## 4. One-pass draft and single approval
 
-## 4. Co-writing loop with Alex
+Draft the full issue in one pass instead of negotiating item by item:
 
-Treat the issue as a short editorial desk session:
-
-1. Present the ranked slate by section: **Spotlight** with 1 item max, **Shipped** with 2–4 items, **Tips & Demos** with 1–2 concrete snippets or workflows, **Coming Soon** with 1–2 items that have real ETAs, and **Dropped / Hold for the next issue**.
-2. Ask Alex what to keep, cut, swap, or pitch.
-3. Run every new pitch from Alex through Step A, Step B, and Step C. Push back bluntly when a pitch reads like internal plumbing or lacks a try-it step.
-4. Draft all prose in [Alex's voice](../../alex-voice/SKILL.md): short sentences, plain words, active voice, and zero hype words (see the Never use list in [Alex's voice](../../alex-voice/SKILL.md#never-use)).
-5. Repeat until Alex approves the exact text of every item.
+1. Write all prose in [Alex's voice](../../alex-voice/SKILL.md): short sentences, plain words, active voice, and zero hype words (see [Never use](../../alex-voice/SKILL.md#never-use)). Lead every item with what a builder can now do, add one concrete proof point from evidence, and attach a try-it link.
+2. Save the issue JSON, render both `.artifact.html` and `.email.html` with `desk/scripts/curator/render_newsletter.py`, and upload the **private** preview artifact first (section 5, steps 2 and 3).
+3. Ask Alex **ONCE** through the `question` tool with the private preview URL and a short summary of the picked items:
+   - Approve to share the artifact and create the Outlook draft (recommended).
+   - Request edits (list all changes in one reply).
+4. If Alex asks for edits, apply every change in one pass, re-screen all edited text against Step A, re-render, and re-upload the private preview before sharing.
 
 ## 5. Review gate and dual publishing
 

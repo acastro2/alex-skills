@@ -58,6 +58,8 @@ Run [pm-wiki-pass.md](pm-wiki-pass.md) only on pages in `config.wiki.pages` whos
 
 Use the same gate and groups as `pm-board.md`: R F W B P order, grouped into Needs you, Check the words, and Routine. In Team mode, Alex answers through the `question` tool with one question per group. Cap lines at `review.daily_max_lines` (default 8), while Routine stays exempt as one answer.
 
+**Rolling changelog step:** if shipped evidence in the window produces one or more changelog candidates that pass the hard gates in [pm-changelog.md](pm-changelog.md), add **ONE** changelog question to this same review (it counts as one line toward `review.daily_max_lines`). On Alex's yes, run the append, render, in-place artifact update, live verification, and cursor update steps from [pm-changelog.md](pm-changelog.md). This keeps the shared changelog page current daily with no extra command.
+
 Overflow rolls to `open_items`, as today. Mark each entry either `rolled` (never shown to Alex) or `asked: <date>` (shown, and he skipped it), because re-asking a skipped line the same week is noise while a rolled line never asked must not be lost.
 
 - **Rolled:** propose it first on the next daily run, and propose it in the weekly run if it is still open.
