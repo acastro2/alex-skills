@@ -153,7 +153,8 @@ export function openChats(ledgerDb: Database, opts: OpenChatsOpts = {}): OpenCha
 
   for (const row of opened) {
     const base = row.title.slice(0, 40) || row.id.slice(0, 40)
-    const label = row.open_question ? `? ${base}` : base
+    // A label starting with "-" would be parsed by rex as a flag.
+    const label = row.open_question ? `? ${base}` : base.replace(/^-+/, "").trim() || row.id
     if (!sid) {
       const created = JSON.parse(
         runRex(["new", REX_SESSION, "--window", label, "-c", row.cwd, "--json", "--", "opencode", "-s", row.id, row.cwd]),
