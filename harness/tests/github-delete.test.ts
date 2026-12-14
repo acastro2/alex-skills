@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import type { judge } from "../src/judgment.ts"
+import { fromOpenCode } from "../src/adapters/normalize.ts"
 import { closeCore, decide } from "../src/core.ts"
 import { openLedger } from "../src/ledger/db.ts"
 import { append, upsertSession } from "../src/ledger/journal.ts"
@@ -81,6 +82,11 @@ const ALLOW: string[] = [
   "gh api repos/o/r",
   "gh api graphql -f query='query{viewer{login}}'",
   "curl -X DELETE https://example.com/repos/o/r",
+  // The word is data, not the mutation: reads that mention a delete name must not be denied.
+  `gh api graphql -f query='query{search(query:"deleteRef",type:ISSUE,first:1){issueCount}}'`,
+  `gh api graphql -f query='query{repository(owner:"o",name:"deleteRepository"){id}}'`,
+  "gh api -X DELETE repos/o/r/labels/good%20first%20issue",
+  "echo 1 | xargs -I{} gh api -X DELETE repos/o/r/hooks/{}",
 ]
 
 test.each(DENY)("Given `%s`, When the shell guard checks it, Then rule github-delete denies and points to approve_command", (line) => {
@@ -279,6 +285,14 @@ const BYPASS: Array<[string, string?]> = [
   ["curl -X DELETE https://api.github.com:/repos/o/r"],
   ["gh api -X DELETE REPOS/o/r"],
   ["gh api -iX PUT repos/o/r/pulls/1/merge", "merge-in-shell"], // a merge the shell guard already owns, hidden behind a clustered flag
+  ["http DELETE https://api.github.com/repos/o/r"],
+  ["xh DELETE https://api.github.com/orgs/o"],
+  ["http POST https://api.github.com/graphql query='mutation{deleteRef(input:{}){x}}'"],
+  ["gh api -X DELETE repos/o/{r,s}"],
+  [`python3 -c "import requests as r;r.delete('https://api.github.com/repos/o/r')"`],
+  [`node -e "require('https').request('https://api.github.com/repos/o/r',{method:'DELETE'})"`],
+  ["gh api -X DELETE /api/v3/repos/o/r"],
+  ["curl -F 'query=mutation{deleteRef(input:{}){x}}' https://api.github.com/graphql"],
 ]
 
 test.each(BYPASS)("Given `%s`, When the harness decides a shell call, Then it denies", async (command, rule = "github-delete") => {
@@ -286,6 +300,15 @@ test.each(BYPASS)("Given `%s`, When the harness decides a shell call, Then it de
 
   expect(out.outcome).toBe("deny")
   if (rule !== "any") expect(out.ruleId).toBe(rule)
+})
+
+// Code Mode `execute` carries the same delete as JavaScript, with backtick strings.
+test("Given Code Mode code that fetches a repo DELETE with template strings, When the harness decides, Then it denies with rule github-delete", async () => {
+  const code = "await fetch(`https://api.github.com/repos/o/r`,{method:`DELETE`})"
+  const out = await decide(fromOpenCode("tool.before", { sessionID: "s-gd", cwd: "/tmp/opencode", tool: "execute", input: { code } }))
+
+  expect(out.outcome).toBe("deny")
+  expect(out.ruleId).toBe("github-delete")
 })
 
 test.each(ALLOW)("Given `%s`, When the harness decides a shell call, Then it allows", async (command) => {
