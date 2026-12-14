@@ -1622,6 +1622,7 @@ function emit(raw: string[], out: Parsed, depth: number, inScript = false): stri
       out.opaque.push(`the command word ${a[0]} comes from a variable`)
     }
     // Same-line alias expansion (`alias g=gh; g api ...`, `alias g='gh api'; g ...`), non-recursive per alias name.
+    // Expansion only adds commands; fall through so the original call stays visible and a wrapper can never mask a deny.
     if (!a[0].includes("/") && out.aliases.has(a[0])) {
       const name = a[0]
       const val = out.aliases.get(name)!
@@ -1632,9 +1633,9 @@ function emit(raw: string[], out: Parsed, depth: number, inScript = false): stri
       } finally {
         out.aliases.set(name, val)
       }
-      return null
     }
     // Same-line shell function call (`g() { gh "$@"; }; g api ...`), non-recursive per function name.
+    // Expansion only adds commands; fall through so the original call stays visible and a wrapper can never mask a deny.
     if (!a[0].includes("/") && out.funcs.has(a[0])) {
       const name = a[0]
       const body = out.funcs.get(name)!
@@ -1644,7 +1645,6 @@ function emit(raw: string[], out: Parsed, depth: number, inScript = false): stri
       } finally {
         out.funcs.set(name, body)
       }
-      return null
     }
     a[0] = base
     out.programs.push(a[0])
