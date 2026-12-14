@@ -1,7 +1,7 @@
 // Security regression guards for lane l03-push: push-gate, verify, and landOnPush.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { closeCore, decide } from "../src/core.ts"
@@ -252,5 +252,82 @@ describe("l03-push: Finding 6 - compound trivial acceptance commands in verify()
       expect(b.verdict, commands.join(" ; ")).toBe("green")
     }
     expect(pushGate(db, { cwd: repo, command: "git push origin main" })).toBeNull()
+  })
+})
+
+// Rule `pr-stack` (spec: Alex, 2026-12-14). `gh pr create` in bt-hub with base main is denied when the branch's
+// changed units (services/<x>, libs/<x>, apps/<x>, .sre/tf/<x>) overlap an open PR to main from another branch.
+// Real git in a temp repo; `gh` is a fake script first on process.env.PATH that answers `pr list` and `pr view` from a JSON file.
+// The rule must spawn gh with the current process.env (Bun resolves a bare `gh` from the start-up PATH otherwise).
+// Real gh is walled off anyway: no token, empty config dir, and a dead proxy, so a miss can never reach GitHub.
+describe("pr-stack: gh pr create must stack on an overlapping open PR", () => {
+  const HEAD_REF = "feat/foo-base"
+  const prevPath = process.env.PATH
+  const WALL = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_CONFIG_DIR", "HTTPS_PROXY", "https_proxy", "ALL_PROXY"]
+  const prevWall = Object.fromEntries(WALL.map((k) => [k, process.env[k]]))
+  afterEach(() => {
+    process.env.PATH = prevPath
+    for (const k of WALL) {
+      if (prevWall[k] === undefined) delete process.env[k]
+      else process.env[k] = prevWall[k]
+    }
+    delete process.env.FAKE_GH_JSON
+    delete process.env.FAKE_GH_FAIL
+  })
+
+  // Open PR #4821 (head feat/foo-base) touched services/foo/a.ts. This branch touches services/foo/b.ts: same unit.
+  function scenario(opts: { headContainsOther: boolean }) {
+    run(repo, "remote", "set-url", "origin", "https://github.com/ChamberlainGroup-myQ-Shared/bt-hub.git")
+    run(repo, "checkout", "-q", "-b", HEAD_REF)
+    const otherSha = commit(repo, { "services/foo/a.ts": "a\n" }, "other pr")
+    run(repo, "checkout", "-q", "main")
+    const wt = worktreeNew(db, { session: "sess-S", repoCwd: repo, name: "wt-stack" })
+    if (opts.headContainsOther) run(wt.path, "merge", "-q", "--ff-only", otherSha)
+    commit(wt.path, { "services/foo/b.ts": "b\n" }, "mine")
+
+    const bin = join(base, "bin")
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\n[ -n "$FAKE_GH_FAIL" ] && { echo "HTTP 502" >&2; exit 1; }\ncase "$1 $2" in\n  "pr list") cat "$FAKE_GH_JSON" ;;\n  "pr view") cat "$FAKE_GH_JSON.one" ;;\n  *) exit 1 ;;\nesac\n`)
+    chmodSync(join(bin, "gh"), 0o755)
+    const pr = { number: 4821, headRefName: HEAD_REF, headRefOid: otherSha, baseRefName: "main", labels: [], files: [{ path: "services/foo/a.ts" }] }
+    writeFileSync(join(base, "prs.json"), JSON.stringify([pr]))
+    writeFileSync(join(base, "prs.json.one"), JSON.stringify(pr))
+    process.env.FAKE_GH_JSON = join(base, "prs.json")
+    for (const k of ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"]) process.env[k] = "none"
+    process.env.GH_CONFIG_DIR = join(base, "ghcfg")
+    process.env.HTTPS_PROXY = process.env.https_proxy = process.env.ALL_PROXY = "http://127.0.0.1:9"
+    process.env.PATH = `${bin}:${prevPath ?? ""}`
+    const body = join(base, "body.md")
+    writeFileSync(body, "## Why\nx\n\n## What\ny\n")
+    return (flags: string) => decideShell("sess-S", wt.path, `gh pr create --title t --body-file ${body} ${flags}`.trim())
+  }
+
+  test("denies a main-based PR whose unit overlaps open PR #4821, naming it and the stacking fix", async () => {
+    const create = scenario({ headContainsOther: false })
+    for (const flags of ["", "--base main"]) {
+      const d = await create(flags)
+      expect(d.outcome, flags).toBe("deny")
+      expect(d.ruleId, flags).toBe("pr-stack")
+      expect(d.message).toContain("4821")
+      expect(d.message).toContain(HEAD_REF)
+      expect(d.message).toContain(`git rebase --onto origin/${HEAD_REF} origin/main`)
+      expect(d.message).toContain(`gh pr create --base ${HEAD_REF}`)
+    }
+  })
+
+  test("allows the same overlap when the PR is stacked on the other branch (--base <headRef>)", async () => {
+    const create = scenario({ headContainsOther: false })
+    expect((await create(`--base ${HEAD_REF}`)).outcome).toBe("allow")
+  })
+
+  test("allows the overlap when HEAD already contains the other PR's head commit", async () => {
+    const create = scenario({ headContainsOther: true })
+    expect((await create("")).outcome).toBe("allow")
+  })
+
+  test("fails open when the gh lookup fails", async () => {
+    const create = scenario({ headContainsOther: false })
+    process.env.FAKE_GH_FAIL = "1"
+    expect((await create("")).outcome).toBe("allow")
   })
 })
