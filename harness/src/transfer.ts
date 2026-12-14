@@ -1,9 +1,10 @@
 // Per-session transfer between independent Den VM ledgers.
-// prepare freezes the source and returns a hash commitment plus portable workstream payload.
-// stage freezes a pending destination. release exposes the local preimage as the receipt.
-// activate checks the receipt against the commitment, restores the workstream, and unfreezes the target.
+// prepare freezes the source, mints a transfer signing key, and returns the verification key plus a hash commitment and portable workstream payload.
+// stage freezes a pending destination and returns a signed, persistent destination challenge.
+// release verifies that challenge, binds it as the single confirmation, signs the local preimage as the receipt, and keeps the source frozen.
+// activate verifies the receipt signature with the transfer verification key and local staged identity, restores the workstream, and unfreezes the target.
 import type { Database } from "bun:sqlite"
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, timingSafeEqual, verify } from "node:crypto"
 import { resolve } from "node:path"
 import { openLedger } from "./ledger/db.ts"
 import { ulid } from "./ledger/ulid.ts"
@@ -27,6 +28,10 @@ interface SourceRow {
   preimage: string
   payload_json: string
   worktree: string | null
+  verify_key: string
+  signing_key: string
+  confirmation: string | null
+  receipt_json: string | null
   state: "prepared" | "released" | "cancelled"
 }
 
@@ -36,8 +41,22 @@ interface StageRow {
   worktree: string
   commitment: string
   payload_json: string
+  verify_key: string
+  challenge: string
+  destination_key: string
+  destination_private_key: string
   state: "staged" | "activated"
   workstream_id: string | null
+}
+
+interface StageConfirmation {
+  transferId: string
+  target: string
+  worktree: string
+  commitment: string
+  challenge: string
+  destinationKey: string
+  confirmation: string
 }
 
 export const MAX_TRANSFER_INPUT_BYTES = 256 * 1024
@@ -49,6 +68,62 @@ function same(a: string, b: string): boolean {
   const ab = Buffer.from(a)
   const bb = Buffer.from(b)
   return ab.length === bb.length && timingSafeEqual(ab, bb)
+}
+
+function newKeyPair(): { publicKey: string; privateKey: string } {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519")
+  return {
+    publicKey: publicKey.export({ format: "pem", type: "spki" }).toString(),
+    privateKey: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+  }
+}
+
+function signText(text: string, privateKey: string): string {
+  return sign(null, Buffer.from(text, "utf8"), privateKey).toString("base64")
+}
+
+function verifyText(text: string, signature: string, publicKey: string): boolean {
+  try {
+    return verify(null, Buffer.from(text, "utf8"), publicKey, Buffer.from(signature, "base64"))
+  } catch {
+    return false
+  }
+}
+
+function stageMessage(s: Omit<StageConfirmation, "confirmation">): string {
+  return JSON.stringify([
+    "den-transfer:stage:v1",
+    s.transferId,
+    s.commitment,
+    s.target,
+    s.worktree,
+    s.challenge,
+    s.destinationKey,
+  ])
+}
+
+function receiptMessage(r: {
+  transferId: string
+  commitment: string
+  preimage: string
+  destinationKey: string
+  challenge: string
+  verificationKey: string
+}): string {
+  return JSON.stringify([
+    "den-transfer:receipt:v1",
+    r.transferId,
+    r.commitment,
+    r.preimage,
+    r.destinationKey,
+    r.challenge,
+    r.verificationKey,
+  ])
+}
+
+function requireString(v: unknown, what: string): string {
+  if (typeof v !== "string" || !v) throw new Error(`${what} is missing`)
+  return v
 }
 
 function parseObject(text: string, what: string): Record<string, any> {
@@ -171,13 +246,14 @@ function prepare(db: Database, source: string, id: string) {
 
       const preimage = randomBytes(32).toString("hex")
       const commitment = commit(id, preimage)
+      const keys = newKeyPair()
       const now = Date.now()
       db.query(
-        `insert into transfers_source(id, source_session_id, token, commitment, preimage, payload_json, worktree, state, created_at)
-         values(?, ?, ?, ?, ?, ?, ?, 'prepared', ?)`,
-      ).run(id, source, commitment, commitment, preimage, JSON.stringify(payload), worktree, now)
+        `insert into transfers_source(id, source_session_id, token, commitment, preimage, payload_json, worktree, verify_key, signing_key, state, created_at)
+         values(?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?)`,
+      ).run(id, source, commitment, commitment, preimage, JSON.stringify(payload), worktree, keys.publicKey, keys.privateKey, now)
       freeze(db, source, id, "source")
-      return { version: 1, transferId: id, token: commitment, commitment, payload, worktree }
+      return { version: 1, transferId: id, token: commitment, commitment, verificationKey: keys.publicKey, payload, worktree }
     })
     .immediate()
 }
@@ -203,6 +279,12 @@ function stage(db: Database, target: string, id: string, worktreeArg: string, in
   if (typeof p.token !== "string" || !p.token) throw new Error("prepare token is missing")
   if (typeof p.commitment !== "string" || !p.commitment) throw new Error("prepare commitment is missing")
   if (!same(p.token, p.commitment)) throw new Error("prepare token does not match commitment")
+  const verificationKey = requireString(p.verificationKey, "prepare verification key")
+  try {
+    createPublicKey(verificationKey)
+  } catch {
+    throw new Error("prepare verification key is invalid")
+  }
   if (p.worktree !== undefined && p.worktree !== null && typeof p.worktree !== "string") throw new Error("prepare worktree must be a string or null")
   const payload = normalizePayload(p.payload)
 
@@ -210,17 +292,47 @@ function stage(db: Database, target: string, id: string, worktreeArg: string, in
   const owned = db.query("select session_id from worktrees where path = ?").get(wtAbs) as { session_id: string | null } | null
   if (owned && owned.session_id && owned.session_id !== target) throw new Error("worktree belongs to another session")
 
+  const challenge = randomBytes(32).toString("hex")
+  const destination = newKeyPair()
+  const base = {
+    transferId: id,
+    commitment: p.commitment,
+    target,
+    worktree: wtAbs,
+    challenge,
+    destinationKey: destination.publicKey,
+  }
+  const signature = signText(stageMessage(base), destination.privateKey)
   const now = Date.now()
   db.transaction(() => {
     db.query(
-      `insert into transfers_stage(id, target_session_id, worktree, commitment, payload_json, state, created_at)
-       values(?, ?, ?, ?, ?, 'staged', ?)`,
-    ).run(id, target, wtAbs, p.commitment, JSON.stringify(payload), now)
+      `insert into transfers_stage(id, target_session_id, worktree, commitment, payload_json, verify_key, challenge, destination_key, destination_private_key, state, created_at)
+       values(?, ?, ?, ?, ?, ?, ?, ?, ?, 'staged', ?)`,
+    ).run(id, target, wtAbs, p.commitment, JSON.stringify(payload), verificationKey, challenge, destination.publicKey, destination.privateKey, now)
   }).immediate()
-  return { transferId: id, target, worktree: wtAbs, staged: true }
+  return { v: 1, ...base, verificationKey, signature }
 }
 
-function release(db: Database, source: string, id: string) {
+function verifyStageConfirmation(id: string, row: SourceRow, input: string): StageConfirmation {
+  const s = parseObject(input, "stage JSON on stdin")
+  if (s.v !== undefined && s.v !== 1) throw new Error("unsupported stage version")
+  const transferId = requireString(s.transferId, "stage transfer id")
+  if (transferId !== id) throw new Error("stage transfer id does not match")
+  const commitment = requireString(s.commitment, "stage commitment")
+  if (!same(commitment, row.commitment)) throw new Error("stage commitment does not match")
+  const verificationKey = requireString(s.verificationKey, "stage verification key")
+  if (!same(verificationKey, row.verify_key)) throw new Error("stage verification key does not match")
+  const target = requireString(s.target, "stage target")
+  const worktree = requireString(s.worktree, "stage worktree")
+  const challenge = requireString(s.challenge, "stage challenge")
+  const destinationKey = requireString(s.destinationKey, "stage destination key")
+  const signature = requireString(s.signature, "stage signature")
+  const base = { transferId: id, commitment, target, worktree, challenge, destinationKey }
+  if (!verifyText(stageMessage(base), signature, destinationKey)) throw new Error("stage signature is invalid")
+  return { ...base, confirmation: JSON.stringify([destinationKey, challenge]) }
+}
+
+function release(db: Database, source: string, id: string, input: string) {
   if (!source || !id) throw new Error("usage: harness transfer release <session> <transfer-id>")
   return db
     .transaction(() => {
@@ -228,16 +340,31 @@ function release(db: Database, source: string, id: string) {
       const row = db.query("select * from transfers_source where id = ? and source_session_id = ?").get(id, source) as SourceRow | null
       if (!row) throw new Error(`transfer not found for source: ${id}`)
       if (row.state === "cancelled") throw new Error("transfer was cancelled before release")
-      if (row.state === "prepared") {
-        const now = Date.now()
-        const changed = db
-          .query("update transfers_source set state = 'released', released_at = ? where id = ? and state = 'prepared'")
-          .run(now, id).changes
-        if (changed !== 1) throw new Error("transfer release state changed")
-        // The source stays frozen after release; only activate on the destination moves ownership.
-        freeze(db, source, id, "source")
+      const stage = verifyStageConfirmation(id, row, input)
+      if (row.state === "released") {
+        if (!row.confirmation || !row.receipt_json) throw new Error("transfer release confirmation is missing")
+        if (!same(row.confirmation, stage.confirmation)) throw new Error("transfer already released with a different confirmation")
+        return JSON.parse(row.receipt_json)
       }
-      return { v: 1, transferId: id, preimage: row.preimage, commitment: row.commitment }
+      const base = {
+        transferId: id,
+        commitment: row.commitment,
+        preimage: row.preimage,
+        destinationKey: stage.destinationKey,
+        challenge: stage.challenge,
+        verificationKey: row.verify_key,
+      }
+      const receipt = { v: 1, ...base, signature: signText(receiptMessage(base), row.signing_key) }
+      const now = Date.now()
+      const changed = db
+        .query(
+          "update transfers_source set state = 'released', released_at = ?, confirmation = ?, receipt_json = ? where id = ? and state = 'prepared'",
+        )
+        .run(now, stage.confirmation, JSON.stringify(receipt), id).changes
+      if (changed !== 1) throw new Error("transfer release state changed")
+      // The source stays frozen after release; only activate on the destination moves ownership.
+      freeze(db, source, id, "source")
+      return receipt
     })
     .immediate()
 }
@@ -266,10 +393,19 @@ function activate(db: Database, target: string, id: string, input: string) {
   const receipt = parseObject(input, "release receipt JSON on stdin")
   if (receipt.v !== undefined && receipt.v !== 1) throw new Error("unsupported receipt version")
   if (receipt.transferId !== id) throw new Error("receipt transfer id does not match")
-  if (typeof receipt.preimage !== "string" || !receipt.preimage) throw new Error("receipt preimage is missing")
-  if (typeof receipt.commitment !== "string" || !receipt.commitment) throw new Error("receipt commitment is missing")
-  if (!same(receipt.commitment, row.commitment)) throw new Error("receipt commitment does not match")
-  if (!same(commit(id, receipt.preimage), row.commitment)) throw new Error("receipt preimage does not match commitment")
+  const preimage = requireString(receipt.preimage, "receipt preimage")
+  const commitment = requireString(receipt.commitment, "receipt commitment")
+  if (!same(commitment, row.commitment)) throw new Error("receipt commitment does not match")
+  if (!same(commit(id, preimage), row.commitment)) throw new Error("receipt preimage does not match commitment")
+  const destinationKey = requireString(receipt.destinationKey, "receipt destination key")
+  if (!same(destinationKey, row.destination_key)) throw new Error("receipt destination key does not match staged identity")
+  const challenge = requireString(receipt.challenge, "receipt challenge")
+  if (!same(challenge, row.challenge)) throw new Error("receipt challenge does not match staged identity")
+  const verificationKey = requireString(receipt.verificationKey, "receipt verification key")
+  if (!same(verificationKey, row.verify_key)) throw new Error("receipt verification key does not match")
+  const signature = requireString(receipt.signature, "receipt signature")
+  const signed = { transferId: id, commitment, preimage, destinationKey, challenge, verificationKey }
+  if (!verifyText(receiptMessage(signed), signature, row.verify_key)) throw new Error("receipt signature is invalid")
   if (row.state === "activated") {
     return { activated: true, transferId: id, workstreamId: row.workstream_id, worktree: row.worktree }
   }
@@ -350,7 +486,7 @@ export function runTransfer(args: string[], input: string): unknown {
         return stage(db, rest[0]!, rest[1]!, rest[2]!, input)
       case "release":
         requireArgs(rest, 2, "harness transfer release <session> <id>")
-        return release(db, rest[0]!, rest[1]!)
+        return release(db, rest[0]!, rest[1]!, input)
       case "activate":
         requireArgs(rest, 2, "harness transfer activate <new-session> <id>")
         return activate(db, rest[0]!, rest[1]!, input)

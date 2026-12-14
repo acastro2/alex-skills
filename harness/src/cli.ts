@@ -217,7 +217,9 @@ export function main(argv: string[]): number {
   if (verb === "transfer") {
     try {
       const needsInput =
-        (rest[0] === "stage" && rest.length === 4) || (rest[0] === "activate" && rest.length === 3)
+        (rest[0] === "stage" && rest.length === 4) ||
+        (rest[0] === "release" && rest.length === 3) ||
+        (rest[0] === "activate" && rest.length === 3)
       const input = needsInput ? readStdinBounded(MAX_TRANSFER_INPUT_BYTES) : ""
       const out = runTransfer(rest, input)
       process.stdout.write(JSON.stringify(out) + "\n")

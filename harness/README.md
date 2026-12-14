@@ -153,7 +153,7 @@ Migrations are forward-only SQL files in `harness/src/ledger/migrations/`:
 | `006_worker_session_index.sql` | Adds `workers_session(worker_session_id)` |
 | `007_token_target.sql` | Adds `tokens.target` for scoped grants |
 | `008_non_journal_indexes.sql` | Keeps `journal` fixed at 7 indexes (including primary/unique) and adds 5 non-journal indexes (`bundles_head_sha`, `workers_parent`, `worktrees_session_state`, `workstreams_owner_updated`, `workstream_steps_ws_pos`) |
-| `017_den_transfer.sql` | Adds `transfers_source`, `transfers_stage`, and `transfer_freezes` for per-session transfer between independent Den VM ledgers |
+| `017_den_transfer.sql` | Adds `transfers_source`, `transfers_stage`, and `transfer_freezes` for per-session transfer between independent Den VM ledgers, including local transfer signing keys, destination challenges, and the bound release confirmation |
 
 `sweepTick()` (`harness/src/jobs/sweep.ts`) runs `PRAGMA analysis_limit = 1000; PRAGMA optimize;` every 30 minutes to keep query planner stats current without blocking hooks.
 
@@ -308,20 +308,20 @@ sequenceDiagram
   participant Src as Source VM ledger
   participant Den as Den coordinator
   participant Dst as Target VM ledger
-  Src->>Den: prepare <session> <id> -> token, payload, worktree
+  Src->>Den: prepare <session> <id> -> token, verification key, payload, worktree
   Note over Src: source prompt and tool calls are frozen
   Den->>Dst: stage <new-session> <id> <worktree> (prepare JSON stdin)
-  Note over Dst: target is frozen as pending destination
-  Src->>Den: release <session> <id> -> JSON receipt (idempotent)
-  Note over Src: source stays frozen; cancel is now refused
+  Note over Dst: target is frozen; signed destination challenge returned
+  Den->>Src: release <session> <id> (stage JSON stdin) -> signed JSON receipt
+  Note over Src: verified challenge bound as single confirmation; source stays frozen
   Den->>Dst: activate <new-session> <id> (receipt JSON stdin)
-  Note over Dst: receipt checked, workstream restored, target unfrozen
+  Note over Dst: signature and local staged identity checked, workstream restored, target unfrozen
 ```
 
-- `prepare` requires an existing source session, selects the source session's single owned active worktree (refusing if it owns multiple), and builds a portable payload with only `title`, `objective`, and `steps`. It refuses when the source has an active worker and stores a fresh random preimage locally on the source ledger with its hash commitment.
-- `stage` reserves only a fresh new-session with no prior history or owner. A pending fresh import stays frozen even when the prepare is refused; an existing unrelated session is rejected without being frozen. One transfer ID per target is allowed.
-- `release` returns the same receipt on every repeat call. `cancel` reopens the source only before release; the destination stays frozen.
-- `activate` requires the matching destination freeze for the transfer, verifies the receipt against the staged commitment, restores the workstream, steps, and target worktree row on the target ledger, and unfreezes only the activated target session.
+- `prepare` requires an existing source session, selects the source session's single owned active worktree (refusing if it owns multiple), and builds a portable payload with only `title`, `objective`, and `steps`. It refuses when the source has an active worker, mints a transfer-specific Ed25519 signing key (private key stays on the source ledger), and stores a fresh random preimage locally with its hash commitment.
+- `stage` reserves only a fresh new-session with no prior history or owner. A pending fresh import stays frozen even when the prepare is refused; an existing unrelated session is rejected without being frozen. One transfer ID per target is allowed. Stage returns a signed, persistent destination challenge bound to that ledger's random challenge and destination key, even when two destinations stage the same prepare with the same target session id.
+- `release` requires the stage JSON on stdin and verifies it against the source commitment and verification key. The first valid stage binds the irreversible release to exactly one confirmation; a repeat call with the same confirmation returns the identical signed receipt, and another confirmation is rejected. `cancel` reopens the source only before release; the destination stays frozen.
+- `activate` requires the matching destination freeze for the transfer, checks the receipt signature with the transfer verification key stored at stage, requires the receipt destination key and challenge to match the local staged identity and commitment, restores the workstream, steps, and target worktree row on the target ledger, and unfreezes only the activated target session.
 - `runTransfer(args, input)` in `harness/src/transfer.ts` is the programmatic entry point. Enforcement runs through `decide()` in `harness/src/core.ts` via `transfer_freezes` checks in `harness/src/policies/transfer.ts`, independent of the kill switch. The CLI validates argument counts, rejects malformed input, and bounds stdin to 256 KiB.
 
 Targeted test: `cd harness && bun test tests/den-transfer.test.ts`.
