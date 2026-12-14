@@ -18,7 +18,7 @@ const BUILD_OUTPUT_DIRS = new Set([
 const GIT_PATH = "/usr/local/bin:/usr/bin:/bin:/home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:/usr/local/git/bin"
 const GIT_BIN = Bun.which("git") ?? Bun.which("git", { PATH: GIT_PATH }) ?? "git"
 
-export type CleanupKind = "branch_delete" | "worktree_remove" | "remote_branch_delete"
+export type CleanupKind = "branch_delete" | "worktree_remove" | "remote_branch_delete" | "dangling_link"
 
 export type CleanupAutoInput =
   | {
