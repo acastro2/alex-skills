@@ -312,7 +312,7 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
   }
 
   if (!clean && !snapshot) return store(db, o, head, "partial", did, { clean, reruns: [], verdict: "partial", reason: "uncommitted changes" })
-  if (changed.length && changed.every((f) => f.endsWith(".md")))
+  if (!o.commands.length && changed.length && changed.every((f) => f.endsWith(".md")))
     return store(db, o, head, "green", did, { clean, reruns: [], verdict: "green", reason: "docs only" })
 
   let restore: string[] = []
