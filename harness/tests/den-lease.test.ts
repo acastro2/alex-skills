@@ -10,6 +10,12 @@
 //    reclaim or renew never succeed.
 // 4. After an onward move to a third VM, old released sources and epochs from the previous lease
 //    never succeed, and only the new destination can renew or reclaim.
+// 5. When a lease expires during an interrupted onward move after prepare but before release,
+//    normal execution stays blocked, cancel of the matching prepared transfer is allowed without
+//    reopening execution, and only the original destination can explicitly reclaim with its
+//    current epoch, rotating the epoch.
+// 6. When a lease expires after an onward transfer was released, retrying release with the same
+//    signed stage returns the same receipt, and the original released source never reopens.
 // Genuine transfers run across independent temp ledgers, with signed stage confirmation and signed
 // receipt; time is simulated by replacing Date.now() and passing the same time on events.
 import { afterEach, beforeEach, expect, test } from "bun:test"
@@ -352,4 +358,64 @@ test("given an onward transfer to a third VM, when the session moves again, then
       await rejectedOn(vm, ["reclaim", session, e])
     }
   }
+})
+
+test("given an interrupted onward move whose lease expires after prepare before release, when the prepared transfer is cancelled, then cancel is allowed without reopening execution and the original destination reclaims with a rotated epoch", async () => {
+  const src = "ses_src_lease_5"
+  const dst = "ses_dst_lease_5"
+  const id1 = "xfer-lease-5a"
+  const id2 = "xfer-lease-5b"
+  const T0 = clock
+
+  await activateTransfer("source", "target", src, dst, id1, worktree("wt-lease-5a"), T0)
+  const active = await leaseStatus("target", dst)
+  const e1 = String(active.epoch)
+
+  setClock(T0 + 100_000)
+  const prepared2 = await mustOn("target", ["prepare", dst, id2])
+  await mustOn("onward", ["stage", dst, id2, worktree("wt-lease-5b")], JSON.stringify(prepared2))
+
+  setClock(T0 + LEASE_MS)
+  await expectBlocked("target", dst)
+
+  const cancelled: any = await mustOn("target", ["cancel", dst, id2])
+  expect(cancelled.cancelled).toBe(true)
+  await expectBlocked("target", dst)
+
+  await rejectedOn("target", ["renew", dst, e1])
+  await mustOn("target", ["reclaim", dst, e1])
+  const reclaimed = await leaseStatus("target", dst)
+  expect(String(reclaimed.epoch)).not.toBe(e1)
+  expect(reclaimed.expiresAt).toBe(T0 + LEASE_MS + LEASE_MS)
+  await expectAllowed("target", dst)
+  await rejectedOn("target", ["renew", dst, e1])
+  await rejectedOn("target", ["reclaim", dst, e1])
+})
+
+test("given a released onward transfer whose lease later expires, when release retries with the identical signed stage, then the same receipt returns and the original never reopens", async () => {
+  const src = "ses_src_lease_6"
+  const dst = "ses_dst_lease_6"
+  const id1 = "xfer-lease-6a"
+  const id2 = "xfer-lease-6b"
+  const T0 = clock
+
+  await activateTransfer("source", "target", src, dst, id1, worktree("wt-lease-6a"), T0)
+  const active = await leaseStatus("target", dst)
+  const e1 = String(active.epoch)
+
+  setClock(T0 + 100_000)
+  const prepared2 = await mustOn("target", ["prepare", dst, id2])
+  const stage2 = await mustOn("onward", ["stage", dst, id2, worktree("wt-lease-6b")], JSON.stringify(prepared2))
+  const receipt2 = await mustOn("target", ["release", dst, id2], JSON.stringify(stage2))
+
+  setClock(T0 + LEASE_MS)
+  await expectBlocked("target", dst)
+  const retried = await mustOn("target", ["release", dst, id2], JSON.stringify(stage2))
+  expect(retried).toEqual(receipt2)
+  await expectBlocked("target", dst)
+
+  await rejectedOn("target", ["cancel", dst, id2])
+  await rejectedOn("target", ["reclaim", dst, e1])
+  await rejectedOn("target", ["renew", dst, e1])
+  await expectBlocked("target", dst)
 })

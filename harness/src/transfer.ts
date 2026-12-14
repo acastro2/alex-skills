@@ -237,6 +237,9 @@ function assertLeaseTransferable(db: Database, session: string, now: number): vo
 export function leaseStatus(db: Database, session: string, now = Date.now()): LeaseStatus {
   const row = leaseRow(db, session)
   if (!row) return { state: "none", epoch: "", expiresAt: 0 }
+  if (!isCurrentLeaseOwner(db, session, row.transfer_id)) {
+    return { state: "expired", epoch: row.epoch, expiresAt: row.expires_at }
+  }
   return leaseView(row, now)
 }
 
@@ -490,7 +493,6 @@ function release(db: Database, source: string, id: string, input: string) {
   return db
     .transaction(() => {
       requireSourceSession(db, source)
-      assertLeaseTransferable(db, source, Date.now())
       const row = db.query("select * from transfers_source where id = ? and source_session_id = ?").get(id, source) as SourceRow | null
       if (!row) throw new Error(`transfer not found for source: ${id}`)
       if (row.state === "cancelled") throw new Error("transfer was cancelled before release")
@@ -500,6 +502,7 @@ function release(db: Database, source: string, id: string, input: string) {
         if (!same(row.confirmation, stage.confirmation)) throw new Error("transfer already released with a different confirmation")
         return JSON.parse(row.receipt_json)
       }
+      assertLeaseTransferable(db, source, Date.now())
       const base = {
         transferId: id,
         commitment: row.commitment,
@@ -528,7 +531,6 @@ function cancel(db: Database, source: string, id: string) {
   return db
     .transaction(() => {
       requireSourceSession(db, source)
-      assertLeaseTransferable(db, source, Date.now())
       const row = db.query("select * from transfers_source where id = ? and source_session_id = ?").get(id, source) as SourceRow | null
       if (!row) throw new Error(`transfer not found for source: ${id}`)
       if (row.state === "released") throw new Error("transfer already released; source cannot reopen")
