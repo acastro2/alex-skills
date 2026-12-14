@@ -1228,6 +1228,7 @@ function parseRemoteBranchDelete(args: string[]): { repo: string; branch: string
   }
 
   const branchSyntaxOk =
+    !branch.includes("%") &&
     !branch.includes("?") &&
     !branch.includes("#") &&
     !branch.includes("$") &&

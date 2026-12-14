@@ -321,7 +321,7 @@ function evaluateRemoteBranchDelete(
 
   const protRes = runGhForRepo(
     repo,
-    ["api", `repos/${repo}/branches/${encodeURIComponent(branch)}`, "--jq", ".protected"],
+    ["api", `repos/${repo}/branches/${branch}`, "--jq", ".protected"],
     run,
   ).r
   if (protRes.code !== 0 || protRes.stdout.trim() !== "false") return skip("protected_branch")
@@ -354,7 +354,7 @@ function evaluateRemoteBranchDelete(
 
   const cmpRes = runGhForRepo(
     repo,
-    ["api", `repos/${repo}/compare/${encodeURIComponent(defaultBranch)}...${tip}`, "--jq", ".status"],
+    ["api", `repos/${repo}/compare/${defaultBranch}...${tip}`, "--jq", ".status"],
     run,
   ).r
   const status = cmpRes.code === 0 ? cmpRes.stdout.trim() : ""

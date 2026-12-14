@@ -1,6 +1,6 @@
 // tool.before for shell, edit, write and Code Mode execute: destructive, authority, path and code guards (Phase 1).
 import { homedir } from "node:os"
-import { checkShell } from "../shell/rules.ts"
+import { checkGithubDeleteCode, checkShell } from "../shell/rules.ts"
 import { checkPath } from "../shell/paths.ts"
 import { shellCtx } from "../shell/ctx.ts"
 import { guardEgress } from "./egress.ts"
@@ -714,6 +714,11 @@ export function guardExecute(env: Env): Out | null {
   }
   const portDeny = note(guardPagePort({ ...env, ev: { ...env.ev, toolName: "mcp:browse:eval", input: { code } } }))
   if (portDeny) return portDeny
+  const ghDelCode = checkGithubDeleteCode(code)
+  if (ghDelCode) {
+    const denied = note(hit(env, "github-delete", ghDelCode))
+    if (denied) return denied
+  }
   const { commands, forceWorktree, pagePort, opaqueTools } = inspectExecute(code)
   if (pagePort) {
     const denied = note(hit(env, "page-port", PAGE_PORT_MSG))

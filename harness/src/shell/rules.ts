@@ -607,13 +607,31 @@ function ghApiPendingDeployRejected(args: string[], apiPath: string): boolean {
 }
 
 // The HTTP method of a curl, wget or httpie command line, upper case, or null when the line sets none.
+// Last method flag wins (matches curl and gh api behaviour).
 function httpMethod(prog: string, args: string[]): string | null {
+  let method: string | null = null
   for (let i = 0; i < args.length; i++) {
     const a = args[i]
-    if ((a === "-X" || a === "--request" || a === "--method") && args[i + 1] !== undefined) return args[i + 1].toUpperCase()
+    if (a === "--") break
+    if ((a === "-X" || a === "--request" || a === "--method") && args[i + 1] !== undefined) {
+      method = args[++i].toUpperCase()
+      continue
+    }
     const m = /^(?:--request=|--method=|-X=?)(.+)$/.exec(a)
-    if (m) return m[1].toUpperCase()
+    if (m) {
+      method = m[1].toUpperCase()
+      continue
+    }
+    // Combined short flags before -X (e.g. `curl -sSX DELETE`, `curl -sSXDELETE`, `gh api -iX DELETE`).
+    const bundle = prog === "curl" ? /^-[sSLfIkivgNOJn46qRZ]+X(.*)$/.exec(a) : prog === "gh" ? /^-[ih]+X(.*)$/.exec(a) : null
+    if (bundle) {
+      const rest = bundle[1]
+      if (rest.length > 0) method = (rest.startsWith("=") ? rest.slice(1) : rest).toUpperCase()
+      else if (args[i + 1] !== undefined) method = args[++i].toUpperCase()
+      continue
+    }
   }
+  if (method !== null) return method
   if (prog === "http" || prog === "https" || prog === "xh") {
     const w = args.find((a) => /^(?:GET|PUT|POST|PATCH|DELETE|HEAD|OPTIONS)$/i.test(a))
     if (w) return w.toUpperCase()
@@ -745,6 +763,7 @@ function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
 // Alex 2026-12-13: deny dangerous GitHub DELETEs (denylist; other DELETE paths stay allowed) and route to approve_command.
 const GH_SEG = String.raw`(?:[\w.-]+|:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})`
 const GH_DEL_REPO = new RegExp(`^repos/${GH_SEG}/${GH_SEG}$`)
+const GH_DEL_REPO_ID = /^repositories\/[^/]+(?:\/.*)?$/
 const GH_DEL_REF = new RegExp(`^repos/${GH_SEG}/${GH_SEG}/git/refs/.+`)
 const GH_DEL_PROTECTION = new RegExp(`^repos/${GH_SEG}/${GH_SEG}/branches/.+/protection(?:/.*)?$`)
 const GH_DEL_RULESET = new RegExp(`^(?:repos/${GH_SEG}/${GH_SEG}|orgs/${GH_SEG})/rulesets/[^/]+$`)
@@ -759,9 +778,34 @@ const DELETE_GRAPHQL_MUTATIONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bdeleteRepositoryRuleset\b/, "a ruleset"],
 ]
 const DELETE_GRAPHQL_ANY = /\b(?:deleteRepository|deleteRef|deleteBranchProtectionRule|deleteEnvironment|deleteRepositoryRuleset)\b/
+const HTTP_CLIENT_VAL_FLAGS = set(
+  "-X", "--request", "--method",
+  "-H", "--header",
+  "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json",
+  "-F", "--form", "--form-string",
+  "-u", "--user", "--auth", "-a",
+  "-o", "--output", "-O", "--output-document",
+  "-A", "--user-agent", "-e", "--referer",
+  "-b", "--cookie", "-c", "--cookie-jar",
+  "-w", "--write-out", "-m", "--max-time", "--connect-timeout",
+  "-x", "--proxy", "-T", "--upload-file",
+  "-K", "--config", "--url", "--resolve", "--cacert", "--cert", "--key",
+)
 
 function dangerousGithubPathWhat(rawPath: string): string | null {
-  const clean = rawPath.split(/[?#]/)[0].replace(/^\/+/, "").replace(/\/+$/, "")
+  const noQuery = rawPath.split(/[?#]/)[0]
+  const noLead = noQuery.replace(/^\//, "")
+  if (
+    noQuery.includes("%") ||
+    noLead.startsWith("/") ||
+    noLead.includes("//") ||
+    /(?:^|\/)\.\.?(?:\/|$)/.test(noLead) ||
+    noLead.includes("{}")
+  ) {
+    return "a GitHub resource"
+  }
+  const clean = noLead.replace(/\/+$/, "")
+  if (GH_DEL_REPO_ID.test(clean)) return "a repository"
   if (GH_DEL_REPO.test(clean)) return "a repository"
   if (GH_DEL_REF.test(clean)) return "a git ref"
   if (GH_DEL_PROTECTION.test(clean)) return "branch protection"
@@ -769,6 +813,30 @@ function dangerousGithubPathWhat(rawPath: string): string | null {
   if (GH_DEL_ENV.test(clean)) return "an environment"
   if (GH_DEL_ORG.test(clean)) return "an organization"
   return null
+}
+
+function isGithubGraphqlPath(rawPath: string): boolean {
+  const norm = rawPath
+    .split(/[?#]/)[0]
+    .replace(/^https?:\/\/[^/\s]+(?:\/api\/v3)?\//i, "")
+    .replace(/^\/+/, "")
+    .replace(/\/+$/, "")
+  return norm === "graphql" || norm === "api/graphql"
+}
+
+function hasOpaqueGraphqlQuery(val: string): boolean {
+  if (!val || val.startsWith("@") || val.includes("`")) return true
+  if (!val.includes("$")) return false
+  if (val.includes("$(")) return true
+  // Allow literal read-only GraphQL `query($var: Type) { ... }` where every `$var` is declared in the query header.
+  const m = /^\s*query\b[^{]*\(([^)]*)\)\s*\{/.exec(val)
+  if (!m) return true
+  const declared = new Set([...m[1].matchAll(/\$([A-Za-z_]\w*)\s*:/g)].map((x) => x[1]))
+  if (!declared.size) return true
+  for (const u of val.matchAll(/\$\{?([A-Za-z_]\w*)\}?/g)) {
+    if (u[0].startsWith("${") || !declared.has(u[1])) return true
+  }
+  return false
 }
 
 function ghDeleteMsg(what: string, viaHttp: boolean): string {
@@ -792,6 +860,27 @@ function ghApiFieldValues(args: string[]): string[] {
   return vals
 }
 
+function httpClientUrls(prog: string, args: string[]): string[] {
+  const urls: string[] = []
+  const b = beforeDD(args)
+  for (let i = 0; i < b.length; i++) {
+    const a = b[i]
+    if (a === "--url" && b[i + 1] !== undefined) urls.push(b[++i])
+    else if (a.startsWith("--url=")) urls.push(a.slice("--url=".length))
+  }
+  for (const p of positionals(args, HTTP_CLIENT_VAL_FLAGS)) {
+    if ((prog === "http" || prog === "https" || prog === "xh") && /^(?:GET|PUT|POST|PATCH|DELETE|HEAD|OPTIONS)$/i.test(p)) continue
+    urls.push(p)
+  }
+  return urls
+}
+
+function normalizeUrlHost(authority: string): string {
+  const noUser = authority.includes("@") ? authority.slice(authority.lastIndexOf("@") + 1) : authority
+  const noPort = noUser.replace(/:\d+$/, "")
+  return noPort.replace(/\.+$/, "").toLowerCase()
+}
+
 function githubDelete(P: Parsed): string | null {
   for (const [n, c] of P.commands.entries()) {
     const args = c.slice(1)
@@ -800,6 +889,9 @@ function githubDelete(P: Parsed): string | null {
       const pos = positionals(args, set("-R", "--repo"))
       if (pos[0] === "repo" && pos[1] === "delete" && !hasHelpFlag(args, set("-R", "--repo"))) {
         return ghDeleteMsg("a repository", false)
+      }
+      if (pos[0] === "alias" && (pos[1] === "set" || pos[1] === "import") && !hasHelpFlag(args, set("-R", "--repo"))) {
+        return "Setting or importing a `gh` alias is blocked (aliases can hide deletes or merges). Ask Alex to set aliases himself."
       }
       if (pos[0] === "api") {
         const apiPath = positionals(args, GH_API_VAL_FLAGS)[1] ?? ""
@@ -811,10 +903,16 @@ function githubDelete(P: Parsed): string | null {
           const what = dangerousGithubPathWhat(stripped)
           if (what) return ghDeleteMsg(what, false)
         }
-        if (apiPath === "graphql") {
-          for (const f of ghApiFieldValues(args)) {
+        if (isGithubGraphqlPath(apiPath)) {
+          for (const kv of ghApiFieldValues(args)) {
             for (const [re, what] of DELETE_GRAPHQL_MUTATIONS) {
-              if (re.test(f)) return ghDeleteMsg(what, false)
+              if (re.test(kv)) return ghDeleteMsg(what, false)
+            }
+            const eq = kv.indexOf("=")
+            const key = eq >= 0 ? kv.slice(0, eq) : ""
+            const val = eq >= 0 ? kv.slice(eq + 1) : kv
+            if ((key === "query" || eq < 0) && hasOpaqueGraphqlQuery(val)) {
+              return ghDeleteMsg("a GitHub resource", false)
             }
           }
           if (ghApiWrites(args) && ghApiOpaqueInput(args, fromInline, P, DELETE_GRAPHQL_ANY)) {
@@ -822,20 +920,27 @@ function githubDelete(P: Parsed): string | null {
           }
         }
       }
-    } else if (HTTP_CLIENTS.has(c[0]) && httpMethod(c[0], beforeDD(args)) === "DELETE") {
-      for (const a of args) {
-        const ghUrl = /^(?:https?:\/\/)?api\.github\.com\/(.*)$/i.exec(a)
-        if (ghUrl) {
-          const rest = ghUrl[1]
-          if (/[$`]/.test(rest)) return ghDeleteMsg("a GitHub resource", true)
-          const what = dangerousGithubPathWhat(rest)
-          if (what) return ghDeleteMsg(what, true)
-          continue
-        }
-        const varHost = /^(?:https?:\/\/)?[^/\s]*[$`][^/\s]*\/(.*)$/.exec(a)
-        if (varHost) {
-          const what = dangerousGithubPathWhat(varHost[1])
-          if (what) return ghDeleteMsg(what, true)
+    } else if (HTTP_CLIENTS.has(c[0])) {
+      const b = beforeDD(args)
+      const method = httpMethod(c[0], b)
+      if (c[0] === "curl" && b.some((a) => a === "-K" || a === "--config" || a.startsWith("--config=") || /^-K./.test(a)) && (method === "DELETE" || method === null)) {
+        return ghDeleteMsg("a GitHub resource", true)
+      }
+      if (method === "DELETE") {
+        for (const u of httpClientUrls(c[0], args)) {
+          const noScheme = u.replace(/^https?:\/\//i, "")
+          const slash = noScheme.indexOf("/")
+          if (slash >= 0) {
+            const host = normalizeUrlHost(noScheme.slice(0, slash))
+            const rest = noScheme.slice(slash + 1)
+            if (host === "api.github.com" || /[$`]/.test(host)) {
+              if (!rest || /[$`]/.test(rest)) return ghDeleteMsg("a GitHub resource", true)
+              const what = dangerousGithubPathWhat(rest)
+              if (what) return ghDeleteMsg(what, true)
+            }
+          } else if (/[$`]/.test(u)) {
+            return ghDeleteMsg("a GitHub resource", true)
+          }
         }
       }
     }
@@ -1174,6 +1279,26 @@ const MERGE_PATH = String.raw`\/pulls?\/[^/\s"'\x60]+\/merge(?![\w-])`
 const MERGE_CALL = new RegExp(String.raw`\.put\s*\([^)]*${MERGE_PATH}|(?:fetch|\.request|Request|urlopen|axios|got|curl_setopt)\s*\([^)]*(?:${MERGE_PATH}[^)]*\bPUT\b|\bPUT\b[^)]*${MERGE_PATH})`, "i")
 const NET_CALL = /\b(?:urlopen|urlretrieve|fetch|requests\.\w+|httpx\.\w+|http\.request|https\.request|urllib|Net::HTTP|LWP|axios)\b/
 const WRITE_HTTP_CODE = /\.(?:post|put|patch)\s*\(|method\s*[:=]\s*['"](?:POST|PUT|PATCH)['"]|['"](?:POST|PUT|PATCH)['"]/i
+const DELETE_HTTP_CODE = /\.delete\s*\(|method\s*[:=]\s*['"]DELETE['"]|['"]DELETE['"]/i
+const CODE_GH_URL = /(?:https?:\/\/)?(?:[^\s"'`/@]+@)?api\.github\.com\.?(?::\d+)?\/([^\s"'`)\]},;]+)/gi
+
+export function checkGithubDeleteCode(code: string): string | null {
+  if (!NET_CALL.test(code)) return null
+  if (DELETE_GRAPHQL_ANY.test(code)) return ghDeleteMsg("a GitHub resource", true)
+  if (!DELETE_HTTP_CODE.test(code)) return null
+  let sawGhUrl = false
+  for (const m of code.matchAll(CODE_GH_URL)) {
+    sawGhUrl = true
+    const rest = m[1]!
+    if (/[$`]/.test(rest)) return ghDeleteMsg("a GitHub resource", true)
+    const what = dangerousGithubPathWhat(rest)
+    if (what) return ghDeleteMsg(what, true)
+  }
+  if (!sawGhUrl && /api\.github\.com/i.test(code)) {
+    return ghDeleteMsg("a GitHub resource", true)
+  }
+  return null
+}
 
 interface CodeHit {
   rule: keyof typeof MSG
@@ -1194,6 +1319,8 @@ function codeFindings(P: Parsed): CodeHit | null {
     ) {
       return { rule: "merge-in-shell", why: "code calls the merge or approval API" }
     }
+    const ghDel = checkGithubDeleteCode(code)
+    if (ghDel) return { rule: "github-delete", why: ghDel }
     const obf = OBFUSCATED.test(code)
     // A one-liner that builds its target at run time and writes: it may be the ledger. Same rule as a literal write.
     // (A script body on stdin that uses base64 for its own data is not this: only a one-liner has no other reason to hide a path.)
@@ -1753,7 +1880,7 @@ export function checkShell(line: string, ctx: ShellCtx): ShellHit | null {
     [
       "github-delete",
       () => {
-        ghDelMsg = githubDelete(P)
+        ghDelMsg = githubDelete(P) ?? (codeIs("github-delete")() ? CH!.why : null)
         return ghDelMsg !== null
       },
     ],
