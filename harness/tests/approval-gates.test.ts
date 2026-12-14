@@ -1022,3 +1022,196 @@ test("preflights refuse before asking: empty pending_deployments, --delete-branc
   expect(ciRows[1]!.data).toMatchObject({ pr: 413, repo: "acme/app", decision: "refuse", conflicting: true })
   expect(verifyChain(db).ok).toBe(true)
 })
+
+// ---- Deploy gate on a main-branch tf-production approval: judge ALL PRs merged since the last prod apply ----
+//
+// Fake GitHub at the `gh` seam with raw GitHub API shapes. `--jq` filters run through the real jq, so the gate
+// is free to pick its own endpoints and filters. Commit chain on main (oldest first):
+//   O (PR 90) · P (last prod apply) · S (PR 101) · D (direct commit) · F (PR 102) · Q (PR 102, second commit) ·
+//   U (unmerged PR 999) · H (PR 103, run head)
+const MP = { O: "0000aaa0", P: "0000bbb1", S: "0000ccc2", D: "0000ddd3", F: "0000eee4", Q: "0000fff5", U: "0000999a", H: "0000abc7" }
+const MP_CHAIN = [MP.O, MP.P, MP.S, MP.D, MP.F, MP.Q, MP.U, MP.H]
+const MP_PULLS: Record<string, Array<{ number: number; merged_at: string | null }>> = {
+  [MP.O]: [{ number: 90, merged_at: "2026-12-01T00:00:00Z" }],
+  [MP.P]: [{ number: 95, merged_at: "2026-12-02T00:00:00Z" }],
+  [MP.S]: [{ number: 101, merged_at: "2026-12-03T00:00:00Z" }],
+  [MP.D]: [],
+  [MP.F]: [{ number: 102, merged_at: "2026-12-04T00:00:00Z" }],
+  [MP.Q]: [{ number: 102, merged_at: "2026-12-04T00:00:00Z" }],
+  [MP.U]: [{ number: 999, merged_at: null }],
+  [MP.H]: [{ number: 103, merged_at: "2026-12-05T00:00:00Z" }],
+}
+const MP_PRS: Record<number, { title: string; files: string[] }> = {
+  88: { title: "Rotate DNS record", files: ["infra/dns.tf"] },
+  95: { title: "Old change already applied", files: ["infra/old.tf"] },
+  101: { title: "Add queue", files: ["infra/queue.tf", "infra/shared.tf"] },
+  102: { title: "Tighten IAM", files: ["infra/iam.tf", "infra/shared.tf"] },
+  103: { title: "Add bucket", files: ["infra/s3.tf"] },
+  999: { title: "Unmerged experiment", files: ["infra/exp.tf"] },
+}
+const MP_PLAN_LOG = "2026-12-05T10:00:02.0000000Z Plan: 3 to add, 1 to change, 0 to destroy.\n"
+type MpRun = { id: number; wf: number; branch: string; sha: string; conclusion: string | null; apply: "success" | "skipped" | "failure" | null }
+// Newest first, like GitHub. Run 9001 is the one being approved.
+function mpHistory(opts: { prevApplied: boolean }): MpRun[] {
+  const runs: MpRun[] = [
+    { id: 9001, wf: 77, branch: "main", sha: MP.H, conclusion: null, apply: null },
+    // Other workflow, success: must not be picked as "previous run of the same workflow".
+    { id: 9000, wf: 78, branch: "main", sha: MP.D, conclusion: "success", apply: "success" },
+    // Same workflow, failed prod apply: not a successful apply.
+    { id: 8999, wf: 77, branch: "main", sha: MP.F, conclusion: "failure", apply: "failure" },
+    // Same workflow, other branch, applied: wrong branch.
+    { id: 8997, wf: 77, branch: "feat/other", sha: MP.Q, conclusion: "success", apply: "success" },
+    // Run succeeded but the prod apply job was skipped: not a successful apply.
+    { id: 8995, wf: 77, branch: "main", sha: MP.S, conclusion: "success", apply: "skipped" },
+  ]
+  if (opts.prevApplied) {
+    runs.push({ id: 8990, wf: 77, branch: "main", sha: MP.P, conclusion: "success", apply: "success" })
+    runs.push({ id: 8980, wf: 77, branch: "main", sha: MP.O, conclusion: "success", apply: "success" })
+  }
+  return runs
+}
+
+function jqFilter(stdout: string, args: string[]): { code: number; stdout: string; stderr: string } {
+  const i = args.findIndex((a) => a === "--jq" || a === "-q")
+  if (i < 0) return { code: 0, stdout, stderr: "" }
+  const p = Bun.spawnSync(["jq", "-r", "-c", args[i + 1]!], { stdin: Buffer.from(stdout) })
+  return { code: p.exitCode, stdout: p.stdout.toString(), stderr: p.stderr.toString() }
+}
+
+function makeMultiPrGh(opts: { runs: MpRun[]; current: { branch: string; sha: string; pullRequests: number[]; event: string }; calls?: string[][] }): Gh {
+  const ok = (args: string[], body: unknown) => jqFilter(JSON.stringify(body), args)
+  const notFound = { code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" }
+  const jobsFor = (r: MpRun) => ({
+    jobs: [
+      { id: r.id * 10 + 1, name: "Terraform Plan (prod)", conclusion: "success" },
+      ...(r.apply ? [{ id: r.id * 10 + 2, name: "Terraform Apply (prod)", conclusion: r.apply }] : []),
+    ],
+  })
+  const runBody = (r: MpRun) => ({
+    id: r.id, workflow_id: r.wf, path: `.github/workflows/wf${r.wf}.yml`, head_branch: r.branch, head_sha: r.sha,
+    event: r.id === 9001 ? opts.current.event : "push", status: r.conclusion ? "completed" : "in_progress", conclusion: r.conclusion,
+    pull_requests: r.id === 9001 ? opts.current.pullRequests.map((number) => ({ number })) : [],
+  })
+  const all = opts.runs.map((r) => (r.id === 9001 ? { ...r, branch: opts.current.branch, sha: opts.current.sha } : r))
+  return (args) => {
+    opts.calls?.push(args)
+    const raw = args[0] === "api" ? args.slice(1).find((a) => a.startsWith("repos/")) ?? "" : ""
+    const [endpoint = "", query = ""] = raw.split("?")
+    const params = new URLSearchParams(query)
+    for (let i = 1; i < args.length - 1; i++) {
+      if ((args[i] === "-f" || args[i] === "-F" || args[i] === "--field" || args[i] === "--raw-field") && args[i + 1]!.includes("=")) {
+        const [k, ...v] = args[i + 1]!.split("=")
+        params.set(k!, v.join("="))
+      }
+    }
+    let m: RegExpExecArray | null
+    if (args[0] === "api" && endpoint === "repos/acme/infra") return ok(args, { default_branch: "main" })
+    if (args[0] === "api" && (m = /^repos\/acme\/infra\/actions\/runs\/(\d+)$/.exec(endpoint))) {
+      const r = all.find((x) => x.id === Number(m![1]))
+      return r ? ok(args, runBody(r)) : notFound
+    }
+    if (args[0] === "api" && (m = /^repos\/acme\/infra\/actions\/(?:workflows\/([^/]+)\/)?runs$/.exec(endpoint))) {
+      let rs = all
+      if (m[1]) rs = rs.filter((r) => String(r.wf) === m![1] || `wf${r.wf}.yml` === m![1])
+      if (params.get("branch")) rs = rs.filter((r) => r.branch === params.get("branch"))
+      const st = params.get("status")
+      if (st === "success") rs = rs.filter((r) => r.conclusion === "success")
+      else if (st === "completed") rs = rs.filter((r) => r.conclusion !== null)
+      else if (st) rs = rs.filter((r) => r.conclusion === st)
+      if (params.get("event")) rs = rs.filter((r) => runBody(r).event === params.get("event"))
+      if (params.get("head_sha")) rs = rs.filter((r) => r.sha === params.get("head_sha"))
+      return ok(args, { total_count: rs.length, workflow_runs: rs.map(runBody) })
+    }
+    if (args[0] === "api" && (m = /^repos\/acme\/infra\/actions\/runs\/(\d+)\/jobs$/.exec(endpoint))) {
+      const r = all.find((x) => x.id === Number(m![1]))
+      return r ? ok(args, jobsFor(r)) : notFound
+    }
+    if (args[0] === "api" && /^repos\/acme\/infra\/actions\/jobs\/\d+\/logs$/.test(endpoint)) return { code: 0, stdout: MP_PLAN_LOG, stderr: "" }
+    if (args[0] === "api" && (m = /^repos\/acme\/infra\/compare\/([^.]+)\.{2,3}([^.]+)$/.exec(endpoint))) {
+      const a = MP_CHAIN.indexOf(m[1]!)
+      const b = MP_CHAIN.indexOf(m[2]!)
+      if (a < 0 || b <= a) return notFound
+      return ok(args, { status: "ahead", commits: MP_CHAIN.slice(a + 1, b + 1).map((sha) => ({ sha })) })
+    }
+    if (args[0] === "api" && (m = /^repos\/acme\/infra\/commits\/([^/]+)\/pulls$/.exec(endpoint))) {
+      return MP_PULLS[m[1]!] ? ok(args, MP_PULLS[m[1]!]) : notFound
+    }
+    if (args[0] === "api" && (m = /^repos\/acme\/infra\/pulls\/(\d+)$/.exec(endpoint))) {
+      const pr = MP_PRS[Number(m[1])]
+      return pr ? ok(args, { number: Number(m[1]), title: pr.title, merged_at: "2026-12-05T00:00:00Z" }) : notFound
+    }
+    if (args[0] === "api" && (m = /^repos\/acme\/infra\/pulls\/(\d+)\/files$/.exec(endpoint))) {
+      const pr = MP_PRS[Number(m[1])]
+      return pr ? ok(args, pr.files.map((filename) => ({ filename }))) : notFound
+    }
+    if (args[0] === "pr" && args[1] === "view") {
+      const pr = MP_PRS[Number(args[2])]
+      return pr ? { code: 0, stdout: JSON.stringify({ title: pr.title, files: pr.files.map((path) => ({ path })) }), stderr: "" } : notFound
+    }
+    if (args[0] === "pr" && args[1] === "list") return { code: 0, stdout: "[]", stderr: "" }
+    return { code: 0, stdout: "{}", stderr: "" }
+  }
+}
+
+// Every {number|pr, title} object that sits inside an array anywhere in the Jev state, keyed by PR number.
+function prsInState(state: unknown): Map<number, string> {
+  const found = new Map<number, string>()
+  const walk = (v: unknown, inArray: boolean) => {
+    if (Array.isArray(v)) return v.forEach((x) => walk(x, true))
+    if (!v || typeof v !== "object") return
+    const o = v as Record<string, unknown>
+    const n = typeof o.number === "number" ? o.number : typeof o.pr === "number" ? o.pr : null
+    if (inArray && n !== null && typeof o.title === "string") found.set(n, o.title)
+    for (const x of Object.values(o)) walk(x, false)
+  }
+  walk(state, false)
+  return found
+}
+
+async function runDeployGateAndCaptureState(gh: Gh): Promise<{ state: any; needsQuestion: boolean }> {
+  let seen = ""
+  const out = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: "gh api repos/acme/infra/actions/runs/9001/pending_deployments -f state=approved -F 'environment_ids[]=12'" },
+    gh,
+    undefined,
+    async (_qs, state) => {
+      seen = state
+      return { matters: { value: 0.1, source: "jev" } }
+    },
+  )
+  return { state: seen ? JSON.parse(seen) : null, needsQuestion: out.needs_question === true }
+}
+
+test("Given a push run on main, when approving tf-production, then Jev judges every PR merged since the last successful prod apply and the union of their files", async () => {
+  const { state, needsQuestion } = await runDeployGateAndCaptureState(
+    makeMultiPrGh({ runs: mpHistory({ prevApplied: true }), current: { branch: "main", sha: MP.H, pullRequests: [], event: "push" } }),
+  )
+  expect(needsQuestion).toBe(true)
+  // PRs 101, 102 (two commits, one PR) and 103 are in P..H. 95 was applied already. 999 is unmerged. D is a direct commit.
+  expect(Object.fromEntries(prsInState(state))).toEqual({ 101: "Add queue", 102: "Tighten IAM", 103: "Add bucket" })
+  expect([...state.files].sort()).toEqual(["infra/iam.tf", "infra/queue.tf", "infra/s3.tf", "infra/shared.tf"])
+})
+
+test("Given a push run on main with no earlier successful prod apply, when approving, then Jev judges only the head sha PR", async () => {
+  const { state, needsQuestion } = await runDeployGateAndCaptureState(
+    makeMultiPrGh({ runs: mpHistory({ prevApplied: false }), current: { branch: "main", sha: MP.H, pullRequests: [], event: "push" } }),
+  )
+  expect(needsQuestion).toBe(true)
+  expect(state).toMatchObject({ pr: 103, title: "Add bucket", files: ["infra/s3.tf"] })
+  expect([...prsInState(state).keys()].filter((n) => n !== 103)).toEqual([])
+})
+
+test("Given a pull request run, when approving, then Jev judges only that PR even though an earlier prod apply exists", async () => {
+  const { state, needsQuestion } = await runDeployGateAndCaptureState(
+    makeMultiPrGh({
+      // The PR branch itself has an earlier successful prod apply, so a gate that widened the range for PR runs would find one.
+      runs: [...mpHistory({ prevApplied: true }), { id: 8700, wf: 77, branch: "feat/dns", sha: MP.P, conclusion: "success", apply: "success" }],
+      current: { branch: "feat/dns", sha: MP.H, pullRequests: [88], event: "pull_request" },
+    }),
+  )
+  expect(needsQuestion).toBe(true)
+  expect(state).toMatchObject({ pr: 88, title: "Rotate DNS record", files: ["infra/dns.tf"] })
+  expect([...prsInState(state).keys()].filter((n) => n !== 88)).toEqual([])
+})
