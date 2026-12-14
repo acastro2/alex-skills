@@ -2,6 +2,11 @@
 
 Updated: 2026-12-11, `main` `82df46a` (PRs #41, #44), applied live as `764db831` (apply `01M9JXMF1M4ZQAF33AGR74Z9QN`)
 
+## 2026-12-14: verify runs acceptance commands on docs-only diffs (`verify-runs-acceptance-on-docs`)
+
+- **What changed:** `verify()` in `harness/src/proof/verify.ts` now takes the `docs only` green shortcut only when `!o.commands.length` (no acceptance commands given). When acceptance commands are given on a `.md`-only diff, `verify()` runs them and records their reruns instead of short-circuiting green.
+- **State:** Implemented and committed on branch `verify-runs-acceptance-on-docs`; not yet merged or applied live. Verify with `cd harness && bun test tests/verify-docs-only.test.ts`.
+
 ## 2026-12-11: wrap_up verifier gate (`verifier-gate`)
 
 - **What changed:** `spawn()` in `harness/src/policies/table.ts` now appends a `verifier.spawned` journal row for the parent session on `tool.before` of an allowed `verifier` subagent spawn (swallowing ledger errors so spawns never fail). `wrapUp()` in `harness/src/policies/wrapup.ts` refuses after a `worker.verified` row with `outcome='green'` in the session unless a `verifier.spawned` row has a higher `seq` or `no_verifier_reason` is provided. `harness/src/mcp/agent.ts` exposes optional `no_verifier_reason` on `wrap_up`.
