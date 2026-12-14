@@ -269,13 +269,23 @@ const BYPASS: Array<[string, string?]> = [
   ["gh api -X DELETE repos%2Fo%2Fr"],
   ["gh api -X DELETE repositories/123"],
   ["gh alias set nuke 'api -X DELETE repos/o/r'"],
+  ["gh api -iX DELETE repos/o/r"],
+  ["gh api -sX DELETE repos/o/r"],
+  ["M=DELETE; gh api -X $M repos/o/r"],
+  ["curl -X $M https://api.github.com/repos/o/r"],
+  [`curl -X POST https://api.github.com/graphql -d '{"query":"mutation{deleteRepository(input:{}){x}}"}'`],
+  [`wget --post-data='{"query":"mutation{deleteRef(input:{}){x}}"}' https://api.github.com/graphql`],
+  ["gh api graphql -f query='mutation{deleteRef(input:{}){x}}'"],
+  ["curl -X DELETE https://api.github.com:/repos/o/r"],
+  ["gh api -X DELETE REPOS/o/r"],
+  ["gh api -iX PUT repos/o/r/pulls/1/merge", "merge-in-shell"], // a merge the shell guard already owns, hidden behind a clustered flag
 ]
 
-test.each(BYPASS)("Given `%s`, When the harness decides a shell call, Then it denies", async (command, any) => {
+test.each(BYPASS)("Given `%s`, When the harness decides a shell call, Then it denies", async (command, rule = "github-delete") => {
   const out = await decide(shellEv(command))
 
   expect(out.outcome).toBe("deny")
-  if (!any) expect(out.ruleId).toBe("github-delete")
+  if (rule !== "any") expect(out.ruleId).toBe(rule)
 })
 
 test.each(ALLOW)("Given `%s`, When the harness decides a shell call, Then it allows", async (command) => {
