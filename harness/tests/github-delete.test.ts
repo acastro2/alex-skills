@@ -89,6 +89,8 @@ const ALLOW: string[] = [
   String.raw`gh api graphql -f query="{search(query:\"is:$t org:$o\",type:ISSUE,first:1){issueCount}}"`,
   String.raw`gh api graphql -f query='query{node(id:"'$(gh api user --jq .node_id)'"){... on User{login}}}'`,
   String.raw`curl --request-target /repos/o/r/hooks/1 -X DELETE https://api.github.com`,
+  'gh pr close 1 -R o/r -c "done -d"', // -d inside a comment is text, not the flag
+  "gh release delete v1 -y",
   "gh api -X DELETE repos/o/r/labels/good%20first%20issue",
   "echo 1 | xargs -I{} gh api -X DELETE repos/o/r/hooks/{}",
 ]
@@ -274,6 +276,9 @@ const BYPASS: Array<[string, string?]> = [
   [String.raw`http api.github.com/graphql query:='"mutation{deleteRef(input:{refId:1}){a}}"'`],
   [String.raw`curl -X DELETE https://api.github.com/repos/o/[r-s]`],
   [String.raw`curl --request-target /repos/o/r -X DELETE https://api.github.com`],
+  ["gh pr close 1 --delete-branch"],
+  ["gh pr close 1 -d"],
+  ["gh release delete v1 --cleanup-tag -y"],
   ["curl -X DELETE https://api.github.com:443/repos/o/r"],
   ["curl -sSX DELETE https://api.github.com/repos/o/r"],
   ["curl -X DELETE https://user@api.github.com/repos/o/r"],
