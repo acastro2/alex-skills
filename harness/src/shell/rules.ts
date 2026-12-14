@@ -1126,6 +1126,21 @@ function normalizeUrlHost(authority: string): string {
   return noPort.replace(/\.+$/, "").toLowerCase()
 }
 
+// True when a gh boolean flag is set (`--long`, `--long=true`, or `short` inside a short cluster), skipping values of valFlags.
+function ghBoolFlag(args: string[], long: string, short: string | null, valFlags: ReadonlySet<string>): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a === "--") break
+    if (valFlags.has(a)) {
+      i++
+      continue
+    }
+    if (a === long || a === `${long}=true`) return true
+    if (short && /^-[A-Za-z]+$/.test(a) && !a.startsWith("--") && a.includes(short)) return true
+  }
+  return false
+}
+
 function githubDelete(P: Parsed): string | null {
   for (const [n, c] of P.commands.entries()) {
     const args = c.slice(1)
@@ -1134,6 +1149,13 @@ function githubDelete(P: Parsed): string | null {
       const pos = positionals(args, set("-R", "--repo"))
       if (pos[0] === "repo" && pos[1] === "delete" && !hasHelpFlag(args, set("-R", "--repo"))) {
         return ghDeleteMsg("a repository", false)
+      }
+      // gh verbs that also delete a remote ref: `pr close --delete-branch` (often an unmerged branch), `release delete --cleanup-tag`.
+      if (pos[0] === "pr" && pos[1] === "close" && ghBoolFlag(args, "--delete-branch", "d", set("-c", "--comment", "-R", "--repo"))) {
+        return ghDeleteMsg("a branch (gh pr close --delete-branch)", false)
+      }
+      if (pos[0] === "release" && pos[1] === "delete" && ghBoolFlag(args, "--cleanup-tag", null, set("-R", "--repo"))) {
+        return ghDeleteMsg("a git tag (gh release delete --cleanup-tag)", false)
       }
       if (pos[0] === "alias" && (pos[1] === "set" || pos[1] === "import") && !hasHelpFlag(args, set("-R", "--repo"))) {
         return "Setting or importing a `gh` alias is blocked (aliases can hide deletes or merges). Ask Alex to set aliases himself."
