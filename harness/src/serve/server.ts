@@ -7,6 +7,7 @@ import { Auth, AuthError, FRESH_ACTIONS, SESSION_MS, sharedPasskeyPath } from ".
 import { openDatabase } from "./db.ts";
 import type { Resources } from "./resources.ts";
 import { buildSnapshot, journalPage, maxSeq, sessionSlug, type Snapshot } from "./snapshot.ts";
+import { approvalsPage } from "./approvals.ts";
 import type { TlsFiles } from "./tls.ts";
 
 const UI_DIR = join(import.meta.dir, "..", "..", "ui");
@@ -282,6 +283,17 @@ export function createApp(opts: AppOptions): App {
 
       if (path === "/api/snapshot" && req.method === "GET") return json(snapshotFrameSnapshot());
       if (path === "/api/events" && req.method === "GET") return events(req, server);
+      if (path === "/api/approvals" && req.method === "GET") {
+        const q = url.searchParams;
+        const num = (k: string) => (q.get(k) !== null && q.get(k) !== "" && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : undefined);
+        return json(
+          approvalsPage(db, {
+            since: num("since"),
+            limit: num("limit"),
+            now: clock(),
+          }),
+        );
+      }
       if (path === "/api/journal" && req.method === "GET") {
         const q = url.searchParams;
         const num = (k: string) => (q.get(k) !== null && q.get(k) !== "" && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : undefined);

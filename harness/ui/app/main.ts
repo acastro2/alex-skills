@@ -8,6 +8,7 @@ import { btn, skeleton } from "./parts.ts";
 import { renderBundles } from "./views/bundles.ts";
 import { renderChanges } from "./views/changes.ts";
 import { renderDashboard } from "./views/dashboard.ts";
+import { emptyApprovals, renderApprovals } from "./views/approvals.ts";
 import { renderInbox } from "./views/inbox.ts";
 import { emptyJournal, renderJournal } from "./views/journal.ts";
 import { renderJobs } from "./views/jobs.ts";
@@ -28,7 +29,7 @@ const banner = h("div", { id: "banner", class: "banner-slot" });
 const viewSlot = h("div", { id: "view-slot", class: "view-slot" });
 main.append(banner, viewSlot);
 
-const ui: UiState = { expanded: new Set(), drafts: new Map(), pending: new Set(), sent: new Set(), journal: emptyJournal(), pulse: null };
+const ui: UiState = { expanded: new Set(), drafts: new Map(), pending: new Set(), sent: new Set(), journal: emptyJournal(), approvals: emptyApprovals(), pulse: null };
 
 let snap: Snapshot | null = null;
 let skew = 0;
@@ -220,7 +221,13 @@ function paintRail(): void {
   };
   rail.append(
     item("office", "Dashboard", "office"),
-    ...VIEWS.map((v) => (v.id === "machine" ? item(v.id, v.short, "machine", v.label) : item(v.id, v.short, v.id, v.label, snap?.counts[v.id as ViewId], snap?.alerts[v.id as ViewId] ?? 0))),
+    ...VIEWS.map((v) =>
+      v.id === "machine"
+        ? item(v.id, v.short, "machine", v.label)
+        : v.id === "approvals"
+          ? item(v.id, v.short, "check", v.label)
+          : item(v.id, v.short, v.id, v.label, snap?.counts[v.id as ViewId], snap?.alerts[v.id as ViewId] ?? 0),
+    ),
   );
   // On a narrow screen the rail scrolls sideways: keep the current view in sight.
   const cur = rail.querySelector<HTMLElement>(".is-current");
@@ -254,6 +261,7 @@ function paintBanner(): void {
 
 const RENDER: Record<UiViewId, (ctx: Ctx) => HTMLElement> = {
   inbox: renderInbox,
+  approvals: renderApprovals,
   sessions: renderSessions,
   worktrees: renderWorktrees,
   bundles: renderBundles,
@@ -271,6 +279,7 @@ function signature(): string {
   // The dashboard patches itself on each snapshot, so anything the snapshot carries is part of its signature.
   if (v === "office") return `${base}|${JSON.stringify([snap.seq, snap.counts, snap.alerts, snap.host, snap.harness, snap.views, snap.dash, snap.dash2, snap.resources ?? null])}`;
   if (v === "journal") return `${base}|${JSON.stringify([snap.views.sessions.map((s) => s.id), snap.views.rules.map((r) => r.id)])}`;
+  if (v === "approvals") return `${base}|${ui.approvals.window}`;
   if (v === "machine") return `${base}|${JSON.stringify(snap.resources ?? null)}`;
   return `${base}|${JSON.stringify(snap.views[v])}`;
 }

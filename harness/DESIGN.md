@@ -154,6 +154,10 @@ The home route (`#/` and `#/office`) is one screen of panels, built for a 27 inc
 - Badge on the rail: amber number when something needs Alex, plain count otherwise.
 - States: skeleton rows while loading, an empty box that says what will appear and why, a banner plus greyed last-good data on error or a dropped stream.
 
+## Approvals view (`#/approvals`)
+
+Read-only history of every approval decision (what Alex approved, what he declined, and what ran with no tap) and why. One summary plate holds four hairline-separated 30px mono stat cells (including taps saved) above an inline SVG day-by-day stacked bar (green for auto, ink for approved, red for declined or failed). No amber appears here because nothing is waiting on Alex. Below it, one table groups decisions by day with keyboard-expandable detail rows showing the full command, agent WHY, auto proof or skip reason (plain words + raw mono code), Jev scores, channel, ledger IDs, and PR or run links.
+
 ## Motion
 
 A 120ms colour fade on hover, a chevron turn, and an 1.8s fade of the highlight on a new journal row. Under `prefers-reduced-motion` they stop; the new row keeps its highlight for 2.6s and then drops it.
