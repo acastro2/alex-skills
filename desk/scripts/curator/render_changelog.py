@@ -926,7 +926,7 @@ def _format_slack_list_title(title: str) -> str:
     neutralized = _sanitize_slack_text(title)
     if neutralized:
         neutralized = neutralized[0].upper() + neutralized[1:]
-    return neutralized.replace("[", "\\[").replace("]", "\\]")
+    return neutralized.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
 
 
 def _format_slack_hook(summary: str) -> str:
@@ -943,7 +943,7 @@ def _sanitize_slack_url(url: str) -> str:
 
 
 def _sanitize_slack_link_url(url: str) -> str:
-    return _sanitize_slack_url(url).replace("(", "%28").replace(")", "%29")
+    return _sanitize_slack_url(url).replace("\\", "%5C").replace("(", "%28").replace(")", "%29")
 
 
 def slack(
