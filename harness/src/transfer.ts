@@ -2,7 +2,9 @@
 // prepare freezes the source, mints a transfer signing key, and returns the verification key plus a hash commitment and portable workstream payload.
 // stage freezes a pending destination and returns a signed, persistent destination challenge.
 // release verifies that challenge, binds it as the single confirmation, signs the local preimage as the receipt, and keeps the source frozen.
-// activate verifies the receipt signature with the transfer verification key and local staged identity, restores the workstream, and unfreezes the target.
+// activate verifies the receipt signature with the transfer verification key and local staged identity, restores the workstream, unfreezes the target, and creates its 15-minute ownership lease.
+// The destination service renews only current, unexpired, unfrozen destination leases every 5 minutes. Expiry blocks prompts, tools and normal transfer; only the exact expired destination can reclaim its current epoch, rotating it atomically.
+// Recovery is local to each VM ledger: there is no offline global failover or cross-VM lease arbitration, and an unavailable owner VM cannot be reclaimed from another VM.
 import type { Database } from "bun:sqlite"
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, timingSafeEqual, verify } from "node:crypto"
 import { resolve } from "node:path"
@@ -59,7 +61,31 @@ interface StageConfirmation {
   confirmation: string
 }
 
+interface LeaseRow {
+  session_id: string
+  transfer_id: string
+  epoch: string
+  state: "active" | "expired"
+  expires_at: number
+  created_at: number
+  renewed_at: number | null
+  reclaimed_at: number | null
+}
+
+export interface LeaseStatus {
+  state: "active" | "expired" | "none"
+  epoch: string
+  expiresAt: number
+}
+
+export interface LeaseRenewResult {
+  renewed: string[]
+  expired: string[]
+}
+
 export const MAX_TRANSFER_INPUT_BYTES = 256 * 1024
+export const LEASE_MS = 900_000
+export const LEASE_RENEW_MS = 300_000
 
 const commit = (id: string, preimage: string): string =>
   createHash("sha256").update(`den-transfer:v1\n${id}\n${preimage}`).digest("hex")
@@ -172,6 +198,132 @@ function freeze(db: Database, session: string, transferId: string, role: "source
   ).run(session, transferId, role, Date.now())
 }
 
+function leaseRow(db: Database, session: string): LeaseRow | null {
+  return db.query("select * from transfer_leases where session_id = ?").get(session) as LeaseRow | null
+}
+
+function leaseView(row: LeaseRow, now: number): LeaseStatus {
+  return {
+    state: row.state === "active" && row.expires_at > now ? "active" : "expired",
+    epoch: row.epoch,
+    expiresAt: row.expires_at,
+  }
+}
+
+// Only the activated destination of the lease's transfer, still unfrozen and not since made a source
+// of another prepared/released transfer, is the current lease owner. Old released sources never qualify.
+function isCurrentLeaseOwner(db: Database, session: string, transferId: string): boolean {
+  if (db.query("select 1 as x from transfer_freezes where session_id = ?").get(session)) return false
+  if (
+    db
+      .query("select 1 as x from transfers_source where source_session_id = ? and state in ('prepared', 'released')")
+      .get(session)
+  ) {
+    return false
+  }
+  return !!db
+    .query("select 1 as x from transfers_stage where id = ? and target_session_id = ? and state = 'activated'")
+    .get(transferId, session)
+}
+
+// An expired lease blocks every normal transfer verb on that session until explicit reclaim.
+function assertLeaseTransferable(db: Database, session: string, now: number): void {
+  const row = leaseRow(db, session)
+  if (row && leaseView(row, now).state !== "active") {
+    throw new Error(`session lease expired: ${session}; reclaim the current epoch before transfer`)
+  }
+}
+
+export function leaseStatus(db: Database, session: string, now = Date.now()): LeaseStatus {
+  const row = leaseRow(db, session)
+  if (!row) return { state: "none", epoch: "", expiresAt: 0 }
+  return leaseView(row, now)
+}
+
+export function renewLease(db: Database, session: string, epoch: string, now = Date.now()): LeaseStatus {
+  return db
+    .transaction(() => {
+      const row = leaseRow(db, session)
+      if (!row) throw new Error(`no lease for session: ${session}`)
+      if (!isCurrentLeaseOwner(db, session, row.transfer_id)) {
+        throw new Error("session is not the current unfrozen destination lease owner")
+      }
+      if (epoch !== row.epoch) throw new Error("lease epoch is stale")
+      if (row.state !== "active" || now >= row.expires_at) throw new Error("lease has expired")
+      const changed = db
+        .query(
+          "update transfer_leases set expires_at = ?, renewed_at = ? where session_id = ? and epoch = ? and state = 'active' and expires_at > ?",
+        )
+        .run(now + LEASE_MS, now, session, epoch, now).changes
+      if (changed !== 1) throw new Error("lease renewal state changed")
+      return leaseView(leaseRow(db, session)!, now)
+    })
+    .immediate()
+}
+
+export function reclaimLease(db: Database, session: string, epoch: string, now = Date.now()): LeaseStatus {
+  return db
+    .transaction(() => {
+      const row = leaseRow(db, session)
+      if (!row) throw new Error(`no lease for session: ${session}`)
+      if (!isCurrentLeaseOwner(db, session, row.transfer_id)) {
+        throw new Error("session is not the current unfrozen destination lease owner")
+      }
+      if (epoch !== row.epoch) throw new Error("lease epoch is stale")
+      if (row.state === "active" && now < row.expires_at) {
+        throw new Error("lease has not expired; renew instead of reclaiming")
+      }
+      const nextEpoch = randomBytes(16).toString("hex")
+      const changed = db
+        .query(
+          "update transfer_leases set epoch = ?, state = 'active', expires_at = ?, renewed_at = null, reclaimed_at = ? where session_id = ? and epoch = ? and (state != 'active' or expires_at <= ?)",
+        )
+        .run(nextEpoch, now + LEASE_MS, now, session, epoch, now).changes
+      if (changed !== 1) throw new Error("lease reclaim state changed")
+      return leaseView(leaseRow(db, session)!, now)
+    })
+    .immediate()
+}
+
+// Service callback every 5 minutes: extend only current unexpired unfrozen destinations; never revive expired owners.
+export function renewDueLeases(db: Database, now = Date.now()): LeaseRenewResult {
+  return db
+    .transaction(() => {
+      const overdue = db
+        .query("select session_id from transfer_leases where state = 'active' and expires_at <= ? order by session_id")
+        .all(now) as { session_id: string }[]
+      const expired = overdue.map((r) => r.session_id)
+      if (expired.length) {
+        db.query("update transfer_leases set state = 'expired' where state = 'active' and expires_at <= ?").run(now)
+      }
+      const rows = db
+        .query(
+          `select l.session_id, l.epoch, l.transfer_id from transfer_leases l
+           where l.state = 'active' and l.expires_at > ?
+             and not exists (select 1 from transfer_freezes f where f.session_id = l.session_id)
+             and not exists (
+               select 1 from transfers_source s
+               where s.source_session_id = l.session_id and s.state in ('prepared', 'released')
+             )
+             and exists (
+               select 1 from transfers_stage t
+               where t.id = l.transfer_id and t.target_session_id = l.session_id and t.state = 'activated'
+             )
+           order by l.session_id`,
+        )
+        .all(now) as { session_id: string; epoch: string; transfer_id: string }[]
+      const update = db.query(
+        "update transfer_leases set expires_at = ?, renewed_at = ? where session_id = ? and epoch = ? and state = 'active' and expires_at > ?",
+      )
+      const renewed: string[] = []
+      for (const r of rows) {
+        if (update.run(now + LEASE_MS, now, r.session_id, r.epoch, now).changes === 1) renewed.push(r.session_id)
+      }
+      return { renewed, expired }
+    })
+    .immediate()
+}
+
 // A destination is reserved only when it is a new import: no session row yet, or our own pending
 // destination freeze for this same transfer. An existing session with any history or owner is never frozen.
 function reserveDestination(db: Database, target: string, id: string): void {
@@ -193,6 +345,7 @@ function prepare(db: Database, source: string, id: string) {
   return db
     .transaction(() => {
       requireSourceSession(db, source)
+      assertLeaseTransferable(db, source, Date.now())
       if (db.query("select 1 as x from transfers_source where id = ?").get(id)) throw new Error(`transfer already exists: ${id}`)
       if (db.query("select 1 as x from transfer_freezes where session_id = ?").get(source)) throw new Error(`session is already frozen: ${source}`)
       const child = db
@@ -337,6 +490,7 @@ function release(db: Database, source: string, id: string, input: string) {
   return db
     .transaction(() => {
       requireSourceSession(db, source)
+      assertLeaseTransferable(db, source, Date.now())
       const row = db.query("select * from transfers_source where id = ? and source_session_id = ?").get(id, source) as SourceRow | null
       if (!row) throw new Error(`transfer not found for source: ${id}`)
       if (row.state === "cancelled") throw new Error("transfer was cancelled before release")
@@ -374,6 +528,7 @@ function cancel(db: Database, source: string, id: string) {
   return db
     .transaction(() => {
       requireSourceSession(db, source)
+      assertLeaseTransferable(db, source, Date.now())
       const row = db.query("select * from transfers_source where id = ? and source_session_id = ?").get(id, source) as SourceRow | null
       if (!row) throw new Error(`transfer not found for source: ${id}`)
       if (row.state === "released") throw new Error("transfer already released; source cannot reopen")
@@ -453,6 +608,14 @@ function activate(db: Database, target: string, id: string, input: string) {
         .run(now, wsId, id, target).changes
       if (changed !== 1) throw new Error("transfer activation state changed")
       db.query("delete from transfer_freezes where session_id = ? and transfer_id = ? and role = 'destination'").run(target, id)
+      const epoch = randomBytes(16).toString("hex")
+      db.query(
+        `insert into transfer_leases(session_id, transfer_id, epoch, state, expires_at, created_at, renewed_at, reclaimed_at)
+         values(?, ?, ?, 'active', ?, ?, null, null)
+         on conflict(session_id) do update set transfer_id = excluded.transfer_id, epoch = excluded.epoch,
+           state = 'active', expires_at = excluded.expires_at, created_at = excluded.created_at,
+           renewed_at = null, reclaimed_at = null`,
+      ).run(target, id, epoch, now + LEASE_MS, now)
       return { activated: true, transferId: id, workstreamId: wsId, worktree: row.worktree }
     })
     .immediate()
@@ -469,7 +632,7 @@ function requireArgs(rest: string[], count: number, usage: string): void {
 }
 
 const USAGE =
-  "harness transfer prepare <session> <id> | stage <new-session> <id> <worktree> | release <session> <id> | activate <new-session> <id> | cancel <session> <id>"
+  "harness transfer prepare <session> <id> | stage <new-session> <id> <worktree> | release <session> <id> | activate <new-session> <id> | cancel <session> <id> | lease-status <session> | renew <session> <epoch> | reclaim <session> <epoch>"
 
 export function runTransfer(args: string[], input: string): unknown {
   if (!Array.isArray(args)) throw new Error(`usage: ${USAGE}`)
@@ -493,6 +656,15 @@ export function runTransfer(args: string[], input: string): unknown {
       case "cancel":
         requireArgs(rest, 2, "harness transfer cancel <session> <id>")
         return cancel(db, rest[0]!, rest[1]!)
+      case "lease-status":
+        requireArgs(rest, 1, "harness transfer lease-status <session>")
+        return leaseStatus(db, rest[0]!)
+      case "renew":
+        requireArgs(rest, 2, "harness transfer renew <session> <epoch>")
+        return renewLease(db, rest[0]!, rest[1]!)
+      case "reclaim":
+        requireArgs(rest, 2, "harness transfer reclaim <session> <epoch>")
+        return reclaimLease(db, rest[0]!, rest[1]!)
       default:
         throw new Error(`usage: ${USAGE}`)
     }

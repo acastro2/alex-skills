@@ -189,7 +189,7 @@ function openCmd(db: Database, opts: { hours: number; dryRun: boolean }): string
   return [...lines, summary].join("\n") + "\n"
 }
 
-const USAGE = "usage: harness requests | approve <sha8> | open [--hours N] [--dry-run] | transfer <prepare|stage|release|activate|cancel> ...\n"
+const USAGE = "usage: harness requests | approve <sha8> | open [--hours N] [--dry-run] | transfer <prepare|stage|release|activate|cancel|lease-status|renew|reclaim> ...\n"
 
 function readStdinBounded(limit: number): string {
   const chunks: Buffer[] = []

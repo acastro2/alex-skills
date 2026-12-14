@@ -1,6 +1,10 @@
 # HANDOFF: alex-skills
 
-Updated: 2026-12-11, `search` gets Exa Decisions; new `triage` skill
+Updated: 2026-12-14, Den session leases added on top of the Den VM transfer worktree
+
+## harness: Den VM session leases (2026-12-14)
+
+State: worktree `/Users/acastro20/.worktrees/skills/den-session-lease` adds 900 s single-owner leases to `harness/src/transfer.ts` and migration `018_den_lease.sql`. `activate` creates a lease with a fresh random epoch. `harness transfer lease-status <session>` returns `{state, epoch, expiresAt}` in Unix ms; `renew <session> <epoch>` extends only a current unexpired unfrozen destination to `now + 900000` and rejects stale epochs and late renewal; `reclaim <session> <epoch>` works only for the exact expired destination at its stored epoch and rotates the epoch atomically into a fresh 900 s lease. Expiry blocks prompts and tools through `harness/src/policies/transfer.ts` and blocks normal transfer verbs on that session. The `lease` job in `harness/src/jobs/lease.ts` is registered at `*/5 * * * *` in `harness/src/jobs/jobs.ts`, runs through `startJobs()` in `harness-serve`, renews only current unexpired unfrozen destinations, marks overdue leases expired, and never revives an expired owner. Prior freeze rules remain; local sessions stay independent. Recovery limits: enforcement is per VM ledger and local clock with no offline global failover or cross-VM lease arbitration; an unavailable owner VM cannot be reclaimed from another VM, and recovery needs its destination ledger at the exact expired epoch or a fresh transfer. Not merged or applied live. Details: `harness/HANDOFF.md`. Check: `cd harness && bun test tests/den-lease.test.ts tests/den-transfer.test.ts tests/ledger.test.ts`.
 
 ## harness: Den VM session transfer (2026-12-14)
 
