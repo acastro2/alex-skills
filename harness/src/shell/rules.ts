@@ -32,6 +32,7 @@ const MSG = {
   "harness-config-write": CONFIG_MSG,
   "long-wait": "Drive, don't wait: do not block more than 60 s. Run it in the background (shell background: true) and do other work, check back with one short read, or prove it a faster way (a direct API call, one targeted check). If it is slow by nature, fix what makes it slow.",
   "local-iac": "Do not run tofu or terraform on this machine: init, plan, validate, and test load it too much. CI runs them. Prove IaC with the CI plan on the PR, or say \"not run locally\".",
+  "github-delete": "Deleting a GitHub resource on GitHub needs Alex. Call approve_command with the exact `gh` command (resolve every variable first).",
   "opaque-exec": "The harness cannot see what this runs. Write the literal command (no variable as the program, no pipe into a shell, no built-up code), or ask Alex.",
 } as const
 
@@ -738,6 +739,108 @@ function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
     }
   }
   return false
+}
+
+// ---- github-delete ----
+// Alex 2026-12-13: deny dangerous GitHub DELETEs (denylist; other DELETE paths stay allowed) and route to approve_command.
+const GH_SEG = String.raw`(?:[\w.-]+|:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})`
+const GH_DEL_REPO = new RegExp(`^repos/${GH_SEG}/${GH_SEG}$`)
+const GH_DEL_REF = new RegExp(`^repos/${GH_SEG}/${GH_SEG}/git/refs/.+`)
+const GH_DEL_PROTECTION = new RegExp(`^repos/${GH_SEG}/${GH_SEG}/branches/.+/protection(?:/.*)?$`)
+const GH_DEL_RULESET = new RegExp(`^(?:repos/${GH_SEG}/${GH_SEG}|orgs/${GH_SEG})/rulesets/[^/]+$`)
+const GH_DEL_ENV = new RegExp(`^repos/${GH_SEG}/${GH_SEG}/environments/[^/]+(?:/.*)?$`)
+const GH_DEL_ORG = new RegExp(`^orgs/${GH_SEG}$`)
+
+const DELETE_GRAPHQL_MUTATIONS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\bdeleteRepository\b/, "a repository"],
+  [/\bdeleteRef\b/, "a git ref"],
+  [/\bdeleteBranchProtectionRule\b/, "branch protection"],
+  [/\bdeleteEnvironment\b/, "an environment"],
+  [/\bdeleteRepositoryRuleset\b/, "a ruleset"],
+]
+const DELETE_GRAPHQL_ANY = /\b(?:deleteRepository|deleteRef|deleteBranchProtectionRule|deleteEnvironment|deleteRepositoryRuleset)\b/
+
+function dangerousGithubPathWhat(rawPath: string): string | null {
+  const clean = rawPath.split(/[?#]/)[0].replace(/^\/+/, "").replace(/\/+$/, "")
+  if (GH_DEL_REPO.test(clean)) return "a repository"
+  if (GH_DEL_REF.test(clean)) return "a git ref"
+  if (GH_DEL_PROTECTION.test(clean)) return "branch protection"
+  if (GH_DEL_RULESET.test(clean)) return "a ruleset"
+  if (GH_DEL_ENV.test(clean)) return "an environment"
+  if (GH_DEL_ORG.test(clean)) return "an organization"
+  return null
+}
+
+function ghDeleteMsg(what: string, viaHttp: boolean): string {
+  return viaHttp
+    ? `Deleting ${what} on GitHub needs Alex. Use \`gh api\` through approve_command (resolve every variable first).`
+    : `Deleting ${what} on GitHub needs Alex. Call approve_command with the exact \`gh\` command (resolve every variable first).`
+}
+
+function ghApiFieldValues(args: string[]): string[] {
+  const vals: string[] = []
+  const b = beforeDD(args)
+  for (let i = 0; i < b.length; i++) {
+    const a = b[i]
+    if (a === "-f" || a === "-F" || a === "--field" || a === "--raw-field") {
+      if (b[i + 1] !== undefined) vals.push(b[++i])
+    } else {
+      const m = /^(?:--raw-field=|--field=|-[fF]=?)(.+)$/.exec(a)
+      if (m) vals.push(m[1])
+    }
+  }
+  return vals
+}
+
+function githubDelete(P: Parsed): string | null {
+  for (const [n, c] of P.commands.entries()) {
+    const args = c.slice(1)
+    const fromInline = !!P.inlineCmds[n]
+    if (c[0] === "gh") {
+      const pos = positionals(args, set("-R", "--repo"))
+      if (pos[0] === "repo" && pos[1] === "delete" && !hasHelpFlag(args, set("-R", "--repo"))) {
+        return ghDeleteMsg("a repository", false)
+      }
+      if (pos[0] === "api") {
+        const apiPath = positionals(args, GH_API_VAL_FLAGS)[1] ?? ""
+        if (httpMethod("gh", beforeDD(args)) === "DELETE") {
+          if (!apiPath || /[$`]/.test(apiPath)) {
+            return ghDeleteMsg("a GitHub resource", false)
+          }
+          const stripped = apiPath.replace(/^https?:\/\/[^/\s]+(?:\/api\/v3)?\//i, "")
+          const what = dangerousGithubPathWhat(stripped)
+          if (what) return ghDeleteMsg(what, false)
+        }
+        if (apiPath === "graphql") {
+          for (const f of ghApiFieldValues(args)) {
+            for (const [re, what] of DELETE_GRAPHQL_MUTATIONS) {
+              if (re.test(f)) return ghDeleteMsg(what, false)
+            }
+          }
+          if (ghApiWrites(args) && ghApiOpaqueInput(args, fromInline, P, DELETE_GRAPHQL_ANY)) {
+            return ghDeleteMsg("a GitHub resource", false)
+          }
+        }
+      }
+    } else if (HTTP_CLIENTS.has(c[0]) && httpMethod(c[0], beforeDD(args)) === "DELETE") {
+      for (const a of args) {
+        const ghUrl = /^(?:https?:\/\/)?api\.github\.com\/(.*)$/i.exec(a)
+        if (ghUrl) {
+          const rest = ghUrl[1]
+          if (/[$`]/.test(rest)) return ghDeleteMsg("a GitHub resource", true)
+          const what = dangerousGithubPathWhat(rest)
+          if (what) return ghDeleteMsg(what, true)
+          continue
+        }
+        const varHost = /^(?:https?:\/\/)?[^/\s]*[$`][^/\s]*\/(.*)$/.exec(a)
+        if (varHost) {
+          const what = dangerousGithubPathWhat(varHost[1])
+          if (what) return ghDeleteMsg(what, true)
+        }
+      }
+    }
+  }
+  return null
 }
 
 // ---- harness-self ----
@@ -1638,6 +1741,7 @@ export function checkShell(line: string, ctx: ShellCtx): ShellHit | null {
   let CH: CodeHit | null | undefined
   const codeIs = (rule: CodeHit["rule"]) => () => (CH === undefined ? (CH = codeFindings(P)) : CH)?.rule === rule
   let why: string | null = null
+  let ghDelMsg: string | null = null
   // Order matters: the first match wins. opaque-exec is last: a visible rule's id is the better answer.
   const rules: Array<[keyof typeof MSG, () => boolean, string?]> = [
     ["harness-self", () => harnessSelf(P, line, ctx)],
@@ -1646,6 +1750,13 @@ export function checkShell(line: string, ctx: ShellCtx): ShellHit | null {
     ["harness-config-write", () => harnessConfigWrite(writesOf(), ctx)],
     ["destructive-git", () => destructiveGit(P, line, ctx)],
     ["merge-in-shell", () => mergeInShell(P, ctx) || codeIs("merge-in-shell")()],
+    [
+      "github-delete",
+      () => {
+        ghDelMsg = githubDelete(P)
+        return ghDelMsg !== null
+      },
+    ],
     ["recursive-delete", () => recursiveDelete(P, ctx)],
     ["local-iac", () => localIac(P)],
     ["long-wait", () => ctx.agentType === "babysitter" && isBoundedCursorBgLauncher(P, line), BABYSITTER_CURSOR_BG_MSG],
@@ -1660,7 +1771,12 @@ export function checkShell(line: string, ctx: ShellCtx): ShellHit | null {
   ]
   for (const [ruleId, hit, message] of rules) {
     if (ctx.only && !ctx.only.includes(ruleId)) continue
-    if (hit()) return { ruleId, message: message ?? (ruleId === "opaque-exec" ? `${MSG[ruleId]} (${why})` : MSG[ruleId]) }
+    if (hit()) {
+      const msg =
+        message ??
+        (ruleId === "opaque-exec" ? `${MSG[ruleId]} (${why})` : ruleId === "github-delete" ? ghDelMsg! : MSG[ruleId])
+      return { ruleId, message: msg }
+    }
   }
   return null
 }
