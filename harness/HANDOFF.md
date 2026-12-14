@@ -1,6 +1,13 @@
 # HANDOFF: harness
 
-Updated: 2026-12-11, `main` `82df46a` (PRs #41, #44), applied live as `764db831` (apply `01M9JXMF1M4ZQAF33AGR74Z9QN`)
+Updated: 2026-12-14, HEAD `5fce88a` plus uncommitted lease work in worktree `den-session-lease` (not merged or applied live)
+
+## 2026-12-14: Den VM session leases (`den-session-lease`)
+
+- **What changed:** `harness/src/transfer.ts` adds a 900 s single-owner lease created on `activate` with a fresh random epoch in `transfer_leases` (`018_den_lease.sql`). CLI verbs `harness transfer lease-status <session>` (returns only `{state, epoch, expiresAt}` with `expiresAt` in Unix ms), `renew <session> <epoch>`, and `reclaim <session> <epoch>`. Renew extends a current unexpired unfrozen destination to `now + 900000`, rejects stale epochs and late renewal, and keeps the epoch. Reclaim works only for the exact current destination at its stored epoch after expiry and rotates the epoch atomically into a new 900 s lease. Expiry blocks prompts and tools through `transferFreeze` in `harness/src/policies/transfer.ts` and blocks normal transfer verbs (`prepare`, `release`, `cancel`) on the expired session. The `lease` job in `harness/src/jobs/lease.ts`, registered in `harness/src/jobs/jobs.ts` at `*/5 * * * *`, calls `renewDueLeases` from `harness-serve` (`startJobs`) and renews only current unexpired unfrozen destination leases; it marks overdue leases expired and never revives an expired owner. Prior freeze rules are preserved. Local sessions with no lease row stay independent.
+- **State:** Implemented in worktree `/Users/acastro20/.worktrees/skills/den-session-lease`; not merged or applied live. Check with `cd harness && bun test tests/den-lease.test.ts tests/den-transfer.test.ts tests/ledger.test.ts`.
+- **Recovery limits:** leases live only in each VM's own ledger with its local clock. There is no offline global failover, no cross-VM lease arbitration, and no fencing outside that ledger. An unavailable or unreachable owner VM cannot be reclaimed from another VM. Recovery needs access to the destination ledger to reclaim the exact expired epoch, or an operator decision to stage a fresh transfer. Expiry blocks the harness but does not kill the owner or tools already started, and clock skew shifts the local expiry boundary.
+- **Gotchas:** never reuse an epoch across ledgers or rotations; sim tests mock `Date.now()` and pass `ev.time`. `startJobs().runNow("lease")` exercises the real scheduled callback.
 
 ## 2026-12-14: Den VM session transfer (`den-vm-transfer`)
 
