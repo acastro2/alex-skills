@@ -38,6 +38,11 @@ from render_newsletter import (
 )
 
 VALID_KINDS: tuple[str, ...] = ("new", "improved", "fixed")
+EMOJI_FORBIDDEN_CHARS: frozenset[str] = frozenset("<>[]()*_`~|:@")
+SLACK_HOOK_MAX_LEN = 120
+SLACK_ASK_MAX_LEN = 160
+MASS_MENTION_RE = re.compile(r"@(channel|here|everyone)", re.IGNORECASE)
+WHITESPACE_RE = re.compile(r"\s+")
 KIND_BADGE: dict[str, tuple[str, str]] = {
     "new": ("&#9679;", "kind-new"),
     "improved": ("&#10003;", "kind-improved"),
@@ -237,6 +242,42 @@ def _month_heading(ym: str) -> str:
     return f"{MONTH_NAMES[int(month) - 1]} {year}"
 
 
+def _neutralize_mentions(text: str) -> str:
+    # Insert U+200B so Slack cannot broadcast mass mentions from pasted text.
+    text = MASS_MENTION_RE.sub(lambda match: f"@\u200b{match.group(1)}", text)
+    return text.replace("<!", "<\u200b!")
+
+
+def _sanitize_slack_text(text: str) -> str:
+    return _neutralize_mentions(WHITESPACE_RE.sub(" ", text).strip())
+
+
+def _validate_emoji(value: object, where: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ChangelogError(f"{where}: 'emoji' must be a string")
+    if not (1 <= len(value) <= 8):
+        raise ChangelogError(f"{where}: 'emoji' must be 1 to 8 code points")
+    for ch in value:
+        if ch.isspace() or (ch.isascii() and ch.isalnum()) or ch in EMOJI_FORBIDDEN_CHARS:
+            raise ChangelogError(f"{where}: 'emoji' contains disallowed character {ch!r}")
+    return value
+
+
+def _validate_slack_bounded_str(value: object, where: str, key: str, max_len: int) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ChangelogError(f"{where}: '{key}' must be a string")
+    sanitized = _sanitize_slack_text(value)
+    if not sanitized:
+        raise ChangelogError(f"{where}: '{key}' must not be empty")
+    if len(sanitized) > max_len:
+        raise ChangelogError(f"{where}: '{key}' exceeds {max_len} chars ({len(sanitized)})")
+    return sanitized
+
+
 def _validate_data(data: object) -> dict:
     if not isinstance(data, dict):
         raise ChangelogError("changelog: input root must be a JSON object")
@@ -250,6 +291,7 @@ def _validate_data(data: object) -> dict:
     except NewsletterError as exc:
         raise ChangelogError(str(exc)) from exc
 
+    slack_ask = _validate_slack_bounded_str(data.get("slack_ask"), "changelog", "slack_ask", SLACK_ASK_MAX_LEN)
     updated_raw = data.get("updated")
     updated = _validate_iso_date(updated_raw, "changelog", "updated") if updated_raw is not None else None
 
@@ -289,6 +331,9 @@ def _validate_data(data: object) -> dict:
         except NewsletterError as exc:
             raise ChangelogError(str(exc)) from exc
 
+        emoji = _validate_emoji(raw.get("emoji"), where)
+        hook = _validate_slack_bounded_str(raw.get("hook"), where, "hook", SLACK_HOOK_MAX_LEN)
+
         rank_raw = raw.get("rank")
         rank: int | None = None
         if rank_raw is not None:
@@ -316,6 +361,8 @@ def _validate_data(data: object) -> dict:
                 "url": url,
                 "ui_url": ui_url,
                 "icon": icon,
+                "emoji": emoji,
+                "hook": hook,
                 "rank": rank,
                 "sources": sources,
             }
@@ -332,6 +379,7 @@ def _validate_data(data: object) -> dict:
         "updated": effective_updated,
         "feedback_url": feedback_url,
         "feedback_label": feedback_label,
+        "slack_ask": slack_ask,
         "icons": icons_cfg,
         "entries": entries,
     }
@@ -867,20 +915,6 @@ def digest(data: dict, since: str, until: str | None = None) -> dict:
     return result
 
 
-MASS_MENTION_RE = re.compile(r"@(channel|here|everyone)", re.IGNORECASE)
-WHITESPACE_RE = re.compile(r"\s+")
-
-
-def _neutralize_mentions(text: str) -> str:
-    # Insert U+200B so Slack cannot broadcast mass mentions from pasted text.
-    text = MASS_MENTION_RE.sub(lambda match: f"@\u200b{match.group(1)}", text)
-    return text.replace("<!", "<\u200b!")
-
-
-def _sanitize_slack_text(text: str) -> str:
-    return _neutralize_mentions(WHITESPACE_RE.sub(" ", text).strip())
-
-
 def _sanitize_slack_title(title: str) -> str:
     neutralized = _sanitize_slack_text(title)
     if neutralized and not (len(neutralized) >= 2 and neutralized[1].isupper()):
@@ -952,13 +986,22 @@ def slack(
     in_window = sorted(in_window, key=lambda item: (item["rank"] is None, item["rank"] or 0))
     if style == "list":
         header = "Hey all, this week we shipped:" if kind == "weekly" else "Hey all, today we shipped:"
-        bullets = [
-            f"- [{_format_slack_list_title(entry['title'])}]({_sanitize_slack_link_url(entry['ui_url'] or entry['url'])}): {_format_slack_hook(entry['summary'])}".rstrip()
-            for entry in in_window[:5]
-        ]
-        footer = f"Plus {len(in_window) - 5} more. Full list:" if len(in_window) > 5 else "Full list:"
-        link = _sanitize_slack_url(validated_page_url).rstrip()
-        return f"{header}\n\n{chr(10).join(bullets)}\n\n{footer}\n\n{link}\n"
+        bullets: list[str] = []
+        for entry in in_window[:5]:
+            prefix = f"- {entry['emoji']} " if entry["emoji"] else "- "
+            title_md = _format_slack_list_title(entry["title"])
+            url_md = _sanitize_slack_link_url(entry["ui_url"] or entry["url"])
+            hook = entry["hook"] if entry["hook"] is not None else _format_slack_hook(entry["summary"])
+            bullets.append(f"{prefix}[{title_md}]({url_md}): {hook}".rstrip())
+        parts = [header, "\n".join(bullets)]
+        more = len(in_window) - 5
+        if clean["slack_ask"]:
+            ask_line = f"Plus {more} more. {clean['slack_ask']}" if more > 0 else clean["slack_ask"]
+            parts.extend([ask_line, "Full list:"])
+        else:
+            parts.append(f"Plus {more} more. Full list:" if more > 0 else "Full list:")
+        parts.append(_sanitize_slack_url(validated_page_url).rstrip())
+        return "\n\n".join(parts) + "\n"
 
     titles = [_sanitize_slack_title(entry["title"]) for entry in in_window]
     count = len(titles)

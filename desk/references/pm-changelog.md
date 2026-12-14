@@ -36,7 +36,7 @@ Keep org names, vault paths, and artifact IDs in gitignored `curated.json`.
 1. **Gather candidates since `newsletter.changelog.last_run`.** Record `window_to` as the timestamp when evidence reads start. Collect merged PRs, shipped releases, and harness `wrap_up` `shipped` rows in that window. On the first run with no cursor, start from the latest issue date in `newsletter.issues` or 14 days back.
 2. **Apply hard gates.** Drop any candidate that fails the four rules in [pm-newsletter.md](pm-newsletter.md#step-a-hard-gates-rules-never-jev): exclusion screen, no live weaknesses or internal plumbing failures, verified real evidence read in this run, and not already present in `changelog.json`.
 3. **Run ONE batched `ask_jev` call.** Score all surviving candidates together in one request using [pm-jev-gates.md](pm-jev-gates.md#newsletter-suitability-questions), because one call per item adds latency and token cost.
-4. **Draft one-line builder-facing entries (Voice rule).** Frame every entry as a new or better tool an engineer can try today, so the changelog reads like a tool shelf instead of a commit log. Write every entry `title` as a short phrase that reads after `"Shipped"` (for example `"one-command local sandboxes"`, not `"Spin up a full local sandbox in one command"` and never a PR title or ticket key). Write every `summary` in [Alex's voice](../../alex-voice/SKILL.md): plain words, active voice, what a builder can now do, and a real link. Pick `kind` from `new`, `improved`, or `fixed`. Set `ui_url` on every entry that has a live UI or tool (open and verify it in this run) alongside its PR in `sources`. Set `rank` (`1`, `2`, `3`) on the three best new tools in the batch: `rank` drives both the top `"Try these first"` card panel on the page and the lead order in the Slack post, so engineers see the best new tools first instead of whichever three merged last.
+4. **Draft one-line builder-facing entries (Voice rule).** Frame every entry as a new or better tool an engineer can try today, so the changelog reads like a tool shelf instead of a commit log. Write every entry `title` as a short phrase that reads after `"Shipped"` (for example `"one-command local sandboxes"`, not `"Spin up a full local sandbox in one command"` and never a PR title or ticket key). Write every `summary` in [Alex's voice](../../alex-voice/SKILL.md): plain words, active voice, what a builder can now do, and a real link. For weekly `list` posts, give each featured entry an `emoji` (1 to 8 code points, no ASCII letters, digits, whitespace, or Markdown punctuation) and a `hook` (about 10 words, written to `"you"` in Alex's voice, max 120 chars), and set top-level `slack_ask` (one plain ask with `"please"`, no `"!"`, max 160 chars). Pick `kind` from `new`, `improved`, or `fixed`. Set `ui_url` on every entry that has a live UI or tool (open and verify it in this run) alongside its PR in `sources`. Set `rank` (`1`, `2`, `3`) on the three best new tools in the batch: `rank` drives both the top `"Try these first"` card panel on the page and the lead order in the Slack post, so engineers see the best new tools first instead of whichever three merged last.
 5. **Build one isometric icon per entry.** Icons make each tool recognizable at a glance on the shared page (96 px in `"Try these first"`, 72 px in the dated log). Write an `icons.js` file next to `changelog.json` with one icon scene per entry (`opt: { icon: true }`, a block or two, signal tone on the main block, and one Lucide glyph from `GL`). Build and audit the icons at 72 px:
    ```bash
    node ops-console-scenes/scripts/build.mjs icons.js --icons --out <issue-dir>
@@ -60,6 +60,7 @@ Validated by `desk/scripts/curator/render_changelog.py` (tests in `desk/tests/cu
   "brand": "ops-orange",
   "updated": "2026-12-01",
   "feedback_url": "https://chat.acme.test/channels/dev-tools",
+  "slack_ask": "Can you try them this week and tell me what breaks please?",
   "icons": {
     "file": "icons.json",
     "css": "scene.css"
@@ -70,6 +71,8 @@ Validated by `desk/scripts/curator/render_changelog.py` (tests in `desk/tests/cu
       "date": "2026-12-01",
       "title": "One-command local sandbox",
       "summary": "Run acme dev up to start a seeded database and hot reload in under 90 seconds.",
+      "emoji": "🧪",
+      "hook": "start a seeded database and hot reload in one command",
       "kind": "new",
       "tag": "LOCAL DEV",
       "rank": 1,
@@ -84,7 +87,7 @@ Validated by `desk/scripts/curator/render_changelog.py` (tests in `desk/tests/cu
 }
 ```
 
-Required fields: `publication`, non-empty `entries`, and per entry: unique `id`, `date` (`YYYY-MM-DD` real calendar date), `title`, `summary`, `kind` (`new`, `improved`, or `fixed`), and `url` (`http://` or `https://`). Optional fields: `brand`, `updated` (`YYYY-MM-DD`), `feedback_url` (`http://` or `https://`), top-level `icons` (`{"file", "css"}`, relative paths inside the input file's directory), entry `tag`, entry `icon` (id in `icons.json`), entry `ui_url` (`http://` or `https://`, rendered as `"Open"` beside `sources`), entry `rank` (integer `>= 1`; orders Slack titles ascending before unranked entries while keeping the page newest first), and entry `sources` (`[{label, url}]`).
+Required fields: `publication`, non-empty `entries`, and per entry: unique `id`, `date` (`YYYY-MM-DD` real calendar date), `title`, `summary`, `kind` (`new`, `improved`, or `fixed`), and `url` (`http://` or `https://`). Optional fields: `brand`, `updated` (`YYYY-MM-DD`), `feedback_url` (`http://` or `https://`), `slack_ask` (max 160 chars; shown before `Full list:` in `list` style), top-level `icons` (`{"file", "css"}`, relative paths inside the input file's directory), entry `tag`, entry `icon` (id in `icons.json`), entry `emoji` (1 to 8 code points; no ASCII letters/digits, whitespace, backtick, or `< > [ ] ( ) * _ ~ | : @`), entry `hook` (max 120 chars; replaces the first-sentence hook in `list` style without changing case), entry `ui_url` (`http://` or `https://`, rendered as `"Open"` beside `sources`), entry `rank` (integer `>= 1`; orders Slack titles ascending before unranked entries while keeping the page newest first), and entry `sources` (`[{label, url}]`).
 
 Worked `icons.js` example for the entry above:
 
@@ -159,7 +162,9 @@ Sample weekly output (`--slack-style list`):
 ```markdown
 Hey all, this week we shipped:
 
-- [One-command local sandbox](https://sandbox.acme.test/): run acme dev up to start a seeded database and hot reload in under 90 seconds
+- 🧪 [One-command local sandbox](https://sandbox.acme.test/): start a seeded database and hot reload in one command
+
+Can you try them this week and tell me what breaks please?
 
 Full list:
 

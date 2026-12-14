@@ -76,7 +76,9 @@ Sample weekly output (`--slack-style list`, up to 5 ranked-first bullets):
 ```markdown
 Hey all, this week we shipped:
 
-- [One-command local sandbox](https://sandbox.acme.test/): run acme dev up to start a seeded database and hot reload in under 90 seconds
+- 🧪 [One-command local sandbox](https://sandbox.acme.test/): start a seeded database and hot reload in one command
+
+Can you try them this week and tell me what breaks please?
 
 Full list:
 
