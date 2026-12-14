@@ -1,19 +1,19 @@
 // approve_command: show Alex one verbatim `gh` or allowed `git` command (question-tool offer in Claude Code and OpenCode, MCP elicitation in other clients) and execute it as argv (no shell) on his Yes.
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import { readFileSync, realpathSync } from "node:fs"
-import { resolve } from "node:path"
+import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync, unlinkSync } from "node:fs"
+import { dirname, isAbsolute, normalize, resolve, sep } from "node:path"
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { judge, type NoulQuestion } from "../judgment.ts"
 import { consume, holds } from "../ledger/authority.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { mode, seed } from "../ledger/registry.ts"
 import { createQuestionOffer, elicitConfirm, questionToolClient, type OfferQuestion } from "../mcp/confirm.ts"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { shellCtx } from "../shell/ctx.ts"
 import { checkShell } from "../shell/rules.ts"
 import { evaluateAutoMerge, isAutoMergeRepo, withMatchHeadCommit } from "./auto-merge.ts"
-import { evaluateCleanupAuto, type CleanupKind } from "./cleanup-auto.ts"
+import { CLEANUP_AUTO_HOURLY_CAP, countRecentAutoCleanups, evaluateCleanupAuto, type CleanupKind } from "./cleanup-auto.ts"
 import { evaluateDeployAuto, type PlanCounts } from "./deploy-auto.ts"
 import { REPO_RE, runGhForRepo, spawnGh, spawnGit, type Gh, type Git } from "./merge.ts"
 
@@ -1716,6 +1716,168 @@ function multiMergeWarning(db: Database, ws: ActiveWorkstream): string | null {
   return `Why not the same PR? This is merge #${earlier.length + 1} for objective "${obj}". Earlier: ${earlier.join(", ")}.`
 }
 
+function checkDanglingSymlink(p: string): { ok: true; linkTarget: string } | { ok: false; reason: string } {
+  let lst: ReturnType<typeof lstatSync>
+  try {
+    lst = lstatSync(p)
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException)?.code
+    return { ok: false, reason: code === "ENOENT" ? "not found" : `cannot inspect path (${code ?? "error"})` }
+  }
+  if (!lst.isSymbolicLink()) return { ok: false, reason: "not a symlink" }
+  try {
+    statSync(p)
+    return { ok: false, reason: "target exists" }
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException)?.code
+    if (code !== "ENOENT") return { ok: false, reason: `target not missing (${code ?? "error"})` }
+  }
+  let linkTarget = "<unknown>"
+  try {
+    linkTarget = readlinkSync(p)
+  } catch {}
+  return { ok: true, linkTarget }
+}
+
+function runRmDanglingLink(
+  db: Database,
+  session: string,
+  tok: Extract<TokenizeResult, { ok: true }>,
+  why: string | undefined,
+  callerWhat: string | undefined,
+): { ok: boolean; message: string; code?: number; output?: string } {
+  if (tok.argv.slice(1).some((arg) => arg.startsWith("-"))) {
+    return { ok: false, message: "Refused: flags not allowed for `rm`." }
+  }
+  if (tok.argv.length !== 2) {
+    return { ok: false, message: "Refused: `rm` accepts one absolute path only." }
+  }
+  const p = tok.argv[1]!
+  if (!p || !isAbsolute(p)) {
+    return { ok: false, message: "Refused: one absolute path only." }
+  }
+  if (p.endsWith("/") || normalize(p) !== p) {
+    return { ok: false, message: "Refused: path must be normalized (no `.`, `..`, or trailing `/`)." }
+  }
+
+  let homeReal: string
+  try {
+    homeReal = realpathSync(process.env.HOME || homedir())
+  } catch {
+    return { ok: false, message: "Refused: $HOME could not be resolved." }
+  }
+
+  let parentReal: string
+  try {
+    parentReal = realpathSync(dirname(p))
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException)?.code
+    return {
+      ok: false,
+      message: code === "ENOENT" ? "Refused: not found." : `Refused: cannot resolve parent directory (${code ?? "error"}).`,
+    }
+  }
+  const inHome = parentReal === homeReal || parentReal.startsWith(homeReal === "/" ? "/" : `${homeReal}${sep}`)
+  if (!inHome) {
+    return { ok: false, message: "Refused: outside $HOME." }
+  }
+
+  const check = checkDanglingSymlink(p)
+  if (!check.ok) return { ok: false, message: `Refused: ${check.reason}.` }
+
+  seed(db)
+  const autoMode = mode(db, "cleanup-auto")
+  if (autoMode === "off") {
+    return { ok: false, message: "Refused: cleanup-auto rule is off." }
+  }
+  if (autoMode === "advise") {
+    upsertSession(db, { id: session, tool: "unknown" })
+    append(db, {
+      session_id: session,
+      event: "cleanup.auto_eligible",
+      outcome: "allow",
+      rule_id: "cleanup-auto",
+      data: {
+        kind: "dangling_link" satisfies CleanupKind,
+        target: p,
+        would_auto: true,
+        proof: "dangling_symlink_under_home",
+      },
+    })
+    return { ok: false, message: "Refused: cleanup-auto rule is in advise mode." }
+  }
+  if (autoMode !== "enforce") {
+    return { ok: false, message: `Refused: cleanup-auto rule mode is ${autoMode}.` }
+  }
+  if (countRecentAutoCleanups(db) >= CLEANUP_AUTO_HOURLY_CAP) {
+    upsertSession(db, { id: session, tool: "unknown" })
+    append(db, {
+      session_id: session,
+      event: "cleanup.auto_skipped",
+      outcome: "deny",
+      rule_id: "cleanup-auto",
+      data: {
+        kind: "dangling_link" satisfies CleanupKind,
+        target: p,
+        reason: "hourly_cap",
+      },
+    })
+    return { ok: false, message: "Refused: cleanup-auto hourly cap reached." }
+  }
+
+  // Re-check lstat and dangling state right before unlink to narrow TOCTOU.
+  const recheck = checkDanglingSymlink(p)
+  if (!recheck.ok) return { ok: false, message: `Refused: ${recheck.reason}.` }
+
+  try {
+    unlinkSync(p)
+  } catch (e) {
+    const err = e instanceof Error ? e.message : String(e)
+    return { ok: false, message: `Refused: unlink failed (${err}).` }
+  }
+
+  const msg = `Deleted dangling symlink ${p} -> ${recheck.linkTarget} (target missing).`
+  upsertSession(db, { id: session, tool: "unknown" })
+  append(db, {
+    session_id: session,
+    event: "cleanup.auto",
+    outcome: "allow",
+    rule_id: "cleanup-auto",
+    data: {
+      kind: "dangling_link" satisfies CleanupKind,
+      target: p,
+      link_target: recheck.linkTarget,
+      proof: "dangling_symlink_under_home",
+    },
+  })
+  append(db, {
+    session_id: session,
+    event: "command.approved",
+    outcome: "allow",
+    data: {
+      command: tok.trimmed,
+      argv: tok.argv,
+      auto: true,
+      cleanup_kind: "dangling_link" satisfies CleanupKind,
+      cleanup_proof: "dangling_symlink_under_home",
+      ...(why ? { reason: why } : {}),
+      ...(callerWhat ? { what: callerWhat } : {}),
+    },
+  })
+  append(db, {
+    session_id: session,
+    event: "command.done",
+    outcome: "allow",
+    data: {
+      command: tok.trimmed,
+      argv: tok.argv,
+      code: 0,
+      output: msg,
+    },
+  })
+  return { ok: true, code: 0, message: msg, output: msg }
+}
+
 export async function approveCommand(
   server: Server | undefined,
   db: Database,
@@ -1765,8 +1927,10 @@ export async function approveCommand(
     isGit = true
     gitReading = prep.reading
     gitDetails = prep.details
+  } else if (tok.argv[0] === "rm") {
+    return runRmDanglingLink(db, a.session, tok, why, callerWhat)
   } else {
-    return { ok: false, message: "Refused: first word must be `gh` or `git`." }
+    return { ok: false, message: "Refused: first word must be `gh`, `git`, or `rm`." }
   }
 
   const isRestPrMerge =

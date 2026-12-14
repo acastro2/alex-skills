@@ -389,12 +389,12 @@ export const TOOLS: Tool[] = [
   {
     name: "approve_command",
     description:
-      "Run a `gh` command the shell guard denies, so it needs Alex: merges with any method, --admin, merge queue, PR approvals, deployment approvals, and dangerous GitHub deletes (repos, orgs, git refs, branch protection, rulesets, environments). Never use it for a command the shell allows (`gh pr create`, `gh issue`, `gh pr comment`, `gh run rerun`): run those in your shell; this tool refuses them. It also runs two local git deletes: `git -C <repo> branch -D <branch>` and `git -C <repo> worktree remove --force <path>`. Proven-safe cleanups (merged or pushed branches, clean worktrees, and proven-merged remote branch deletes) run with no tap. Pass a single command with no shell syntax. In Claude Code and OpenCode the first call returns `questions` to pass verbatim to `AskUserQuestion` / `question`, then call `approve_command` again with the same command. Other clients use MCP elicitation and run on his Yes in the same call.",
+      "Run a `gh` command the shell guard denies, so it needs Alex: merges with any method, --admin, merge queue, PR approvals, deployment approvals, and dangerous GitHub deletes (repos, orgs, git refs, branch protection, rulesets, environments). Never use it for a command the shell allows (`gh pr create`, `gh issue`, `gh pr comment`, `gh run rerun`): run those in your shell; this tool refuses them. It also runs two local git deletes (`git -C <repo> branch -D <branch>` and `git -C <repo> worktree remove --force <path>`) and `rm <abs-path>` for a dangling symlink under $HOME (runs with no tap; every other `rm` is refused). Proven-safe cleanups (merged or pushed branches, clean worktrees, proven-merged remote branch deletes, and dangling symlinks under $HOME) run with no tap. Pass a single command with no shell syntax. In Claude Code and OpenCode the first call returns `questions` to pass verbatim to `AskUserQuestion` / `question`, then call `approve_command` again with the same command. Other clients use MCP elicitation and run on his Yes in the same call.",
     inputSchema: schema(
       {
         command: {
           type: "string",
-          description: "Single `gh` command or `git -C <abs-repo> branch -D <branch>` / `git -C <abs-repo> worktree remove --force <abs-path>` with no shell syntax, e.g. `gh pr merge 940 -R owner/repo --merge --admin`",
+          description: "Single `gh` command, `git -C <abs-repo> branch -D <branch>`, `git -C <abs-repo> worktree remove --force <abs-path>`, or `rm <abs-path>` (dangling symlink under $HOME only; runs with no tap), with no shell syntax, e.g. `gh pr merge 940 -R owner/repo --merge --admin`",
         },
         reason: {
           type: "string",
