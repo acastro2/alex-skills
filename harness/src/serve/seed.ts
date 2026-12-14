@@ -265,8 +265,14 @@ export function seedLedger(stateDir: string, now = Date.now()): string {
   j(s4, DAY + 58.9, "command.approved", { turn: 2, outcome: "allow", data: { command: "gh api -X POST repos/ChamberlainGroup-myQ-Shared/bt-hypercare/actions/runs/49219344699/pending_deployments -F environment_ids[]=28307453295 -f state=approved", token_id: tok2, repo: "ChamberlainGroup-myQ-Shared/bt-hypercare" } });
   j(s4, DAY + 58.8, "command.done", { turn: 2, outcome: "allow", data: { command: "gh api -X POST repos/ChamberlainGroup-myQ-Shared/bt-hypercare/actions/runs/49219344699/pending_deployments -F environment_ids[]=28307453295 -f state=approved", code: 0 } });
 
-  // 6) Declined PR review — 2 days ago.
+  // 6) Declined PR review (elicitation) — 2 days ago.
   j(s2, 2 * DAY + 90, "command.declined", { turn: 2, outcome: "deny", reason: "cancel", data: { command: "gh pr review 70 -R ChamberlainGroup-myQ-Middleware/sre-argocd --approve", repo: "ChamberlainGroup-myQ-Middleware/sre-argocd", message: "APPROVE review on ChamberlainGroup-myQ-Middleware/sre-argocd#70\nWhy: Approve sre-argocd#70 (per-namespace Roles + canary-only VAP)", response: "cancel" } });
+
+  // 6b) Declined merge offer via question tool (No answer) — 2 days ago.
+  const offDec = ulid(now - (2 * DAY + 35) * MIN, 709);
+  j(s1, 2 * DAY + 35.1, "merge.auto_skipped", { turn: 2, outcome: "allow", data: { repo: "ChamberlainGroup-myQ-Shared/bt-hypercare", pr: 254, reason: "jev_unsure", p: 0.55 } });
+  j(s1, 2 * DAY + 35, "grant.offer", { turn: 2, outcome: "allow", data: { offer_id: offDec, kind: "merge", target: "cmd gh pr merge 254 -R ChamberlainGroup-myQ-Shared/bt-hypercare --squash --admin", header: "Run command", question: "WHAT: Merge ChamberlainGroup-myQ-Shared/bt-hypercare#254 — fix(watcher): lean report\n\nWHY: Wait for canary metrics before merging.\n\nAUTO: skipped — jev_unsure", options: ["Yes, run it", "No"], yes_label: "Yes, run it" } });
+  j(s1, 2 * DAY + 34, "question.answered", { turn: 2, outcome: "allow", data: { tool: "question", arg: JSON.stringify({ questions: [{ header: "Run command", question: "WHAT: Merge ChamberlainGroup-myQ-Shared/bt-hypercare#254 — fix(watcher): lean report" }] }), ms: 19 } });
 
   // 7) Auto-approved prod deploy (no tap) — 3 days ago.
   j(s4, 3 * DAY + 40, "deploy.auto", { turn: 1, outcome: "allow", data: { repo: "ChamberlainGroup-myQ-Shared/bt-hub", run_id: 49038648718, env: "tf-production", dev: { add: 0, change: 2, destroy: 0 }, prod: { add: 0, change: 2, destroy: 0 }, p: 0.19 } });

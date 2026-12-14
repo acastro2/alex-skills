@@ -19,8 +19,11 @@ export interface ApprovalRow {
   kind: ApprovalKind;
   summary: string;
   command: string | null;
+  /** Agent's stated reason (WHY line or data.reason). */
   why: string | null;
+  /** Plain-words explanation of why it ran with no tap ("No tap: ...") or why auto skipped ("Asked you: ..."). */
   auto_reason: string | null;
+  /** Raw machine code (e.g. merged_pr, sensitive_path, jev_unsure). */
   auto_code: string | null;
   asked_after_skip: boolean;
   jev_p: number | null;
@@ -98,6 +101,8 @@ const EVENTS = [
   "config.apply",
 ] as const;
 
+const OFFER_HEADER_RE = /"header"\s*:\s*"(Run command|Apply patch|Apply config)"/;
+
 const REASON_MAP: Record<string, string> = {
   // Auto-cleanup proofs
   merged_pr: "branch head is a merged PR",
@@ -105,14 +110,14 @@ const REASON_MAP: Record<string, string> = {
   in_default: "commits are already in default branch",
   dangling_symlink_under_home: "dangling symlink under $HOME",
   // Auto-skip reasons
-  sensitive_path: "touches a sensitive path (CI, auth, infra, or harness)",
-  too_many_files: "changes more files than the auto-merge limit",
-  diff_too_large: "diff exceeds the auto-merge line limit",
-  jev_incomplete: "Jev marked the diff context incomplete",
-  jev_unsure: "Jev confidence was in the unsure band (0.20–0.80)",
-  jev_risk: "Jev risk score exceeded the auto-approve threshold",
+  sensitive_path: "path is sensitive",
+  too_many_files: "too many files changed",
+  diff_too_large: "diff exceeds auto-merge size limit",
+  jev_incomplete: "Jev marked diff context incomplete",
+  jev_unsure: "Jev unsure",
+  jev_risk: "Jev risk too high",
   author_not_allowed: "PR author is not on the auto-merge allowlist",
-  admin_not_allowed: "admin-bypass merge is not allowed for auto-merge",
+  admin_not_allowed: "admin-bypass merge requires your tap",
   draft: "PR is still a draft",
   not_mergeable: "PR is not cleanly mergeable",
   not_open: "PR is not open",
@@ -124,13 +129,60 @@ const REASON_MAP: Record<string, string> = {
   branch_unmerged_unpushed: "branch has unmerged, unpushed commits",
   // Auto-approve rationales
   merge_auto: "low-risk PR passed Jev risk check and allowlist",
-  deploy_auto: "prod plan matched dev apply with low Jev risk",
+  deploy_auto: "dev apply OK, prod plan matched dev",
 };
 
+/** Plain-words explanation for a known reason/proof code; unknown codes fall back to the code itself. */
 export function explainReason(code: string | null | undefined): string | null {
   if (!code) return null;
-  if (REASON_MAP[code]) return REASON_MAP[code];
-  return code.replace(/[_-]+/g, " ");
+  return REASON_MAP[code] ?? code;
+}
+
+function formatSkipLead(code: string | null, jevP: number | null): string | null {
+  if (!code) return null;
+  const plain = explainReason(code) ?? code;
+  if ((code === "jev_unsure" || code === "jev_risk") && jevP !== null) {
+    return `Asked you: ${plain} (${jevP.toFixed(2)})`;
+  }
+  return `Asked you: ${plain}`;
+}
+
+function planTriplet(v: unknown): string | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as JsonObj;
+  const a = num(o.add);
+  const c = num(o.change);
+  const d = num(o.destroy);
+  if (a === null || c === null || d === null) return null;
+  return `${a}/${c}/${d}`;
+}
+
+function formatAutoLead(
+  eventName: string | null,
+  proofCode: string | null,
+  data: JsonObj,
+  jevP: number | null,
+): string {
+  if (eventName === "deploy.auto" || proofCode === "deploy_auto") {
+    const devT = planTriplet(data.dev);
+    const prodT = planTriplet(data.prod);
+    const planPart = devT && prodT && devT === prodT ? `prod plan = dev ${prodT}` : prodT ? `prod plan ${prodT}` : "prod plan matched dev";
+    const jevPart = jevP !== null ? `, Jev ${jevP.toFixed(2)}` : "";
+    return `No tap: dev apply OK, ${planPart}${jevPart}`;
+  }
+  if (eventName === "merge.auto" || proofCode === "merge_auto") {
+    const files = num(data.files_count);
+    const lines = num(data.lines);
+    const sizeBits = [
+      files !== null ? `${files} file${files === 1 ? "" : "s"}` : null,
+      lines !== null ? `${lines} lines` : null,
+    ].filter(Boolean);
+    const sizePart = sizeBits.length ? ` (${sizeBits.join(", ")})` : "";
+    const jevPart = jevP !== null ? `, Jev ${jevP.toFixed(2)}` : "";
+    return `No tap: low-risk PR${sizePart}${jevPart}`;
+  }
+  const plain = explainReason(proofCode);
+  return plain ? `No tap: ${plain}` : "No tap: auto-approved";
 }
 
 interface RawRow {
@@ -194,7 +246,12 @@ function extractWhatFromText(text: string | null): string | null {
   return null;
 }
 
-function parseRepoPrRun(command: string | null, message: string | null, data: JsonObj): {
+function parseRepoPrRun(
+  command: string | null,
+  message: string | null,
+  data: JsonObj,
+  fallbackRepo: string | null,
+): {
   repo: string | null;
   pr: number | null;
   run_id: number | null;
@@ -231,9 +288,14 @@ function parseRepoPrRun(command: string | null, message: string | null, data: Js
       if (run_id === null) run_id = Number(onRun[2]);
     }
   }
+  if (!repo && fallbackRepo) repo = fallbackRepo;
 
   if (pr === null && command) {
     const m = command.match(/\bgh\s+pr\s+(?:merge|review|close|reopen|edit|comment)\s+(\d+)\b/);
+    if (m) pr = Number(m[1]);
+  }
+  if (pr === null && message) {
+    const m = message.match(/#(\d+)\b/);
     if (m) pr = Number(m[1]);
   }
   if (run_id === null) {
@@ -265,7 +327,13 @@ function classifyKind(
   if (cleanupKind) return "cleanup";
   const c = (command ?? "").trim();
   if (/^gh\s+pr\s+merge\b/.test(c) || /\/merges\b/.test(c) || (grantKind === "merge" && !c)) return "merge";
-  if (grantKind === "deploy" || /pending_deployments|_deployments\b|\/deployments\b/.test(c) || (message && /Approve\s+\S+\s+on\s+.*\brun\s+\d+/i.test(message))) return "deploy";
+  if (
+    grantKind === "deploy" ||
+    /pending_deployments|_deployments\b|\/deployments\b/.test(c) ||
+    (message && /Approve\s+\S+\s+on\s+.*\brun\s+\d+/i.test(message))
+  ) {
+    return "deploy";
+  }
   if (/^gh\s+pr\s+review\b/.test(c)) return "review";
   if (
     /^rm\s+/.test(c) ||
@@ -280,12 +348,9 @@ function classifyKind(
 
 function shortRepo(repo: string | null): string | null {
   if (!repo) return null;
-  // Keep owner/repo when short, otherwise strip very long org prefix for readability in summaries.
-  return repo.startsWith("ChamberlainGroup-myQ-Shared/")
-    ? repo.slice("ChamberlainGroup-myQ-Shared/".length)
-    : repo.startsWith("ChamberlainGroup-myQ-Middleware/")
-      ? repo.slice("ChamberlainGroup-myQ-Middleware/".length)
-      : repo;
+  if (repo.startsWith("ChamberlainGroup-myQ-Shared/")) return repo.slice("ChamberlainGroup-myQ-Shared/".length);
+  if (repo.startsWith("ChamberlainGroup-myQ-Middleware/")) return repo.slice("ChamberlainGroup-myQ-Middleware/".length);
+  return repo;
 }
 
 function buildSummary(
@@ -293,7 +358,17 @@ function buildSummary(
   command: string | null,
   target: string | null,
   whatText: string | null,
-  meta: { repo: string | null; pr: number | null; run_id: number | null; branch: string | null; env: string | null; cleanup_kind: string | null; cleanup_target: string | null; request_id: string | null; sha: string | null },
+  meta: {
+    repo: string | null;
+    pr: number | null;
+    run_id: number | null;
+    branch: string | null;
+    env: string | null;
+    cleanup_kind: string | null;
+    cleanup_target: string | null;
+    request_id: string | null;
+    sha: string | null;
+  },
 ): string {
   const sr = shortRepo(meta.repo);
   if (kind === "merge" && meta.pr !== null) {
@@ -318,7 +393,7 @@ function buildSummary(
     }
     if (command?.includes("worktree remove")) {
       const wt = command.split(/\s+/).pop() ?? "";
-      return `Remove worktree ${wt.split("/").pop() || wt}`;
+      return sr ? `Remove worktree ${wt.split("/").pop() || wt} in ${sr}` : `Remove worktree ${wt.split("/").pop() || wt}`;
     }
   }
   if (kind === "harness") {
@@ -353,7 +428,6 @@ function localDayKey(ms: number): string {
 
 function buildDayBuckets(since: number, until: number, rows: ApprovalRow[]): ApprovalDayBucket[] {
   const map = new Map<string, ApprovalDayBucket>();
-  // Pre-seed every day in the window so the chart axis has honest zero-height days.
   const start = new Date(since);
   start.setHours(0, 0, 0, 0);
   const end = new Date(until);
@@ -379,19 +453,35 @@ function buildDayBuckets(since: number, until: number, rows: ApprovalRow[]): App
   return [...map.values()].sort((a, b) => a.day.localeCompare(b.day));
 }
 
-function isDeclineAnswer(row: RawRow, data: JsonObj): boolean {
-  if (typeof row.prompt_text === "string" && /^no\b/i.test(row.prompt_text.trim())) {
-    // Only count question-tool answers, not free-form user prompts starting with "no".
-    if (data.via === "prompt") return false;
-    return true;
+/**
+ * In OpenCode and Claude Code, answering "Yes" on a grant.offer question writes `data.grants: [...]`
+ * on `question.answered`. Answering "No" writes `question.answered` for tool `question` / `AskUserQuestion`
+ * with the offer header ("Run command" / "Apply patch" / "Apply config"), no `grants`, and `failed !== true`.
+ */
+function isDeclinedQuestionOffer(data: JsonObj): boolean {
+  const tool = str(data.tool);
+  if (tool !== "question" && tool !== "AskUserQuestion") return false;
+  if (data.failed === true) return false;
+  if (Array.isArray(data.grants) && data.grants.length > 0) return false;
+  const arg = str(data.arg);
+  if (!arg) return false;
+  return OFFER_HEADER_RE.test(arg);
+}
+
+function extractQuestionFromArg(arg: string | null): string | null {
+  if (!arg) return null;
+  try {
+    const parsed = JSON.parse(arg) as { questions?: { question?: string }[] };
+    const q = parsed?.questions?.[0]?.question;
+    if (typeof q === "string" && q.trim()) return q.trim();
+  } catch {
+    // Truncated JSON in journal arg: extract the "question":"..." prefix.
+    const m = arg.match(/"question"\s*:\s*"((?:[^"\\]|\\.)*)/);
+    if (m && m[1]) {
+      return m[1].replace(/\\n/g, "\n").replace(/\\"/g, '"').trim();
+    }
   }
-  const ans = data.answers ?? data.answer;
-  if (typeof ans === "string") return ans.trim().toLowerCase() === "no";
-  if (Array.isArray(ans)) {
-    const flat = ans.flat(2).map((x) => String(x).trim().toLowerCase());
-    return flat.includes("no");
-  }
-  return false;
+  return null;
 }
 
 export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPage {
@@ -416,6 +506,7 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     repos.set(s.id, s.repo);
   }
   const slugOf = (sid: string | null) => (sid ? sessionSlug(sid, repos.get(sid) ?? null) : null);
+  const sessionRepoOf = (sid: string | null) => (sid ? repos.get(sid) ?? null : null);
 
   interface Parsed {
     row: RawRow;
@@ -423,7 +514,6 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
   }
   const parsed: Parsed[] = raw.map((row) => ({ row, data: parseJson(row.data_json) }));
 
-  // Index helper lookups.
   const offersById = new Map<string, Parsed>();
   const offersBySession = new Map<string, Parsed[]>();
   const approvedByToken = new Map<string, Parsed>();
@@ -434,7 +524,7 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
   const applyByRequest = new Map<string, Parsed>();
   const grants: Parsed[] = [];
   const explicitDeclines: Parsed[] = [];
-  const questionNoBySession = new Map<string, Parsed[]>();
+  const declinedQuestionOffers: Parsed[] = [];
 
   for (const p of parsed) {
     const ev = p.row.event;
@@ -472,12 +562,8 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     } else if (ev === "harness.apply" || ev === "config.apply") {
       const rid = str(p.data.request_id);
       if (rid) applyByRequest.set(rid, p);
-    } else if (ev === "question.answered" && isDeclineAnswer(p.row, p.data)) {
-      if (sid) {
-        const list = questionNoBySession.get(sid) ?? [];
-        list.push(p);
-        questionNoBySession.set(sid, list);
-      }
+    } else if (ev === "question.answered" && isDeclinedQuestionOffer(p.data)) {
+      declinedQuestionOffers.push(p);
     }
   }
 
@@ -563,7 +649,7 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     const approvedMsg = str(approved?.data.message);
     const message = offerQuestion ?? approvedMsg;
 
-    const meta = parseRepoPrRun(command, message, { ...g.data, ...offer?.data, ...approved?.data });
+    const meta = parseRepoPrRun(command, message, { ...g.data, ...offer?.data, ...approved?.data }, sessionRepoOf(g.row.session_id));
     const kind = classifyKind(command, str(g.data.kind), null, target, message);
     const whatText = extractWhatFromText(message);
     const why = str(approved?.data.reason) ?? extractWhyFromText(offerQuestion) ?? extractWhyFromText(approvedMsg) ?? str(g.row.reason);
@@ -571,6 +657,7 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     const anchorTime = offer?.row.time ?? g.row.time;
     const skip = findSkip(g.row.session_id, anchorTime, meta);
     const skipCode = str(skip?.data.reason) ?? offerQuestion?.match(/AUTO:\s*skipped\s*[—-]\s*([a-z0-9_]+)/i)?.[1] ?? null;
+    const jevP = num(skip?.data.p);
 
     const done = approved
       ? findDoneOrFail(g.row.session_id, approved.row.seq, approved.row.time, command)
@@ -595,10 +682,10 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
       summary,
       command,
       why,
-      auto_reason: explainReason(skipCode),
+      auto_reason: formatSkipLead(skipCode, jevP),
       auto_code: skipCode,
       asked_after_skip: Boolean(skip || skipCode),
-      jev_p: num(skip?.data.p),
+      jev_p: jevP,
       jev_complete: num(skip?.data.complete),
       jev_factors: parseFactors(skip?.data.factors),
       channel: str(g.data.channel) ?? "question",
@@ -624,9 +711,15 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     const matched = findMatchingAutoEvent(a.row.session_id, a.row.time, command, a.data);
     const message = str(a.data.message);
     const combined: JsonObj = { ...(matched?.data ?? {}), ...a.data };
-    const meta = parseRepoPrRun(command, message, combined);
+    const meta = parseRepoPrRun(command, message, combined, sessionRepoOf(a.row.session_id));
     const cleanupKind = str(a.data.cleanup_kind) ?? (matched?.row.event === "cleanup.auto" ? str(matched.data.kind) : null);
-    const kind = classifyKind(command, matched?.row.event === "merge.auto" ? "merge" : matched?.row.event === "deploy.auto" ? "deploy" : null, cleanupKind, null, message);
+    const kind = classifyKind(
+      command,
+      matched?.row.event === "merge.auto" ? "merge" : matched?.row.event === "deploy.auto" ? "deploy" : null,
+      cleanupKind,
+      null,
+      message,
+    );
 
     const proofCode =
       str(a.data.cleanup_proof) ??
@@ -641,15 +734,7 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     const jevFactors = parseFactors(a.data.auto_factors) ?? parseFactors(matched?.data.factors);
     const jevComplete = num(matched?.data.complete) ?? (jevFactors && typeof jevFactors.complete === "number" ? jevFactors.complete : null);
 
-    let autoReason = explainReason(proofCode);
-    if (matched?.row.event === "merge.auto" && jevP !== null) {
-      const files = num(matched.data.files_count);
-      const lines = num(matched.data.lines);
-      autoReason = `Auto-merged: Jev risk p=${jevP.toFixed(2)}${files !== null ? `, ${files} file${files === 1 ? "" : "s"}` : ""}${lines !== null ? `, ${lines} lines` : ""}`;
-    } else if (matched?.row.event === "deploy.auto" && jevP !== null) {
-      const env = str(matched.data.env) ?? "production";
-      autoReason = `Auto-approved ${env}: Jev risk p=${jevP.toFixed(2)}, prod plan matched dev`;
-    }
+    const autoReason = formatAutoLead(matched?.row.event ?? null, proofCode, combined, jevP);
 
     const summary = buildSummary(kind, command, null, extractWhatFromText(message), {
       ...meta,
@@ -690,22 +775,20 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     });
   }
 
-  // 2b. Any standalone merge.auto / deploy.auto / cleanup.auto not already paired with command.approved.
+  // 2b. Standalone merge.auto / deploy.auto / cleanup.auto not paired with command.approved.
   for (const m of autoEvents) {
     if (m.row.time < since || usedAutoEventSeqs.has(m.row.seq)) continue;
     const isMerge = m.row.event === "merge.auto";
     const isDeploy = m.row.event === "deploy.auto";
     const cleanupKind = m.row.event === "cleanup.auto" ? str(m.data.kind) : null;
     const kind: ApprovalKind = isMerge ? "merge" : isDeploy ? "deploy" : "cleanup";
-    const meta = parseRepoPrRun(null, null, m.data);
+    const meta = parseRepoPrRun(null, null, m.data, sessionRepoOf(m.row.session_id));
     const proofCode = str(m.data.proof) ?? (isMerge ? "merge_auto" : isDeploy ? "deploy_auto" : "auto");
     const jevP = num(m.data.p);
     const jevComplete = num(m.data.complete);
     const jevFactors = parseFactors(m.data.factors);
 
-    let autoReason = explainReason(proofCode);
-    if (isMerge && jevP !== null) autoReason = `Auto-merged: Jev risk p=${jevP.toFixed(2)}`;
-    if (isDeploy && jevP !== null) autoReason = `Auto-approved ${meta.env ?? "production"}: Jev risk p=${jevP.toFixed(2)}`;
+    const autoReason = formatAutoLead(m.row.event, proofCode, m.data, jevP);
 
     const summary = buildSummary(kind, null, str(m.data.target), null, {
       ...meta,
@@ -751,10 +834,11 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     if (d.row.time < since) continue;
     const command = str(d.data.command) ?? stripCmdTarget(str(d.data.target));
     const message = str(d.data.message);
-    const meta = parseRepoPrRun(command, message, d.data);
+    const meta = parseRepoPrRun(command, message, d.data, sessionRepoOf(d.row.session_id));
     const kind = classifyKind(command, d.data.action === "harness-apply" ? "harness" : null, null, str(d.data.target), message);
     const skip = findSkip(d.row.session_id, d.row.time, meta);
     const skipCode = str(skip?.data.reason) ?? message?.match(/AUTO:\s*skipped\s*[—-]\s*([a-z0-9_]+)/i)?.[1] ?? null;
+    const jevP = num(skip?.data.p);
 
     const summary = buildSummary(kind, command, str(d.data.target), extractWhatFromText(message), {
       ...meta,
@@ -773,10 +857,10 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
       summary,
       command,
       why: extractWhyFromText(message) ?? str(d.row.reason),
-      auto_reason: explainReason(skipCode),
+      auto_reason: formatSkipLead(skipCode, jevP),
       auto_code: skipCode,
       asked_after_skip: Boolean(skip || skipCode),
-      jev_p: num(skip?.data.p),
+      jev_p: jevP,
       jev_complete: num(skip?.data.complete),
       jev_factors: parseFactors(skip?.data.factors),
       channel: d.row.event === "elicit.declined" ? "elicit" : str(d.data.response) ?? "elicit",
@@ -795,14 +879,13 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     });
   }
 
-  // 3b. Question-tool offers answered "No" with no matching grant.
-  for (const [sid, noAnswers] of questionNoBySession) {
-    const offers = offersBySession.get(sid);
-    if (!offers?.length) continue;
-    for (const ans of noAnswers) {
-      if (ans.row.time < since) continue;
-      // Find the closest preceding un-granted offer in this session within 10 minutes.
-      let matchedOffer: Parsed | null = null;
+  // 3b. Question-tool grant offers answered "No" (question.answered with grant-offer header and no grants).
+  for (const ans of declinedQuestionOffers) {
+    if (ans.row.time < since) continue;
+    const sid = ans.row.session_id;
+    const offers = sid ? offersBySession.get(sid) : undefined;
+    let matchedOffer: Parsed | null = null;
+    if (offers?.length) {
       for (let i = offers.length - 1; i >= 0; i--) {
         const o = offers[i];
         const oid = str(o.data.offer_id);
@@ -810,55 +893,59 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
         const dt = ans.row.time - o.row.time;
         if (dt >= 0 && dt <= 10 * 60_000) {
           matchedOffer = o;
-          if (oid) grantedOfferIds.add(oid); // consume so one offer cannot match twice
+          if (oid) grantedOfferIds.add(oid);
           break;
         }
       }
-      if (!matchedOffer) continue;
-      const target = str(matchedOffer.data.target);
-      const command = stripCmdTarget(target);
-      const question = str(matchedOffer.data.question);
-      const meta = parseRepoPrRun(command, question, matchedOffer.data);
-      const kind = classifyKind(command, str(matchedOffer.data.kind), null, target, question);
-      const skip = findSkip(sid, matchedOffer.row.time, meta);
-      const skipCode = str(skip?.data.reason) ?? question?.match(/AUTO:\s*skipped\s*[—-]\s*([a-z0-9_]+)/i)?.[1] ?? null;
-
-      allRows.push({
-        id: `q:${ans.row.seq}`,
-        seq: ans.row.seq,
-        time: ans.row.time,
-        outcome: "declined",
-        kind,
-        summary: buildSummary(kind, command, target, extractWhatFromText(question), {
-          ...meta,
-          cleanup_kind: null,
-          cleanup_target: null,
-          request_id: str(matchedOffer.data.request_id),
-          sha: null,
-        }),
-        command,
-        why: extractWhyFromText(question),
-        auto_reason: explainReason(skipCode),
-        auto_code: skipCode,
-        asked_after_skip: Boolean(skip || skipCode),
-        jev_p: num(skip?.data.p),
-        jev_complete: num(skip?.data.complete),
-        jev_factors: parseFactors(skip?.data.factors),
-        channel: "question",
-        grant_seq: null,
-        token_id: null,
-        offer_id: str(matchedOffer.data.offer_id),
-        request_id: str(matchedOffer.data.request_id),
-        session_id: sid,
-        session_slug: slugOf(sid),
-        repo: meta.repo,
-        pr: meta.pr,
-        run_id: meta.run_id,
-        branch: meta.branch,
-        links: buildLinks(meta.repo, meta.pr, meta.run_id),
-        error: null,
-      });
     }
+
+    const argQuestion = extractQuestionFromArg(str(ans.data.arg));
+    const question = str(matchedOffer?.data.question) ?? argQuestion;
+    const target = str(matchedOffer?.data.target);
+    const command = stripCmdTarget(target);
+    const meta = parseRepoPrRun(command, question, matchedOffer?.data ?? {}, sessionRepoOf(sid));
+    const header = str(matchedOffer?.data.header) ?? str(ans.data.arg)?.match(OFFER_HEADER_RE)?.[1] ?? null;
+    const grantKind = str(matchedOffer?.data.kind) ?? (header === "Apply patch" || header === "Apply config" ? "harness" : null);
+    const kind = classifyKind(command, grantKind, null, target, question);
+    const skip = findSkip(sid, matchedOffer?.row.time ?? ans.row.time, meta);
+    const skipCode = str(skip?.data.reason) ?? question?.match(/AUTO:\s*skipped\s*[—-]\s*([a-z0-9_]+)/i)?.[1] ?? null;
+    const jevP = num(skip?.data.p);
+
+    allRows.push({
+      id: `q:${ans.row.seq}`,
+      seq: ans.row.seq,
+      time: ans.row.time,
+      outcome: "declined",
+      kind,
+      summary: buildSummary(kind, command, target, extractWhatFromText(question) ?? question, {
+        ...meta,
+        cleanup_kind: null,
+        cleanup_target: null,
+        request_id: str(matchedOffer?.data.request_id),
+        sha: null,
+      }),
+      command,
+      why: extractWhyFromText(question),
+      auto_reason: formatSkipLead(skipCode, jevP),
+      auto_code: skipCode,
+      asked_after_skip: Boolean(skip || skipCode),
+      jev_p: jevP,
+      jev_complete: num(skip?.data.complete),
+      jev_factors: parseFactors(skip?.data.factors),
+      channel: "question",
+      grant_seq: null,
+      token_id: null,
+      offer_id: str(matchedOffer?.data.offer_id),
+      request_id: str(matchedOffer?.data.request_id),
+      session_id: sid,
+      session_slug: slugOf(sid),
+      repo: meta.repo,
+      pr: meta.pr,
+      run_id: meta.run_id,
+      branch: meta.branch,
+      links: buildLinks(meta.repo, meta.pr, meta.run_id),
+      error: null,
+    });
   }
 
   // Sort newest first.

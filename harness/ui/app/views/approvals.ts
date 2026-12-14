@@ -92,7 +92,10 @@ function svgEl(tag: string, attrs: Record<string, string | number> = {}, text?: 
   return n;
 }
 
-/** Accessible day-by-day stacked bar chart: auto (green), approved (ink), declined+failed (red). */
+/**
+ * Accessible day-by-day stacked bar chart: auto (green), approved (ink), declined+failed (red).
+ * Axis labels are rendered as HTML mono spans (11–12px) so they never scale down below 11px on 390px viewports.
+ */
 function renderChart(days: ApprovalDayBucket[], windowLabel: string): HTMLElement {
   const totals = days.map((d) => d.approved + d.auto + d.declined + d.failed);
   const max = Math.max(1, ...totals);
@@ -101,18 +104,15 @@ function renderChart(days: ApprovalDayBucket[], windowLabel: string): HTMLElemen
   const peakDay = days[peakIdx];
 
   const W = 720;
-  const H = 128;
-  const padL = 32;
-  const padR = 8;
-  const padT = 12;
-  const padB = 22;
-  const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
+  const H = 96;
+  const padT = 6;
+  const plotH = H - padT;
 
   const titleId = "ap-chart-title";
   const descId = "ap-chart-desc";
   const svg = svgEl("svg", {
     viewBox: `0 0 ${W} ${H}`,
+    preserveAspectRatio: "none",
     class: "ap-chart-svg",
     role: "img",
     "aria-labelledby": `${titleId} ${descId}`,
@@ -129,30 +129,28 @@ function renderChart(days: ApprovalDayBucket[], windowLabel: string): HTMLElemen
     ),
   );
 
-  // Gridlines at 0, 50%, 100% of max.
+  // Horizontal gridlines at 0, 50%, 100% of max.
   const midVal = Math.round(max / 2);
-  const ticks: [number, number][] = max > 1 ? [[0, 0], [midVal, midVal / max], [max, 1]] : [[0, 0], [max, 1]];
-  for (const [val, frac] of ticks) {
+  for (const frac of max > 1 ? [0, midVal / max, 1] : [0, 1]) {
     const y = padT + plotH * (1 - frac);
     svg.append(
       svgEl("line", {
-        x1: padL,
-        x2: W - padR,
+        x1: 0,
+        x2: W,
         y1: y.toFixed(1),
         y2: y.toFixed(1),
         class: frac === 0 ? "ap-axis-base" : "ap-axis-grid",
+        "vector-effect": "non-scaling-stroke",
       }),
-      svgEl("text", { x: padL - 6, y: (y + 3.5).toFixed(1), class: "ap-axis-label ap-axis-y" }, String(val)),
     );
   }
 
   const n = Math.max(1, days.length);
-  const step = plotW / n;
-  const barW = Math.max(4, Math.min(32, step * 0.68));
-  const labelEvery = n <= 10 ? 1 : n <= 16 ? 2 : Math.ceil(n / 8);
+  const step = W / n;
+  const barW = Math.max(6, Math.min(44, step * 0.64));
 
   days.forEach((d, i) => {
-    const cx = padL + i * step + step / 2;
+    const cx = i * step + step / 2;
     const x = cx - barW / 2;
     const bad = d.declined + d.failed;
     const total = d.auto + d.approved + bad;
@@ -167,7 +165,7 @@ function renderChart(days: ApprovalDayBucket[], windowLabel: string): HTMLElemen
     );
 
     if (total > 0) {
-      let yCur = padT + plotH;
+      let yCur = H;
       const segs: [number, string][] = [
         [d.auto, "ap-seg-auto"],
         [d.approved, "ap-seg-approved"],
@@ -183,29 +181,42 @@ function renderChart(days: ApprovalDayBucket[], windowLabel: string): HTMLElemen
             y: Math.max(padT, yCur).toFixed(1),
             width: barW.toFixed(1),
             height: hBar.toFixed(1),
-            rx: 1,
             class: cls,
           }),
         );
       }
     } else {
-      // Subtle zero tick mark so empty days read as measured zero, not missing data.
       g.append(
         svgEl("rect", {
           x: x.toFixed(1),
-          y: (padT + plotH - 1.5).toFixed(1),
+          y: (H - 1.5).toFixed(1),
           width: barW.toFixed(1),
           height: 1.5,
           class: "ap-seg-zero",
         }),
       );
     }
-
-    if (i === 0 || i === n - 1 || i % labelEvery === 0) {
-      g.append(svgEl("text", { x: cx.toFixed(1), y: H - 5, class: "ap-axis-label ap-axis-x" }, shortDayLabel(d.day)));
-    }
     svg.append(g);
   });
+
+  // HTML y-axis + x-axis labels stay crisp >= 11px at every viewport width.
+  const yAxis = h(
+    "div",
+    { class: "ap-y-axis mono dim", "aria-hidden": "true" },
+    h("span", null, String(max)),
+    max > 1 ? h("span", null, String(midVal)) : h("span", null, ""),
+    h("span", null, "0"),
+  );
+
+  const labelEvery = n <= 8 ? 1 : n <= 16 ? 2 : Math.ceil(n / 6);
+  const xAxis = h(
+    "div",
+    { class: "ap-x-axis mono dim", "aria-hidden": "true", style: `grid-template-columns: repeat(${n}, minmax(0, 1fr))` },
+    days.map((d, i) => {
+      const show = i === 0 || i === n - 1 || i % labelEvery === 0;
+      return h("span", { class: "ap-x-tick" }, show ? shortDayLabel(d.day) : "");
+    }),
+  );
 
   return h(
     "figure",
@@ -222,13 +233,43 @@ function renderChart(days: ApprovalDayBucket[], windowLabel: string): HTMLElemen
         h("span", { class: "ap-leg" }, h("span", { class: "ap-sw ap-sw-red" }), "Declined / failed"),
       ),
     ),
-    svg,
+    h("div", { class: "ap-plot" }, yAxis, h("div", { class: "ap-plot-main" }, svg, xAxis)),
     h(
       "figcaption",
       { class: "sr" },
       sum === 0
         ? `No approval decisions in the last ${windowLabel}.`
         : days.map((d) => `${d.day}: ${d.approved} approved, ${d.auto} auto, ${d.declined} declined, ${d.failed} failed`).join(". "),
+    ),
+  );
+}
+
+/** Build the WHY cell: lead with plain-words proof/skip reason + raw code chip, then agent's reason as a second muted line. */
+function renderWhyCell(r: ApprovalRow): HTMLElement {
+  const hasAutoLead = (r.outcome === "auto" || r.asked_after_skip) && Boolean(r.auto_reason);
+  if (hasAutoLead) {
+    const secondLine = r.why && r.why !== r.auto_reason ? r.why : r.error;
+    return h(
+      "div",
+      { class: "ap-why-stack" },
+      h(
+        "div",
+        { class: "ap-why-lead" },
+        h("span", { class: "ap-why-primary" }, r.auto_reason!),
+        r.auto_code ? h("code", { class: "ap-code mono", title: r.auto_reason ?? r.auto_code }, r.auto_code) : null,
+      ),
+      secondLine ? h("span", { class: "ap-why-sub dim" }, secondLine) : null,
+    );
+  }
+  const primary = r.why ?? r.error;
+  return h(
+    "div",
+    { class: "ap-why-stack" },
+    h(
+      "div",
+      { class: "ap-why-lead" },
+      primary ? h("span", { class: "ap-why-primary" }, primary) : h("span", { class: "dim" }, "No reason recorded"),
+      r.auto_code ? h("code", { class: "ap-code mono", title: r.auto_reason ?? r.auto_code }, r.auto_code) : null,
     ),
   );
 }
@@ -253,7 +294,6 @@ function formatJev(r: ApprovalRow): HTMLElement | null {
 
 function renderDetail(r: ApprovalRow): HTMLElement {
   const pairs: [string, ReturnType<typeof h> | string][] = [];
-  if (r.why) pairs.push(["Why", r.why]);
   if (r.outcome === "auto" && (r.auto_reason || r.auto_code)) {
     pairs.push([
       "Auto proof",
@@ -262,9 +302,10 @@ function renderDetail(r: ApprovalRow): HTMLElement {
   } else if (r.asked_after_skip || r.auto_code) {
     pairs.push([
       "Auto skipped",
-      h("span", null, r.auto_reason ?? "Skipped auto-approval", r.auto_code ? h("code", { class: "ap-code mono" }, r.auto_code) : null),
+      h("span", null, r.auto_reason ?? "Asked you", r.auto_code ? h("code", { class: "ap-code mono" }, r.auto_code) : null),
     ]);
   }
+  if (r.why) pairs.push(["Agent why", r.why]);
   const jev = formatJev(r);
   if (jev) pairs.push(["Jev", jev]);
   if (r.error) pairs.push(["Error", h("span", { class: "ap-err mono" }, r.error)]);
@@ -351,7 +392,6 @@ export function renderApprovals(ctx: Ctx): HTMLElement {
     activePaint?.();
   };
 
-  // Refresh quietly when new journal rows arrive while on this view.
   ctx.ui.pulse = (snap) => {
     if (snap.seq > st.topSeq && !st.loading && st.loadedWindow === st.window) {
       st.topSeq = snap.seq;
@@ -447,7 +487,6 @@ export function renderApprovals(ctx: Ctx): HTMLElement {
     body.append(summaryPlate);
 
     // 2. Filters bar.
-    const filtered = page.rows.filter((r) => matchesFilter(r, st.filters));
     const hasFilter = Boolean(st.filters.outcome || st.filters.kind || st.filters.q.trim() || st.filters.skippedOnly);
 
     const searchInput = h("input", {
@@ -567,7 +606,6 @@ export function renderApprovals(ctx: Ctx): HTMLElement {
         return;
       }
 
-      // Group rows by local day (newest day first).
       const groups: { day: string; rows: ApprovalRow[] }[] = [];
       for (const r of rows) {
         const dk = dayKeyOf(r.time);
@@ -606,7 +644,6 @@ export function renderApprovals(ctx: Ctx): HTMLElement {
           const key = `ap:${r.id}`;
           const open = ctx.ui.expanded.has(key);
           const om = OUTCOME_META[r.outcome];
-          const plainWhy = r.why ?? r.auto_reason ?? (r.error ? r.error : null);
 
           const toggleRow = () => {
             if (ctx.ui.expanded.has(key)) ctx.ui.expanded.delete(key);
@@ -635,22 +672,23 @@ export function renderApprovals(ctx: Ctx): HTMLElement {
               },
             },
             td(
-              "Time",
+              "",
               "ap-col-time mono dim",
               h("time", { datetime: new Date(r.time).toISOString(), title: new Date(r.time).toLocaleString() }, clock(r.time)),
             ),
             td(
-              "Outcome",
+              "",
               "ap-col-outcome",
               h(
                 "div",
                 { class: "ap-outcome-cell" },
                 chip(om.tone, om.label),
                 r.asked_after_skip ? h("span", { class: "ap-skip-tag mono dim", title: r.auto_reason ?? "Auto-approval skipped" }, "after skip") : null,
+                h("span", { class: "ap-kind-mobile mono dim" }, KIND_LABEL[r.kind]),
               ),
             ),
             td(
-              "What",
+              "",
               "ap-col-what",
               h(
                 "div",
@@ -664,17 +702,8 @@ export function renderApprovals(ctx: Ctx): HTMLElement {
                 ),
               ),
             ),
-            td(
-              "Why",
-              "ap-col-why",
-              h(
-                "div",
-                { class: "ap-why-cell" },
-                plainWhy ? h("span", { class: "ap-why-line" }, plainWhy) : h("span", { class: "dim" }, "No reason recorded"),
-                r.auto_code ? h("code", { class: "ap-code mono", title: r.auto_reason ?? r.auto_code }, r.auto_code) : null,
-              ),
-            ),
-            td("Session", "ap-col-sess", sessionLink(ctx, r.session_slug, r.session_id)),
+            td("", "ap-col-why", renderWhyCell(r)),
+            td("", "ap-col-sess", sessionLink(ctx, r.session_slug, r.session_id)),
           );
           tbodyRows.push(tr);
           if (open) tbodyRows.push(renderDetail(r));
