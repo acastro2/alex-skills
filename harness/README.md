@@ -37,13 +37,13 @@ flowchart LR
 | `harness/src/judgment.ts` | Typed Jev judgment wrapper used by approval gates, `wrap_up`, and `stop-finish` |
 | `harness/src/manifest.ts` | Single list of Claude Code hooks and the OpenCode plugin entry |
 | `harness/src/install.ts` | Writes Claude Code `settings.json` hooks and OpenCode plugin shim from `manifest.ts` |
-| `harness/src/cli.ts` | Terminal CLI for `harness requests`, `harness approve <sha8>` (TTY + Touch ID), and `harness open [--hours N] [--dry-run]` |
+| `harness/src/cli.ts` | Terminal CLI for `harness requests`, `harness approve <sha8>` (TTY + Touch ID), `harness open [--hours N] [--dry-run]`, and `harness transfer <prepare|stage|release|activate|cancel> ...` |
 | `harness/src/open/chats.ts` | Opens in-progress OpenCode root chats as Rex tabs in `opencode-chats`, sorted by roster status (waiting first) |
 | `harness/guard-lite.ts` | Pure fail-closed fallback guard for `tool.before` when the core fails or locks |
 | `harness/src/adapters/` | `claude.ts`, `opencode-plugin.ts`, and `normalize.ts` |
 | `harness/src/shell/` | Structural shell parser (`parse.ts`), rule checks (`rules.ts`), path matching (`paths.ts`), context (`ctx.ts`) |
 | `harness/src/policies/` | Policy modules for guards, stops, workers, prompts, cgroups, janitor, wrap-up, and inter-agent messages |
-| `harness/src/ledger/` | SQLite open/migrate (`db.ts`), hash-chained `journal.ts`, `registry.ts`, `authority.ts`, `integrity.ts`, `killaudit.ts`, `ulid.ts`, and migrations `001` to `008` |
+| `harness/src/ledger/` | SQLite open/migrate (`db.ts`), hash-chained `journal.ts`, `registry.ts`, `authority.ts`, `integrity.ts`, `killaudit.ts`, `ulid.ts`, and migrations `001` to `017` |
 | `harness/src/mcp/` | Stdio MCP server (`agent.ts`), fixed ledger reports (`query.ts`), `roster.ts`, and approval offers (`confirm.ts`) |
 | `harness/src/proof/` | `verify.ts`, `run-verify.ts`, `bundle.ts`, `gate.ts`, `apply.ts`, and `config-apply.ts`. During worker verify, `verify.ts` restores base test files and drops undeclared test files added at head unless listed in `TESTS-CHANGED`. A green worker verdict (except `docs only`) ends with a `Next:` line that tells the parent to spawn the read-only `verifier` agent (`~/.config/opencode/agents/verifier.md`) with only the OBJECTIVE, ACCEPTANCE and worktree path; `wrap_up` enforces this as a gate unless `no_verifier_reason` is given. |
 | `harness/src/worktree/` | `lifecycle.ts` (`worktree_new`, `workstream_update`, `keep_process`, `land`), `command.ts` (`approve_command`), `merge.ts`, `handoff.ts` |
@@ -153,6 +153,7 @@ Migrations are forward-only SQL files in `harness/src/ledger/migrations/`:
 | `006_worker_session_index.sql` | Adds `workers_session(worker_session_id)` |
 | `007_token_target.sql` | Adds `tokens.target` for scoped grants |
 | `008_non_journal_indexes.sql` | Keeps `journal` fixed at 7 indexes (including primary/unique) and adds 5 non-journal indexes (`bundles_head_sha`, `workers_parent`, `worktrees_session_state`, `workstreams_owner_updated`, `workstream_steps_ws_pos`) |
+| `017_den_transfer.sql` | Adds `transfers_source`, `transfers_stage`, and `transfer_freezes` for per-session transfer between independent Den VM ledgers, including local transfer signing keys, destination challenges, and the bound release confirmation |
 
 `sweepTick()` (`harness/src/jobs/sweep.ts`) runs `PRAGMA analysis_limit = 1000; PRAGMA optimize;` every 30 minutes to keep query planner stats current without blocking hooks.
 
@@ -224,7 +225,7 @@ The UI (`harness/ui/app/` and `harness/ui/office/`) streams snapshots over SSE (
 
 | Entry point | Purpose |
 | --- | --- |
-| `harness/bin/harness` | Runs `harness/src/cli.ts`: `harness requests` (read-only), `harness approve <sha8>` (requires `/dev/tty`, typed digest, and Touch ID on macOS), and `harness open [--hours N] [--dry-run]` (opens in-progress OpenCode chats as Rex tabs, waiting first; no TTY needed) |
+| `harness/bin/harness` | Runs `harness/src/cli.ts`: `harness requests` (read-only), `harness approve <sha8>` (requires `/dev/tty`, typed digest, and Touch ID on macOS), `harness open [--hours N] [--dry-run]` (opens in-progress OpenCode chats as Rex tabs, waiting first; no TTY needed), and `harness transfer <prepare|stage|release|activate|cancel> ...` (prints clean JSON to stdout) |
 | `harness/bin/harness-rollback` | Out-of-band rollback to the previous verified `applied/<sha>` tree without depending on installed hooks |
 | `harness/bin/harness-service` | Installs, uninstalls, or checks the `harness-serve` user service (`systemd --user` on Linux, LaunchAgent on macOS) |
 | `harness/bin/harness-serve-run` | Execs `bun` against `~/.local/state/harness/current/harness/src/serve/main.ts` so `harness_apply` takes effect on restart |
@@ -297,3 +298,30 @@ bun test tests/sec-l01-shell.test.ts tests/sec-l02-paths.test.ts tests/sec-l03-p
 | Adapter fallbacks and Code Mode | `guard-lite.ts` and adapters fail closed when core is unavailable (`harness unavailable: harness MCP calls...`, `subagent spawns...`, `fallback guard failed...`); Code Mode `execute` denies aliased or computed `tools.*` calls (`Code Mode execute must call tools.<namespace>.<tool>(...) directly...`) and `page-port` access | Call `tools.<namespace>.<tool>(...)` with literal names in `execute` and read state via `harness_status` | `harness/guard-lite.ts`, `harness/src/adapters/claude.ts`, `harness/src/adapters/opencode-plugin.ts`, `harness/src/policies/guard.ts`, `harness/tests/sec-l05-adapters.test.ts` |
 | `keep_process`, `wrap_up`, waker, and journal | `keep_process` rejects ancestor PIDs, PIDs kept/owned by another session, or PIDs outside the session tree/folder; `wrap_up` allows doc paths only in session-registered repos (`Doc "..." repo (...) is not a repository registered for this session.`); `waker` wraps failed CI logs in an untrusted fence; `journal.ts` scrubs strings on write | Manage only PIDs started by the active session and commit docs inside a session repo/worktree | `harness/src/policies/processes.ts`, `harness/src/policies/wrapup.ts`, `harness/src/waker/waker.ts`, `harness/src/ledger/journal.ts`, `harness/tests/sec-l08-jobs.test.ts` |
 | HTTPS cookies and `egress` advisories | Dashboard cookies add `; Secure` on HTTPS requests; `egress` (`advise` mode) warns on proxy/`--resolve`/`--connect-to` flags, bare public-TLD hosts, `Bearer`/PEM/assigned secret shapes, and outbound MCP calls (`browse_navigate`, `exa_*`, `webfetch`/`websearch`, `slack_*` writes, `m365`/`google` writes) | Check `egress.warning` rows when sending data off-machine; local-only tools do not trigger egress | `harness/src/serve/auth.ts`, `harness/src/serve/server.ts`, `harness/src/policies/egress.ts`, `harness/tests/sec-l09-serve.test.ts` |
+
+## 16. Den VM session transfer
+
+`harness transfer` moves one session's workstream between two independent Den VM ledgers without copying SQLite rows or any grant, permission, process, token, or approval. Each step prints one JSON object on stdout and errors go to stderr.
+
+```mermaid
+sequenceDiagram
+  participant Src as Source VM ledger
+  participant Den as Den coordinator
+  participant Dst as Target VM ledger
+  Src->>Den: prepare <session> <id> -> token, verification key, payload, worktree
+  Note over Src: source prompt and tool calls are frozen
+  Den->>Dst: stage <new-session> <id> <worktree> (prepare JSON stdin)
+  Note over Dst: target is frozen; signed destination challenge returned
+  Den->>Src: release <session> <id> (stage JSON stdin) -> signed JSON receipt
+  Note over Src: verified challenge bound as single confirmation; source stays frozen
+  Den->>Dst: activate <new-session> <id> (receipt JSON stdin)
+  Note over Dst: signature and local staged identity checked, workstream restored, target unfrozen
+```
+
+- `prepare` requires an existing source session, selects the source session's single owned active worktree (refusing if it owns multiple), and builds a portable payload with only `title`, `objective`, and `steps`. It refuses when the source has an active worker, mints a transfer-specific Ed25519 signing key (private key stays on the source ledger), and stores a fresh random preimage locally with its hash commitment.
+- `stage` reserves only a fresh new-session with no prior history or owner. A pending fresh import stays frozen even when the prepare is refused; an existing unrelated session is rejected without being frozen. One transfer ID per target is allowed. Stage returns a signed, persistent destination challenge bound to that ledger's random challenge and destination key, even when two destinations stage the same prepare with the same target session id.
+- `release` requires the stage JSON on stdin and verifies it against the source commitment and verification key. The first valid stage binds the irreversible release to exactly one confirmation; a repeat call with the same confirmation returns the identical signed receipt, and another confirmation is rejected. `cancel` reopens the source only before release; the destination stays frozen.
+- `activate` requires the matching destination freeze for the transfer, checks the receipt signature with the transfer verification key stored at stage, requires the receipt destination key and challenge to match the local staged identity and commitment, restores the workstream, steps, and target worktree row on the target ledger, and unfreezes only the activated target session.
+- `runTransfer(args, input)` in `harness/src/transfer.ts` is the programmatic entry point. Enforcement runs through `decide()` in `harness/src/core.ts` via `transfer_freezes` checks in `harness/src/policies/transfer.ts`, independent of the kill switch. The CLI validates argument counts, rejects malformed input, and bounds stdin to 256 KiB.
+
+Targeted test: `cd harness && bun test tests/den-transfer.test.ts`.

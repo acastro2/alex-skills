@@ -19,6 +19,7 @@ import { focusInjections } from "./policies/focus.ts"
 import { agentMessageInjections, drainQueuedAgentMessages } from "./policies/agentmsg.ts"
 import { stopChecks } from "./policies/stop.ts"
 import { guardsFor } from "./policies/table.ts"
+import { transferFreeze } from "./policies/transfer.ts"
 import { allow, q1, toolData, type Env, type Out } from "./policies/util.ts"
 import { startVerify, verifyFinishedWorker } from "./policies/worker.ts"
 import { toolKind } from "./turn.ts"
@@ -230,6 +231,8 @@ async function route(env: Env, off: boolean): Promise<Out> {
   const { db, ev } = env
   switch (ev.event) {
     case "prompt": {
+      const frozen = transferFreeze(db, ev.session)
+      if (frozen) return frozen
       const { context, out } = handlePrompt(env)
       // The janitor and the cgroup need the session's agent root: record it once per prompt, one /proc read.
       if (!off) rememberAgentPid(db, ev.session)
@@ -278,6 +281,8 @@ async function route(env: Env, off: boolean): Promise<Out> {
     case "tool.before": {
       const kind = toolKind(ev.toolName)
       const base = toolData(ev)
+      const frozen = transferFreeze(db, ev.session)
+      if (frozen) return { ...frozen, data: { ...base, ...(frozen.data ?? {}) } }
       if (kind === "question") {
         const qs = (ev.input as any)?.questions ?? ev.input ?? {}
         return allow({ event: "question.asked", data: { ...base, questions: qs } })
@@ -333,7 +338,7 @@ export async function decide(ev: HarnessEvent): Promise<Decision> {
     const procMark = agentOf(ev) && ev.event === "tool.after" ? lastProcId(db) : 0
     let out: Out = await route(env, off)
     // The kill switch allows every call, and the journal says what the rules would have done.
-    if (off && ev.event !== "prompt") out = { ...out, decision: ALLOW, reason: out.reason ?? "harness off" }
+    if (off && ev.event !== "prompt" && out.event !== "transfer.frozen") out = { ...out, decision: ALLOW, reason: out.reason ?? "harness off" }
     const base = out.decision
 
     // Phase 7 injections ride on the call's decision. Each gets its own journal row, so "once per session" can be checked.

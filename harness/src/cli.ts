@@ -10,6 +10,7 @@ import { openLedger, openLedgerReadonly } from "./ledger/db.ts"
 import { command } from "./ledger/authority.ts"
 import { upsertSession } from "./ledger/journal.ts"
 import { openChats } from "./open/chats.ts"
+import { MAX_TRANSFER_INPUT_BYTES, runTransfer } from "./transfer.ts"
 
 const CLI_SESSION = "harness-cli"
 const NO_TTY = "approve needs a terminal: run it yourself, not through an agent"
@@ -188,10 +189,46 @@ function openCmd(db: Database, opts: { hours: number; dryRun: boolean }): string
   return [...lines, summary].join("\n") + "\n"
 }
 
-const USAGE = "usage: harness requests | approve <sha8> | open [--hours N] [--dry-run]\n"
+const USAGE = "usage: harness requests | approve <sha8> | open [--hours N] [--dry-run] | transfer <prepare|stage|release|activate|cancel> ...\n"
+
+function readStdinBounded(limit: number): string {
+  const chunks: Buffer[] = []
+  const buf = Buffer.alloc(8192)
+  let total = 0
+  for (;;) {
+    let n = 0
+    try {
+      n = readSync(0, buf, 0, buf.length, null)
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EAGAIN") continue
+      if ((e as NodeJS.ErrnoException).code === "EOF") break
+      throw e
+    }
+    if (n === 0) break
+    total += n
+    if (total > limit) throw new Error(`transfer input exceeds ${limit} bytes`)
+    chunks.push(Buffer.from(buf.subarray(0, n)))
+  }
+  return Buffer.concat(chunks, total).toString("utf8")
+}
 
 export function main(argv: string[]): number {
   const [verb, ...rest] = argv
+  if (verb === "transfer") {
+    try {
+      const needsInput =
+        (rest[0] === "stage" && rest.length === 4) ||
+        (rest[0] === "release" && rest.length === 3) ||
+        (rest[0] === "activate" && rest.length === 3)
+      const input = needsInput ? readStdinBounded(MAX_TRANSFER_INPUT_BYTES) : ""
+      const out = runTransfer(rest, input)
+      process.stdout.write(JSON.stringify(out) + "\n")
+      return 0
+    } catch (e) {
+      process.stderr.write((e instanceof Error ? e.message : String(e)) + "\n")
+      return 1
+    }
+  }
   if (verb !== "requests" && verb !== "approve" && verb !== "open") {
     process.stderr.write(USAGE)
     return 1
