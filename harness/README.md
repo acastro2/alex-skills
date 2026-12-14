@@ -43,7 +43,7 @@ flowchart LR
 | `harness/src/adapters/` | `claude.ts`, `opencode-plugin.ts`, and `normalize.ts` |
 | `harness/src/shell/` | Structural shell parser (`parse.ts`), rule checks (`rules.ts`), path matching (`paths.ts`), context (`ctx.ts`) |
 | `harness/src/policies/` | Policy modules for guards, stops, workers, prompts, cgroups, janitor, wrap-up, and inter-agent messages |
-| `harness/src/ledger/` | SQLite open/migrate (`db.ts`), hash-chained `journal.ts`, `registry.ts`, `authority.ts`, `integrity.ts`, `killaudit.ts`, `ulid.ts`, and migrations `001` to `018` |
+| `harness/src/ledger/` | SQLite open/migrate (`db.ts`), hash-chained `journal.ts`, `registry.ts`, `authority.ts`, `integrity.ts`, `killaudit.ts`, `ulid.ts`, and migrations `001` to `019` |
 | `harness/src/mcp/` | Stdio MCP server (`agent.ts`), fixed ledger reports (`query.ts`), `roster.ts`, and approval offers (`confirm.ts`) |
 | `harness/src/proof/` | `verify.ts`, `run-verify.ts`, `bundle.ts`, `gate.ts`, `apply.ts`, and `config-apply.ts`. During worker verify, `verify.ts` restores base test files and drops undeclared test files added at head unless listed in `TESTS-CHANGED`. A green worker verdict (except `docs only`) ends with a `Next:` line that tells the parent to spawn the read-only `verifier` agent (`~/.config/opencode/agents/verifier.md`) with only the OBJECTIVE, ACCEPTANCE and worktree path; `wrap_up` enforces this as a gate unless `no_verifier_reason` is given. |
 | `harness/src/worktree/` | `lifecycle.ts` (`worktree_new`, `workstream_update`, `keep_process`, `land`), `command.ts` (`approve_command`), `merge.ts`, `handoff.ts` |
@@ -57,9 +57,9 @@ flowchart LR
 | `harness/eval-fixtures/` | Labeled guard fixtures (`labeled.jsonl`, `labeled-v2.jsonl`), `reviewed-relaxations.jsonl`, `prices.json` |
 | `harness/tests/` | Bun test files covering guards, ledger, approvals, verify, apply, jobs, roster, and resource limits |
 
-## 4. All 28 rules
+## 4. All 33 rules
 
-`harness/src/ledger/registry.ts` defines the 28 rules seeded into the `rules` table.
+`harness/src/ledger/registry.ts` defines the 33 rules seeded into the `rules` table.
 
 | Rule ID | Event(s) | Module | Default | What it does | Why |
 | --- | --- | --- | --- | --- | --- |
@@ -68,6 +68,7 @@ flowchart LR
 | `destructive-git` | `tool.before` | `destructive` | `enforce` | Denies force push, hard reset, and unmerged branch or worktree delete | Prevents silent loss of commits and dirty worktrees |
 | `opaque-exec` | `tool.before` | `destructive` | `enforce` | Denies pipe-to-shell, `eval`, and unparsed dynamic execution | Stops shell guards from being bypassed by hidden commands |
 | `local-iac` | `tool.before` | `shell` | `enforce` | Denies local `tofu` and `terraform` runs | Prevents heavy IaC runs from stalling the Mac |
+| `github-delete` | `tool.before` | `shell` | `enforce` | Denies dangerous GitHub DELETE calls in shell | Routes destructive GitHub API deletes through `approve_command` |
 | `long-wait` | `tool.before` | `shell` | `enforce` | Denies foreground `sleep > 60` s, `--watch`, `gh run watch`, and `tail -f` | Keeps sessions moving instead of blocking |
 | `poll-loop` | `tool.before` | `poll` | `enforce` | Denies root polling loops (3rd poll in 10 min) and loop sleeps `>= 30` s | Stops root sessions from burning tokens on poll loops |
 | `push-gate` | `tool.before` | `worker` | `enforce` | Checks that a green `verify` bundle covers pushes to the default branch | Prevents unverified code from landing on main |
@@ -76,12 +77,15 @@ flowchart LR
 | `harness-self` | `tool.before` | `authority` | `enforce` | Denies direct edits to applied harness code and agent runs of `harness approve` | Prevents an agent from modifying or approving its own guard |
 | `harness-config-write` | `tool.before` | `authority` | `enforce` | Denies direct edits to live `~/.config/opencode` and `~/.claude` configs | Forces live config changes through `config_request` and `config_apply` |
 | `main-checkout-write` | `tool.before` | `worktree` | `enforce` | Denies writes inside the main checkout of a git repo | Isolates parallel sessions in worktrees |
+| `auto-merge` | `tool.before` | `worktree` | `enforce` | Jev fail-closed auto-merge on allowlisted repos with green CI | Removes manual merge taps for safe allowlisted PRs |
+| `deploy-auto` | `tool.before` | `worktree` | `enforce` | Auto-approves `tf-production` when same-run dev apply passed and prod plan matches dev | Speeds up matching dev-to-prod Terraform rolls |
+| `cleanup-auto` | `tool.before` | `worktree` | `enforce` | Auto-runs proven-safe `branch -D` (merged/pushed) and `worktree remove --force` (clean pushed) | Removes manual approval friction on lossless cleanups |
 | `mcp-session` | `tool.before` | `mcp` | `enforce` | Binds MCP calls to the real session ID | Stops one session from borrowing another session's grant |
 | `stop-proof` | `stop` | `stop` | `enforce` | Denies stop when code changed with no observed run output | Ensures done means shown, not claimed |
 | `stop-links` | `stop` | `stop` | `enforce` | Denies stop when an outward change (PR, push, ticket) lacks its URL | Makes every outward change one click to verify |
 | `stop-finish` | `stop` | `stop` | `enforce` | Nudges a session up to 3 times if work looks unfinished before handback | Cuts premature stops that require "continue" prompts |
 | `spawn-model` | `tool.before` | `worker` | `enforce` | Denies `subagent` and `subtask` spawns with no explicit `model` | Stops workers from inheriting expensive default models |
-| `spawn-acceptance` | `tool.before` | `worker` | `enforce` | Denies subagent spawns without an `ACCEPTANCE:` block and appends worker rules | Gives every worker verifiable acceptance commands |
+| `spawn-acceptance` | `tool.before` | `worker` | `enforce` | Denies `general` subagent spawns without an `ACCEPTANCE:` block and appends worker rules | Gives every coding worker verifiable acceptance commands |
 | `spawn-lane` | `tool.before` | `worker` | `enforce` | Restricts `subagent` and `subtask` spawns from a worker to the cheap lane | Stops nested workers from escalating spend |
 | `egress` | `tool.before` | `egress` | `advise` | Logs outbound network calls in `egress.warning` rows without blocking | Gives visibility into external calls |
 | `page-port` | `tool.before` | `pageport` | `enforce` | Denies agent shell calls targeting the local dashboard port (`4317`/`4316`) | Keeps the human dashboard off-limits to agents |
@@ -89,8 +93,9 @@ flowchart LR
 | `context-ceiling` | `tool.before` | `contextceiling` | `off` | Off by default; when enabled, warns at 400k tokens and denies work tools at 550k (`+100k` per new prompt) | OpenCode `background_compaction` + `compact-state` handle long sessions without forcing fresh sessions |
 | `compact-state` | `session.start` | `compact` | `inject` | Restores todos, workstream, worktree, and kept processes after compaction | Prevents context loss across compactions |
 | `inject-ui` | `tool.before`, `tool.after` | `inject` | `inject` | Injects UI standards on the first UI file edit in a session | Ensures UI rules load before or right after UI edits |
-| `inject-coding` | `tool.before`, `tool.after` | `inject` | `inject` | Injects `coding` standards on the first code edit in a session | Ensures coding rules load before code changes |
+| `inject-coding` | `tool.before`, `tool.after` | `inject` | `inject` | Injects `coding` standards on the first code edit in a session (and first tool call for `general` coding workers) | Ensures coding rules load before code changes |
 | `stale-worker` | `tool.after`, `prompt`, `waker` | `staleworker` | `inject` | Alerts parent sessions when a background worker goes silent or finishes | Keeps parents from forgetting running workers |
+| `worker-runtime` | `tool.after`, `prompt` | `staleworker` | `inject` | Injects once at 15 min to any running worker and once at 30 min to its parent | Stops long-running subagents of any kind from drifting unnoticed |
 
 ### Rule modes and overrides
 
@@ -155,6 +160,7 @@ Migrations are forward-only SQL files in `harness/src/ledger/migrations/`:
 | `008_non_journal_indexes.sql` | Keeps `journal` fixed at 7 indexes (including primary/unique) and adds 5 non-journal indexes (`bundles_head_sha`, `workers_parent`, `worktrees_session_state`, `workstreams_owner_updated`, `workstream_steps_ws_pos`) |
 | `017_den_transfer.sql` | Adds `transfers_source`, `transfers_stage`, and `transfer_freezes` for per-session transfer between independent Den VM ledgers, including local transfer signing keys, destination challenges, and the bound release confirmation |
 | `018_den_lease.sql` | Adds `transfer_leases` with one 15-minute ownership lease per activated destination session, its current epoch, expiry time, and renewal/reclaim timestamps |
+| `019_worker_agent.sql` | Adds nullable `workers.agent` so every subagent spawn records its agent name |
 
 `sweepTick()` (`harness/src/jobs/sweep.ts`) runs `PRAGMA analysis_limit = 1000; PRAGMA optimize;` every 30 minutes to keep query planner stats current without blocking hooks.
 
@@ -170,7 +176,7 @@ On every `list_tools` and `call_tool` request, `liveTools()` resolves `~/.local/
 | `worktree_new` | Creates a git worktree at `~/.worktrees/<repo>/<name>` from `origin/HEAD` and records it |
 | `workstream_update` | Updates title, one-line objective, state, and ordered steps in the live handoff |
 | `keep_process` | Marks a PID to survive (`keep=true`) or die with (`keep=false`) session end |
-| `harness_status` | Returns kill switch, all 28 rule modes, open grants, live sessions, `chainOk`, and `integrity` |
+| `harness_status` | Returns kill switch, all 33 rule modes, open grants, live sessions, `chainOk`, and `integrity` |
 | `harness_query` | Fixed read-only reports (`verdicts`, `rule_hits`, `session`, `shipped`), text scrubbed |
 | `wrapups` | Read-only alias over `harness_query(report='shipped')` with optional `target_session` filter |
 | `verify` | Runs acceptance commands against a clean diff and records a signed proof `bundle` |
@@ -195,6 +201,7 @@ On every `list_tools` and `call_tool` request, `liveTools()` resolves `~/.local/
 
 ## 11. Verification, wrap-up, and process/resource control
 
+- **All subagents tracked (`workers`, `harness/src/policies/worker.ts`, `harness/src/policies/staleworker.ts`):** Every new subagent spawn (`general`, `verifier`, `scout`, `explore`, `babysitter`, `test-writer`, read-only prompts) records a `workers` row with `workers.agent` (migration `019_worker_agent.sql`) and binds its background `worker_session_id`. That gives every subagent the shared worker lifecycle guards: `stale-worker` idle nudges and abort, focus/no-write nudges, `poll-loop` worker exemption, parent `session.end` process cleanup, `wrap_up` live-worker checks, and `worker-runtime` wall-clock nudges (once at 15 min to the worker: `"You have run 15 min. Finish: report what you have, say what is left."`; once at 30 min to the parent with worker ID, agent, model, and elapsed minutes). Code-change contract rules stay `general`-only (and non-read-only): `spawn-acceptance` deny and `HARNESS-CONTRACT` append (`spawn.ts`), worker `inject-coding` (`inject.ts`), git/test-hash baseline capture, and detached `verify` (`startVerify` / `verifyFinishedWorker` in `worker.ts`).
 - **`verify` (`harness/src/proof/verify.ts`):** Resolves the default base from `origin/main` (fallback `origin/HEAD`). Checks test file hashes against base to flag tampered tests unless exact paths are declared under `TESTS-CHANGED:`. Takes the `docs only` green shortcut for `.md`-only diffs only when no acceptance commands are given; when commands are given, it runs them. Runs each acceptance command with a 10-minute timeout, rejects trivial commands (`true`, `echo`) or modified runner configs as `partial`, and stores a digest-checked `bundle` row.
 - **`wrap_up` (`harness/src/policies/wrapup.ts`):** Root sessions only. Refuses while live workers or unkept processes exist. Refuses after a green `worker.verified` row in this session unless a `verifier` subagent was spawned after it (`verifier.spawned`, recorded in `harness/src/policies/table.ts`) or `no_verifier_reason` is given. Runs a Jev outcome check on `proof` (rejects local-only, PR-only, or dev-only claims) and a docs gate against `coding/references/docs.md` (every listed doc must be committed and on origin, unless `no_docs_reason` is given). Closes open workstreams, writes `session.wrapup`, and silences non-safety nudges until the next prompt.
 - **`stop-finish` (`harness/src/policies/stop.ts`):** Classifies stops when work appears incomplete and nudges up to 3 times before letting the session hand back.

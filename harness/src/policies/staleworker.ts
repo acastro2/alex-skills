@@ -17,7 +17,11 @@ import { firstLine, q1, shortArg, type Env } from "./util.ts"
 import { wrappedThisTurn } from "./wrapup.ts"
 
 export const RULE = "stale-worker"
+export const RUNTIME_RULE = "worker-runtime"
 export const THROTTLE_MS = 30 * 60_000 // one nudge per worker per 30 min
+export const WORKER_RUNTIME_NUDGE_MS = 15 * 60_000 // wall-clock nudge to the worker at 15 min
+export const PARENT_RUNTIME_NUDGE_MS = 30 * 60_000 // wall-clock nudge to the parent at 30 min
+export const WORKER_RUNTIME_TEXT = "You have run 15 min. Finish: report what you have, say what is left."
 export const MAX_NUDGES = 2 // escalate on the next due nudge after 2 nudges
 export const ABORT_AFTER_MS = 60 * 60_000 // OpenCode only: stale this long and the parent ended
 const LOOKBACK_MS = 24 * 3600_000
@@ -404,6 +408,108 @@ export function recordStale(
   })
 }
 
+export function parentRuntimeText(w: { session: string; agent: string | null; model: string | null }, elapsedMin: number): string {
+  const agent = w.agent ?? "unknown"
+  const model = w.model ?? "unknown"
+  return `Worker ${shortId(w.session)} (agent: ${agent}, model: ${model}) has been running ${elapsedMin} min. Check its progress, narrow its scope, or stop it.`
+}
+
+function runtimeNudged(db: Database, workerId: string, target: "worker" | "parent"): boolean {
+  return !!q1(
+    db,
+    "select 1 as x from journal where event = 'worker.runtime' and coalesce(outcome, '') != 'failed' and json_extract(data_json, '$.worker_id') = ? and json_extract(data_json, '$.target') = ? limit 1",
+    workerId,
+    target,
+  )
+}
+
+function recordRuntime(
+  db: Database,
+  sessionId: string,
+  w: { id: string; session: string; agent: string | null; model: string | null },
+  target: "worker" | "parent",
+  elapsedMin: number,
+  now: number,
+  outcome: string,
+  turn?: number,
+): void {
+  append(db, {
+    session_id: sessionId,
+    turn,
+    time: now,
+    event: "worker.runtime",
+    rule_id: RUNTIME_RULE,
+    outcome,
+    data: {
+      worker_id: w.id,
+      worker_session: w.session,
+      target,
+      elapsed_min: elapsedMin,
+      agent: w.agent,
+      model: w.model,
+    },
+  })
+}
+
+export function runtimeInjections(env: Env): Injection[] {
+  const { db, ev } = env
+  if (!ev.session || (ev.event !== "prompt" && ev.event !== "tool.after")) return []
+  if (wrappedThisTurn(db, ev.session, env.turn)) return []
+  const rm = mode(db, RUNTIME_RULE)
+  if (rm === "off") return []
+  const out: Injection[] = []
+  const advise = rm === "advise"
+  const outcome = advise ? "advise" : "inject"
+
+  // 15 min wall-clock nudge to the worker itself (OpenCode worker session or Claude subagent).
+  const workerKey = agentOf(ev) ?? ev.session
+  const self = q1<{ id: string; session: string; agent: string | null; model: string | null }>(
+    db,
+    "select id, worker_session_id as session, agent, model from workers where worker_session_id = ? order by id desc limit 1",
+    workerKey,
+  )
+  if (self) {
+    const born = ulidTime(self.id)
+    const elapsed = ev.time - born
+    if (born >= ev.time - LOOKBACK_MS && elapsed >= WORKER_RUNTIME_NUDGE_MS && !runtimeNudged(db, self.id, "worker")) {
+      const elapsedMin = Math.floor(elapsed / 60_000)
+      recordRuntime(db, ev.session, self, "worker", elapsedMin, ev.time, outcome, env.turn)
+      out.push({ ruleId: RUNTIME_RULE, text: WORKER_RUNTIME_TEXT, advise })
+    }
+  }
+
+  // 30 min wall-clock nudge to the parent session for any still-running recorded worker.
+  if (!agentOf(ev)) {
+    const children = db
+      .query(
+        `select w.id, w.worker_session_id as session, w.agent, w.model, w.last_active_event as last_event, s.ended_at as ended
+         from workers w left join sessions s on s.id = w.worker_session_id
+         where w.parent_session_id = ? and w.worker_session_id is not null`,
+      )
+      .all(ev.session) as {
+      id: string
+      session: string
+      agent: string | null
+      model: string | null
+      last_event: string | null
+      ended: number | null
+    }[]
+    for (const w of children) {
+      if (w.ended != null || w.last_event === "stop" || w.last_event === "session.end") continue
+      const born = ulidTime(w.id)
+      const elapsed = ev.time - born
+      if (born < ev.time - LOOKBACK_MS || elapsed < PARENT_RUNTIME_NUDGE_MS) continue
+      if (runtimeNudged(db, w.id, "parent")) continue
+      const elapsedMin = Math.floor(elapsed / 60_000)
+      const text = parentRuntimeText(w, elapsedMin)
+      recordRuntime(db, ev.session, w, "parent", elapsedMin, ev.time, outcome, env.turn)
+      out.push({ ruleId: RUNTIME_RULE, text, advise })
+    }
+  }
+
+  return out
+}
+
 // ---- the parent's own call ----
 
 // prompt and tool.after reach the parent's context on both tools. A stop does not: Claude ignores context
@@ -428,6 +534,7 @@ export function staleInjections(env: Env, runCmd: SyncRunner = runSyncDefault): 
     recordStale(db, full, ev.time, m === "advise" ? "advise" : "inject", "inject", env.turn)
     out.push({ ruleId: RULE, text: staleText(full), advise: m === "advise" })
   }
+
   return out
 }
 

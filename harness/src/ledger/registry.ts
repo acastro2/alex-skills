@@ -30,6 +30,7 @@ export const RULES: Rule[] = [
   rule("opaque-exec", "tool.before", "destructive", "1"),
   rule("local-iac", "tool.before", "shell", "9"), // Alex 2026-12-04: no local tofu/terraform, it loads the Mac
   rule("github-delete", "tool.before", "shell", "9"), // Alex 2026-12-13: deny dangerous GitHub DELETEs, route to approve_command
+  rule("pr-stack", "tool.before", "shell", "9"), // Alex 2026-12-14: deny unstacked bt-hub PRs to main that overlap an open PR
   rule("long-wait", "tool.before", "shell", "9"), // Alex 2026-12-04: never block > 60 s in foreground shell
   rule("poll-loop", "tool.before", "poll", "9"), // Alex 2026-12-06: deny root polling loops (3rd poll in 10 min) and loop sleeps >= 30 s
   rule("push-gate", "tool.before", "worker", "3"), // enforce by default (review 2026-11-27, D44)
@@ -56,6 +57,7 @@ export const RULES: Rule[] = [
   also(rule("inject-ui", "tool.before", "inject", "7", "inject"), "tool.after"), // OpenCode injects after the edit
   also(rule("inject-coding", "tool.before", "inject", "7", "inject"), "tool.after"),
   also(rule("stale-worker", "tool.after", "staleworker", "5", "inject"), "prompt", "waker"),
+  also(rule("worker-runtime", "tool.after", "staleworker", "9", "inject"), "prompt"),
 ]
 
 const WRONG_LIMIT = 3

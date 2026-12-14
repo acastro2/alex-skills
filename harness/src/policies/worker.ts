@@ -17,6 +17,7 @@ export { TEST_GLOBS }
 interface WorkerRow {
   id: string
   acceptance: string | null
+  agent: string | null
 }
 
 // The lines under ACCEPTANCE: up to the first blank line or the next "SOME LABEL:" line.
@@ -164,21 +165,23 @@ export function parseRetryOf(prompt: string): string | null {
   return null
 }
 
-// tool.before of an allowed general spawn. Never throws: a ledger problem must not block the spawn.
+// tool.before of an allowed subagent spawn. Never throws: a ledger problem must not block the spawn.
 export function recordWorker(env: Env): void {
   const { db, ev } = env
   const i = ev.input ?? {}
-  if (!isGeneral(i.agent) || (typeof i.sessionID === "string" && i.sessionID) || isReadOnly(String(i.prompt ?? ""))) return
+  if (typeof i.sessionID === "string" && i.sessionID) return
   try {
     const prompt = String(i.prompt ?? "")
+    const agent = typeof i.agent === "string" && i.agent.trim() ? i.agent.trim() : null
+    const coding = isGeneral(agent) && !isReadOnly(prompt)
     const targetCwd = parseWorktree(prompt) ?? String(i.cwd ?? ev.cwd)
-    const head = git(["rev-parse", "HEAD"], targetCwd)
+    const head = coding ? git(["rev-parse", "HEAD"], targetCwd) : { ok: false, out: "" }
     const wt = q1<{ id: string }>(db, "select id from worktrees where removed_at is null and (? = path or ? like path || '/%') order by length(path) desc limit 1", targetCwd, targetCwd)
-    const acceptance = encodeAcceptance(prompt)
+    const acceptance = coding ? encodeAcceptance(prompt) : null
     const route = parseRoute(prompt)
-    const explicitRetry = parseRetryOf(prompt)
+    const explicitRetry = coding ? parseRetryOf(prompt) : null
     let retryOf = explicitRetry ? (q1<{ id: string }>(db, "select id from workers where id = ?", explicitRetry)?.id ?? null) : null
-    if (!retryOf) {
+    if (coding && !retryOf) {
       retryOf =
         q1<{ id: string }>(
           db,
@@ -194,10 +197,10 @@ export function recordWorker(env: Env): void {
         )?.id ?? null
     }
     db.query(
-      `insert into workers(id, parent_session_id, worktree_id, model, base_sha, test_hashes, acceptance, ladder_round, complexity, task_kind, retry_of_worker_id)
-       values(?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+      `insert into workers(id, parent_session_id, worktree_id, model, base_sha, test_hashes, acceptance, ladder_round, complexity, task_kind, retry_of_worker_id, agent)
+       values(?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
     ).run(
-      ulid(),
+      ulid(ev.time),
       ev.session,
       wt?.id ?? null,
       typeof i.model === "string" ? i.model : null,
@@ -207,6 +210,7 @@ export function recordWorker(env: Env): void {
       route.complexity,
       route.taskKind,
       retryOf,
+      agent,
     )
   } catch {
     // no row: the tool.after step finds nothing to verify
@@ -215,23 +219,31 @@ export function recordWorker(env: Env): void {
 
 const bunBinary = () => process.env.HARNESS_BUN ?? (basename(process.execPath).startsWith("bun") ? process.execPath : (Bun.which("bun") ?? "bun"))
 
-// tool.after of a general spawn: claim the worker row and start the verify in a detached process.
-// Returns the context text for the parent, or null when this call has no worker row.
+// tool.after of a subagent spawn: claim the worker row, bind background session/agent id for tracking,
+// and start the detached verify only for general coding spawns (with acceptance).
+// Returns the context text for the parent, or null when this call has no verify to announce.
 export function startVerify(env: Env): { context: string; workerId: string } | null {
   const { db, ev } = env
   const i = ev.input ?? {}
-  if (!isGeneral(i.agent) || ev.failed || (typeof i.sessionID === "string" && i.sessionID)) return null
+  if (ev.failed || (typeof i.sessionID === "string" && i.sessionID)) return null
   try {
     const prompt = String(i.prompt ?? "")
+    const agent = typeof i.agent === "string" && i.agent.trim() ? i.agent.trim() : null
+    const coding = isGeneral(agent) && !isReadOnly(prompt)
     const targetCwd = parseWorktree(prompt) ?? String(i.cwd ?? ev.cwd)
     const pending = db
-      .query("select id, acceptance from workers where parent_session_id = ? and worker_session_id is null and last_activity is null order by id")
+      .query("select id, acceptance, agent from workers where parent_session_id = ? and worker_session_id is null and last_activity is null order by id")
       .all(ev.session) as WorkerRow[]
-    const mine = encodeAcceptance(prompt)
-    const row = pending.find((w) => w.acceptance === mine) ?? pending[0]
+    const mine = coding ? encodeAcceptance(prompt) : null
+    const row =
+      pending.find((w) => w.agent === agent && w.acceptance === mine) ??
+      pending.find((w) => w.acceptance === mine) ??
+      pending.find((w) => w.agent === agent) ??
+      pending[0]
     if (!row) return null
+    const verify = coding && row.acceptance != null
     // A background subagent (OpenCode always, Claude Code with run_in_background or an async launch) returns
-    // at launch. Track its session or agent id; the verify starts when it stops (verifyFinishedWorker).
+    // at launch. Track its session or agent id; for general coding spawns, verify starts when it stops.
     // Claude's launch reply is {"isAsync":true,"status":"async_launched","agentId":...}; a finished
     // foreground Agent also names an agentId, but says "completed".
     const out = String(ev.output ?? "")
@@ -244,9 +256,11 @@ export function startVerify(env: Env): { context: string; workerId: string } | n
     if (child && launched) {
       upsertSession(db, { id: child, tool: ev.tool, parent_session_id: ev.session, cwd: targetCwd })
       db.query("update workers set worker_session_id = ? where id = ?").run(child, row.id)
+      if (!verify) return null
       return { workerId: row.id, context: `Harness: worker ${row.id} is tracked. Its verify runs when it finishes, and the verdict arrives as a message.` }
     }
     db.query("update workers set last_activity = ? where id = ?").run(ev.time, row.id)
+    if (!verify) return null
     spawnVerify(row.id, targetCwd)
     return { workerId: row.id, context: `Harness: verifying this worker's result in the background (worker ${row.id}). The verdict arrives as a message.` }
   } catch {
@@ -295,14 +309,15 @@ export function verifyFinishedWorker(env: Env): string | null {
   const { db, ev } = env
   try {
     const agent = agentOf(ev)
-    const row = q1<{ id: string; last_activity: number | null; worktree: string | null; cwd: string | null }>(
+    const row = q1<{ id: string; last_activity: number | null; worktree: string | null; cwd: string | null; agent: string | null; acceptance: string | null }>(
       db,
-      `select w.id, w.last_activity, t.path worktree, s.cwd from workers w
+      `select w.id, w.last_activity, t.path worktree, s.cwd, w.agent, w.acceptance from workers w
        left join worktrees t on t.id = w.worktree_id left join sessions s on s.id = w.worker_session_id
        where w.worker_session_id = ? order by w.id desc limit 1`,
       agent ?? ev.session,
     )
     if (!row) return null
+    if ((row.agent != null && !isGeneral(row.agent)) || row.acceptance == null) return null
     const busy = agent
       ? q1<{ n: number }>(db, "select count(*) n from journal where session_id = ? and json_extract(data_json, '$.agent_id') = ? and event like 'tool.%' and time > ?", ev.session, agent, row.last_activity ?? 0)
       : q1<{ n: number }>(db, "select count(*) n from journal where session_id = ? and event like 'tool.%' and time > ?", ev.session, row.last_activity ?? 0)

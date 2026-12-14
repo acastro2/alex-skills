@@ -23,7 +23,11 @@ const WORKER_TEXT =
   "You are a worker with every skill and MCP tool the root has, harness included. Load the `coding` skill now, before you read or edit code."
 
 const isCodingWorker = (env: Env): boolean =>
-  !!q1(env.db, "select 1 as x from workers where worker_session_id = ? limit 1", env.ev.session)
+  !!q1(
+    env.db,
+    "select 1 as x from workers where worker_session_id = ? and (agent is null or agent in ('general', 'general-purpose')) and (agent is null or acceptance is not null) limit 1",
+    env.ev.session,
+  )
 
 const fired = (env: Env, ruleId: string): boolean =>
   !!q1(env.db, "select 1 as x from journal where session_id = ? and rule_id = ? limit 1", env.ev.session, ruleId)
