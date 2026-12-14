@@ -3,8 +3,9 @@
 // Adding a tool.before rule: add its guard here and its row in registry.ts. A stop rule: add it to STOP_CHECKS
 // (declared next to its checks in stop.ts, re-exported here) and registry.ts.
 import { append } from "../ledger/journal.ts"
-import { RULES } from "../ledger/registry.ts"
+import { mode, RULES } from "../ledger/registry.ts"
 import type { Kind } from "../turn.ts"
+import { checkPrStack } from "../shell/prstack.ts"
 import { guardContextCeiling } from "./contextceiling.ts"
 import { guardEgress } from "./egress.ts"
 import { guardExecute, guardPath, guardShell } from "./guard.ts"
@@ -14,7 +15,7 @@ import { guardPoll } from "./poll.ts"
 import { guardPrBody } from "./prbody.ts"
 import { guardSpawn } from "./spawn.ts"
 import { guardTurnBudget } from "./turnbudget.ts"
-import type { Env, Out } from "./util.ts"
+import { hit, type Env, type Out } from "./util.ts"
 import { guardPush, recordWorker } from "./worker.ts"
 import { guardWorktree } from "./worktree.ts"
 
@@ -54,6 +55,15 @@ function spawn(env: Env): Out | null {
   return o
 }
 
+function guardPrStack(env: Env): Out | null {
+  if (mode(env.db, "pr-stack") === "off") return null
+  const i = env.ev.input ?? {}
+  const command = String(i.command ?? "")
+  if (!command.includes("gh")) return null
+  const msg = checkPrStack(command, String(i.cwd ?? env.ev.cwd))
+  return msg ? hit(env, "pr-stack", msg) : null
+}
+
 // The order here is the order of evaluation within a kind. The first deny wins (chain() in core.ts).
 export const GUARDS: Guard[] = [
   { name: "shell", kinds: ["shell"], rules: ["recursive-delete", "merge-in-shell", "github-delete", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "local-iac", "long-wait", "opaque-exec"], run: guardShell },
@@ -63,6 +73,7 @@ export const GUARDS: Guard[] = [
   { name: "page-port", kinds: ["shell", "browse", "fetch"], rules: ["page-port"], run: guardPagePort },
   { name: "push", kinds: ["shell"], rules: ["push-gate"], run: guardPush },
   { name: "pr-body", kinds: ["shell"], rules: ["pr-body"], run: guardPrBody },
+  { name: "pr-stack", kinds: ["shell"], rules: ["pr-stack"], run: guardPrStack },
   { name: "worktree", kinds: ["shell", "edit"], rules: ["main-checkout-write"], run: guardWorktree },
   { name: "poll", kinds: ["shell"], rules: ["poll-loop"], run: guardPoll },
   { name: "egress", kinds: ["shell", "fetch", "mcp", "external-write"], rules: ["egress"], run: guardEgress },
