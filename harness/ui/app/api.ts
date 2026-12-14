@@ -35,6 +35,11 @@ export const getJSON = <T>(path: string) => call<T>(path);
 export const postJSON = <T>(path: string, body: unknown) =>
   call<T>(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
+export function fetchApprovals<T>(since: number, limit = 500): Promise<T> {
+  const p = new URLSearchParams({ since: String(since), limit: String(limit) });
+  return getJSON<T>(`/api/approvals?${p.toString()}`);
+}
+
 export interface SessionInfo {
   registered: boolean;
   authenticated: boolean;

@@ -230,6 +230,73 @@ export function seedLedger(stateDir: string, now = Date.now()): string {
   j(s1, 106, "harness.apply", { turn: 2, outcome: "ok", reason: "applied 1b2c3d4e5f60", data: { request_id: rq2, sha: "1b2c3d4e5f60" } });
   j(null, 2 * 24 * 60, "job.run", { outcome: "ok", reason: "ok: 130 attempts, 0 bypasses", data: { job: "canary" } });
 
+  // Approval decisions across the last 7 days so the Approvals view shows every outcome in demo mode.
+  const DAY = 24 * 60;
+  // 1) Approved after auto-merge skipped (sensitive_path) — today.
+  const off1 = ulid(now - 36 * MIN, 701);
+  const tok1 = ulid(now - 35 * MIN, 702);
+  j(s1, 36.1, "merge.auto_skipped", { turn: 3, outcome: "allow", data: { repo: "acastro2/alex-skills", pr: 75, reason: "sensitive_path", p: 0.42, complete: 0.81, factors: { blast_radius: 0.65, logic_change: 0.52, reversibility: 0.25, complete: 0.81 } } });
+  j(s1, 36, "grant.offer", { turn: 3, outcome: "allow", data: { offer_id: off1, kind: "merge", target: "cmd gh pr merge 75 -R acastro2/alex-skills --squash --admin [sha:9975e309]", header: "Run command", question: "WHAT: Merge acastro2/alex-skills#75 (SQUASH, ADMIN BYPASS) — feat(harness): add approvals view\n\nWHY: Ships the read-only Approvals view after green verify and visual check.\n\nAUTO: skipped — sensitive_path", options: ["Yes, run it", "No"], yes_label: "Yes, run it" } });
+  j(s1, 35, "grant", { turn: 3, outcome: "allow", data: { kind: "merge", token_id: tok1, offer_id: off1, channel: "question", target: "cmd gh pr merge 75 -R acastro2/alex-skills --squash --admin [sha:9975e309]" } });
+  j(s1, 34.9, "command.approved", { turn: 3, outcome: "allow", data: { command: "gh pr merge 75 -R acastro2/alex-skills --squash --admin", token_id: tok1, repo: "acastro2/alex-skills", what: "feat(harness): add approvals view" } });
+  j(s1, 34.8, "command.done", { turn: 3, outcome: "allow", data: { command: "gh pr merge 75 -R acastro2/alex-skills --squash --admin", code: 0, state: "MERGED" } });
+
+  // 2) Auto-merged PR (no tap) — today.
+  j(s2, 92, "merge.auto", { turn: 2, outcome: "allow", data: { repo: "ChamberlainGroup-myQ-Shared/bt-hub", pr: 2253, head_sha: "f206c0b35398", p: 0.08, complete: 0.9, factors: { blast_radius: 0.13, logic_change: 0.06, reversibility: 0.12, complete: 0.9 }, files_count: 1, lines: 24, admin: true } });
+  j(s2, 91.9, "command.approved", { turn: 2, outcome: "allow", data: { command: "gh pr merge 2253 -R ChamberlainGroup-myQ-Shared/bt-hub --squash --admin", repo: "ChamberlainGroup-myQ-Shared/bt-hub", what: "docs(handoff): Lambda Go-port follow-ups live in Prod", auto: true, auto_p: 0.08, auto_factors: { blast_radius: 0.13, logic_change: 0.06, reversibility: 0.12, complete: 0.9 }, head_sha: "f206c0b35398" } });
+  j(s2, 91.8, "command.done", { turn: 2, outcome: "allow", data: { command: "gh pr merge 2253 -R ChamberlainGroup-myQ-Shared/bt-hub --squash --admin", code: 0, state: "MERGED" } });
+
+  // 3) Auto-cleanup remote branch delete (no tap, merged_pr) — today.
+  j(s5, 42, "cleanup.auto", { turn: 2, outcome: "allow", data: { kind: "remote_branch_delete", repo: "acastro2/alex-skills", target: "fix/trigger-cards-v2", proof: "merged_pr" } });
+  j(s5, 41.9, "command.approved", { turn: 2, outcome: "allow", data: { command: "gh api -X DELETE repos/acastro2/alex-skills/git/refs/heads/fix/trigger-cards-v2", repo: "acastro2/alex-skills", reason: "Stale branch, merged PR.", auto: true, cleanup_kind: "remote_branch_delete", cleanup_proof: "merged_pr" } });
+  j(s5, 41.8, "command.done", { turn: 2, outcome: "allow", data: { command: "gh api -X DELETE repos/acastro2/alex-skills/git/refs/heads/fix/trigger-cards-v2", code: 0 } });
+
+  // 4) Auto-cleanup dangling symlink (no tap) — 1 day ago.
+  j(s1, DAY + 120, "cleanup.auto", { turn: 1, outcome: "allow", data: { kind: "dangling_link", target: "/home/acastro20.guest/.local/bin/oc-open", proof: "dangling_symlink_under_home" } });
+  j(s1, DAY + 119.9, "command.approved", { turn: 1, outcome: "allow", data: { command: "rm /home/acastro20.guest/.local/bin/oc-open", reason: "Dangling link left from retired oc-open script.", auto: true, cleanup_kind: "dangling_link", cleanup_proof: "dangling_symlink_under_home" } });
+  j(s1, DAY + 119.8, "command.done", { turn: 1, outcome: "allow", data: { command: "rm /home/acastro20.guest/.local/bin/oc-open", code: 0 } });
+
+  // 5) Prod deploy approved by Alex after Jev unsure skip — 1 day ago.
+  const off2 = ulid(now - (DAY + 60) * MIN, 703);
+  const tok2 = ulid(now - (DAY + 59) * MIN, 704);
+  j(s4, DAY + 60.1, "deploy.auto_skipped", { turn: 2, outcome: "allow", data: { repo: "ChamberlainGroup-myQ-Shared/bt-hypercare", run_id: 49219344699, reason: "jev_unsure" } });
+  j(s4, DAY + 60, "grant.offer", { turn: 2, outcome: "allow", data: { offer_id: off2, kind: "merge", target: "cmd gh api -X POST repos/ChamberlainGroup-myQ-Shared/bt-hypercare/actions/runs/49219344699/pending_deployments -F environment_ids[]=28307453295 -f state=approved", header: "Run command", question: "WHAT: Approve production on ChamberlainGroup-myQ-Shared/bt-hypercare run 49219344699\n\nWHY: Promotes verified sha-3843b51 images to prod.\n\nAUTO: skipped — jev_unsure", options: ["Yes, run it", "No"], yes_label: "Yes, run it" } });
+  j(s4, DAY + 59, "grant", { turn: 2, outcome: "allow", data: { kind: "merge", token_id: tok2, offer_id: off2, channel: "question", target: "cmd gh api -X POST repos/ChamberlainGroup-myQ-Shared/bt-hypercare/actions/runs/49219344699/pending_deployments -F environment_ids[]=28307453295 -f state=approved" } });
+  j(s4, DAY + 58.9, "command.approved", { turn: 2, outcome: "allow", data: { command: "gh api -X POST repos/ChamberlainGroup-myQ-Shared/bt-hypercare/actions/runs/49219344699/pending_deployments -F environment_ids[]=28307453295 -f state=approved", token_id: tok2, repo: "ChamberlainGroup-myQ-Shared/bt-hypercare" } });
+  j(s4, DAY + 58.8, "command.done", { turn: 2, outcome: "allow", data: { command: "gh api -X POST repos/ChamberlainGroup-myQ-Shared/bt-hypercare/actions/runs/49219344699/pending_deployments -F environment_ids[]=28307453295 -f state=approved", code: 0 } });
+
+  // 6) Declined PR review (elicitation) — 2 days ago.
+  j(s2, 2 * DAY + 90, "command.declined", { turn: 2, outcome: "deny", reason: "cancel", data: { command: "gh pr review 70 -R ChamberlainGroup-myQ-Middleware/sre-argocd --approve", repo: "ChamberlainGroup-myQ-Middleware/sre-argocd", message: "APPROVE review on ChamberlainGroup-myQ-Middleware/sre-argocd#70\nWhy: Approve sre-argocd#70 (per-namespace Roles + canary-only VAP)", response: "cancel" } });
+
+  // 6b) Declined merge offer via question tool (No answer) — 2 days ago.
+  const offDec = ulid(now - (2 * DAY + 35) * MIN, 709);
+  j(s1, 2 * DAY + 35.1, "merge.auto_skipped", { turn: 2, outcome: "allow", data: { repo: "ChamberlainGroup-myQ-Shared/bt-hypercare", pr: 254, reason: "jev_unsure", p: 0.55 } });
+  j(s1, 2 * DAY + 35, "grant.offer", { turn: 2, outcome: "allow", data: { offer_id: offDec, kind: "merge", target: "cmd gh pr merge 254 -R ChamberlainGroup-myQ-Shared/bt-hypercare --squash --admin", header: "Run command", question: "WHAT: Merge ChamberlainGroup-myQ-Shared/bt-hypercare#254 — fix(watcher): lean report\n\nWHY: Wait for canary metrics before merging.\n\nAUTO: skipped — jev_unsure", options: ["Yes, run it", "No"], yes_label: "Yes, run it" } });
+  j(s1, 2 * DAY + 34, "question.answered", { turn: 2, outcome: "allow", data: { tool: "question", arg: JSON.stringify({ questions: [{ header: "Run command", question: "WHAT: Merge ChamberlainGroup-myQ-Shared/bt-hypercare#254 — fix(watcher): lean report" }] }), ms: 19 } });
+
+  // 7) Auto-approved prod deploy (no tap) — 3 days ago.
+  j(s4, 3 * DAY + 40, "deploy.auto", { turn: 1, outcome: "allow", data: { repo: "ChamberlainGroup-myQ-Shared/bt-hub", run_id: 49038648718, env: "tf-production", dev: { add: 0, change: 2, destroy: 0 }, prod: { add: 0, change: 2, destroy: 0 }, p: 0.19 } });
+  j(s4, 3 * DAY + 39.9, "command.approved", { turn: 1, outcome: "allow", data: { command: "gh api -X POST repos/ChamberlainGroup-myQ-Shared/bt-hub/actions/runs/49038648718/pending_deployments -F environment_ids[]=28307453295 -f state=approved", repo: "ChamberlainGroup-myQ-Shared/bt-hub", reason: "Promotes verified tf-dev plan to tf-production.", auto: true, auto_p: 0.19 } });
+  j(s4, 3 * DAY + 39.8, "command.done", { turn: 1, outcome: "allow", data: { command: "gh api -X POST repos/ChamberlainGroup-myQ-Shared/bt-hub/actions/runs/49038648718/pending_deployments -F environment_ids[]=28307453295 -f state=approved", code: 0 } });
+
+  // 8) Approved merge that failed on execution (draft PR) — 4 days ago.
+  const off3 = ulid(now - (4 * DAY + 30) * MIN, 705);
+  const tok3 = ulid(now - (4 * DAY + 29) * MIN, 706);
+  j(s5, 4 * DAY + 30.1, "merge.auto_skipped", { turn: 2, outcome: "allow", data: { repo: "ChamberlainGroup-myQ-Shared/bt-skilltree", pr: 259, reason: "draft" } });
+  j(s5, 4 * DAY + 30, "grant.offer", { turn: 2, outcome: "allow", data: { offer_id: off3, kind: "merge", target: "cmd gh pr merge 259 -R ChamberlainGroup-myQ-Shared/bt-skilltree --squash --admin", header: "Run command", question: "WHAT: Merge ChamberlainGroup-myQ-Shared/bt-skilltree#259 — chore: retire web workload\n\nWHY: Clears the final teardown PR before hub bump.", options: ["Yes, run it", "No"], yes_label: "Yes, run it" } });
+  j(s5, 4 * DAY + 29, "grant", { turn: 2, outcome: "allow", data: { kind: "merge", token_id: tok3, offer_id: off3, channel: "question", target: "cmd gh pr merge 259 -R ChamberlainGroup-myQ-Shared/bt-skilltree --squash --admin" } });
+  j(s5, 4 * DAY + 28.9, "command.approved", { turn: 2, outcome: "allow", data: { command: "gh pr merge 259 -R ChamberlainGroup-myQ-Shared/bt-skilltree --squash --admin", token_id: tok3, repo: "ChamberlainGroup-myQ-Shared/bt-skilltree" } });
+  j(s5, 4 * DAY + 28.8, "command.failed", { turn: 2, outcome: "deny", reason: "GraphQL: Pull Request is still a draft (mergePullRequest)", data: { command: "gh pr merge 259 -R ChamberlainGroup-myQ-Shared/bt-skilltree --squash --admin", code: 1, output: "GraphQL: Pull Request is still a draft (mergePullRequest)" } });
+
+  // 9) Cleanup asked after hourly_cap — 5 days ago.
+  const off4 = ulid(now - (5 * DAY + 15) * MIN, 707);
+  const tok4 = ulid(now - (5 * DAY + 14) * MIN, 708);
+  j(s1, 5 * DAY + 15.1, "cleanup.auto_skipped", { turn: 1, outcome: "allow", data: { kind: "remote_branch_delete", repo: "acastro2/alex-skills", target: "gh-api-repo-account", reason: "hourly_cap" } });
+  j(s1, 5 * DAY + 15, "grant.offer", { turn: 1, outcome: "allow", data: { offer_id: off4, kind: "merge", target: "cmd gh api -X DELETE repos/acastro2/alex-skills/git/refs/heads/gh-api-repo-account", header: "Run command", question: "WHAT: API DELETE repos/acastro2/alex-skills/git/refs/heads/gh-api-repo-account\n\nWHY: Merged branch cleanup after hourly auto cap.", options: ["Yes, run it", "No"], yes_label: "Yes, run it" } });
+  j(s1, 5 * DAY + 14, "grant", { turn: 1, outcome: "allow", data: { kind: "merge", token_id: tok4, offer_id: off4, channel: "question", target: "cmd gh api -X DELETE repos/acastro2/alex-skills/git/refs/heads/gh-api-repo-account" } });
+  j(s1, 5 * DAY + 13.9, "command.approved", { turn: 1, outcome: "allow", data: { command: "gh api -X DELETE repos/acastro2/alex-skills/git/refs/heads/gh-api-repo-account", token_id: tok4, repo: "acastro2/alex-skills" } });
+  j(s1, 5 * DAY + 13.8, "command.done", { turn: 1, outcome: "allow", data: { command: "gh api -X DELETE repos/acastro2/alex-skills/git/refs/heads/gh-api-repo-account", code: 0 } });
+
   void [sb1, s6];
   db.close();
   return path;

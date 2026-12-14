@@ -33,12 +33,22 @@ export type {
 } from "../../src/serve/snapshot.ts";
 
 export type { ProcSample, ResourcePoint, Resources, Tone as MachineTone } from "../../src/serve/resources.ts";
+export type {
+  ApprovalDayBucket,
+  ApprovalKind,
+  ApprovalLink,
+  ApprovalOutcome,
+  ApprovalRow,
+  ApprovalsCounts,
+  ApprovalsPage,
+} from "../../src/serve/approvals.ts";
 
-/** The 8 ledger views, plus "machine": it reads `snap.resources`, so it has no row in the counts and alerts records. */
-export type UiViewId = ViewId | "machine";
+/** The 8 ledger views, plus "approvals" (fetches /api/approvals) and "machine" (reads snap.resources). */
+export type UiViewId = ViewId | "approvals" | "machine";
 
 export const VIEWS: { id: UiViewId; label: string; short: string; blurb: string }[] = [
   { id: "inbox", short: "Inbox", label: "Inbox", blurb: "Questions waiting for you, oldest first." },
+  { id: "approvals", short: "Approvals", label: "Approvals", blurb: "Everything you approved, declined, or did not have to approve, and why." },
   { id: "sessions", short: "Sessions", label: "Sessions and workers", blurb: "Every live session, what it is doing, and its workers." },
   { id: "worktrees", short: "Worktrees", label: "Worktrees and conflicts", blurb: "Each worktree, who owns it, and whether it is in sync." },
   { id: "bundles", short: "Proof bundles", label: "Proof bundles", blurb: "What the harness re-ran, next to what the worker claimed." },
@@ -71,12 +81,23 @@ export interface JournalUi {
   replay: { session: string; rows: import("../../src/serve/snapshot.ts").JournalRow[]; index: number; hasMore: boolean; loading: boolean; error: string | null } | null;
 }
 
+export interface ApprovalsUi {
+  window: "24h" | "7d" | "30d";
+  filters: { outcome: string; kind: string; q: string; skippedOnly: boolean };
+  page: import("../../src/serve/approvals.ts").ApprovalsPage | null;
+  loading: boolean;
+  error: string | null;
+  loadedWindow: string;
+  topSeq: number;
+}
+
 export interface UiState {
   expanded: Set<string>;
   drafts: Map<string, string>;
   pending: Set<string>;
   sent: Set<string>;
   journal: JournalUi;
+  approvals: ApprovalsUi;
   /** Set by the journal view: called on every snapshot so it can update its "new rows" bar in place. */
   pulse: ((snap: Snapshot) => void) | null;
 }

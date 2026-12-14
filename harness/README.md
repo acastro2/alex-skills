@@ -204,7 +204,7 @@ On every `list_tools` and `call_tool` request, `liveTools()` resolves `~/.local/
 
 `harness-serve` binds `127.0.0.1:4317` (default `4316` on macOS) and redirects `127.0.0.1` to `localhost` so WebAuthn passkeys work.
 When `harness-tls` has issued a `mkcert` cert under `~/.config/harness/tls/`, the server runs HTTPS.
-The UI (`harness/ui/app/` and `harness/ui/office/`) streams snapshots over SSE (`/api/events`) and exposes authenticated read/action endpoints (`/api/snapshot`, `/api/journal`, `/api/action/<name>`). High-risk actions require a fresh passkey tap.
+The UI (`harness/ui/app/` and `harness/ui/office/`) streams snapshots over SSE (`/api/events`) and exposes authenticated read/action endpoints (`/api/snapshot`, `/api/journal`, `/api/approvals`, `/api/action/<name>`). Working views: Inbox, Approvals (`#/approvals` — read-only history of approved, declined, and auto-approved decisions with reasons), Sessions, Worktrees, Proof bundles, Rules, Journal, Changes, Jobs, and Machine. High-risk actions require a fresh passkey tap.
 
 `startJobs()` (`harness/src/jobs/jobs.ts`) runs 9 built-in cron jobs (local timezone) and polls every 10 s for `job_run_now` requests and missed-schedule catch-up:
 
