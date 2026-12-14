@@ -69,4 +69,18 @@ Follow `references/pm-wiki-pass.md` for page writes; `pm-board.md` hard rule 2 d
 
 ## 6. Weekly Slack message
 
-At the end of a weekly `--maintain` run, if `config.reports.changelog` has entries since the start of the week in `config.week`, run `desk/scripts/curator/render_changelog.py` with `--slack-since <week-start> --slack-kind weekly --page-url <newsletter.changelog.artifact_url> --out-slack <path>`. Run `python3 ../alex-voice/scripts/voice_check.py <path> --register comms` (from the skills root: `alex-voice/scripts/voice_check.py`), fix every blocker and length warning, and print the verified message in the final reply inside a fenced `markdown` block so Alex can paste it into `config.newsletter.slack_channel`. Never send it to Slack.
+At the end of a weekly `--maintain` run, if `config.reports.changelog` has entries since the start of the week in `config.week`, run `desk/scripts/curator/render_changelog.py` with `--slack-since <week-start> --slack-kind weekly --slack-style list --page-url <newsletter.changelog.artifact_url> --out-slack <path>`. Daily posts stay `--slack-style sentence` unless Alex asks for `list`.
+
+Sample weekly output (`--slack-style list`, up to 5 ranked-first bullets):
+
+```markdown
+Hey all, this week we shipped:
+
+- [One-command local sandbox](https://sandbox.acme.test/): run acme dev up to start a seeded database and hot reload in under 90 seconds
+
+Full list:
+
+https://hub.acme.test/_a/art_12345
+```
+
+Run `python3 ../alex-voice/scripts/voice_check.py <path> --register comms` (from the skills root: `alex-voice/scripts/voice_check.py`), fix every blocker and length warning, and print the verified message in the final reply inside a fenced `markdown` block so Alex can paste it into `config.newsletter.slack_channel`. Never send it to Slack.

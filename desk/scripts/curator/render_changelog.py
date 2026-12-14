@@ -8,7 +8,7 @@ paste-ready Slack channel message.
       [--digest-until YYYY-MM-DD] --out-digest digest.json
   render_changelog.py --input changelog.json --slack-since YYYY-MM-DD \
       [--slack-until YYYY-MM-DD] [--slack-kind daily|weekly] \
-      [--page-url URL] --out-slack msg.md
+      [--slack-style sentence|list] [--page-url URL] --out-slack msg.md
 
 Exit 0 on success, 2 on invalid input, JSON, or CLI usage.
 """
@@ -877,17 +877,39 @@ def _neutralize_mentions(text: str) -> str:
     return text.replace("<!", "<\u200b!")
 
 
+def _sanitize_slack_text(text: str) -> str:
+    return _neutralize_mentions(WHITESPACE_RE.sub(" ", text).strip())
+
+
 def _sanitize_slack_title(title: str) -> str:
-    collapsed = WHITESPACE_RE.sub(" ", title).strip()
-    neutralized = _neutralize_mentions(collapsed)
+    neutralized = _sanitize_slack_text(title)
     if neutralized and not (len(neutralized) >= 2 and neutralized[1].isupper()):
         neutralized = neutralized[0].lower() + neutralized[1:]
     return neutralized
 
 
+def _format_slack_list_title(title: str) -> str:
+    neutralized = _sanitize_slack_text(title)
+    if neutralized:
+        neutralized = neutralized[0].upper() + neutralized[1:]
+    return neutralized.replace("[", "\\[").replace("]", "\\]")
+
+
+def _format_slack_hook(summary: str) -> str:
+    neutralized = _sanitize_slack_text(summary)
+    hook = neutralized.split(". ", 1)[0].removesuffix(".").rstrip()
+    if hook and not (len(hook) >= 2 and hook[1].isupper()):
+        hook = hook[0].lower() + hook[1:]
+    return hook
+
+
 def _sanitize_slack_url(url: str) -> str:
     clean = WHITESPACE_RE.sub("%20", url.strip())
     return _neutralize_mentions(clean)
+
+
+def _sanitize_slack_link_url(url: str) -> str:
+    return _sanitize_slack_url(url).replace("(", "%28").replace(")", "%29")
 
 
 def slack(
@@ -896,6 +918,7 @@ def slack(
     until: str | None = None,
     kind: str = "daily",
     page_url: str | None = None,
+    style: str = "sentence",
 ) -> str:
     """Build a short paste-ready Slack channel message in Alex's voice."""
     clean = _validate_data(data)
@@ -903,6 +926,8 @@ def slack(
     until_iso = _validate_iso_date(until, "slack", "until") if until is not None else None
     if kind not in ("daily", "weekly"):
         raise ChangelogError(f"slack: 'kind' must be 'daily' or 'weekly', got {kind!r}")
+    if style not in ("sentence", "list"):
+        raise ChangelogError(f"slack: 'style' must be 'sentence' or 'list', got {style!r}")
 
     try:
         validated_page_url = _opt_url({"page_url": page_url}, "page_url", "slack")
@@ -918,10 +943,23 @@ def slack(
         end_label = until_iso or "latest"
         raise ChangelogError(f"slack: no entries in window {since_iso}..{end_label}")
 
-    if not (kind == "daily" and len(in_window) == 1) and not validated_page_url:
+    if style == "list":
+        if not validated_page_url:
+            raise ChangelogError("slack: 'page_url' is required for list style")
+    elif not (kind == "daily" and len(in_window) == 1) and not validated_page_url:
         raise ChangelogError("slack: 'page_url' is required except for daily with 1 entry")
 
     in_window = sorted(in_window, key=lambda item: (item["rank"] is None, item["rank"] or 0))
+    if style == "list":
+        header = "Hey all, this week we shipped:" if kind == "weekly" else "Hey all, today we shipped:"
+        bullets = [
+            f"- [{_format_slack_list_title(entry['title'])}]({_sanitize_slack_link_url(entry['ui_url'] or entry['url'])}): {_format_slack_hook(entry['summary'])}".rstrip()
+            for entry in in_window[:5]
+        ]
+        footer = f"Plus {len(in_window) - 5} more. Full list:" if len(in_window) > 5 else "Full list:"
+        link = _sanitize_slack_url(validated_page_url).rstrip()
+        return f"{header}\n\n{chr(10).join(bullets)}\n\n{footer}\n\n{link}\n"
+
     titles = [_sanitize_slack_title(entry["title"]) for entry in in_window]
     count = len(titles)
 
@@ -970,6 +1008,12 @@ def main(argv: list[str] | None = None) -> int:
         default="daily",
         help="Slack message kind: daily or weekly (default: daily)",
     )
+    parser.add_argument(
+        "--slack-style",
+        choices=("sentence", "list"),
+        default="sentence",
+        help="Slack message style: sentence or list (default: sentence)",
+    )
     parser.add_argument("--page-url", help="Shared changelog URL for Slack message")
     parser.add_argument("--out-slack", help="Path to write paste-ready Slack message")
 
@@ -1001,7 +1045,14 @@ def main(argv: list[str] | None = None) -> int:
         html_out = render(data, base_dir=input_path.resolve().parent) if want_render else None
         digest_out = digest(data, args.digest_since, args.digest_until) if want_digest else None
         slack_out = (
-            slack(data, args.slack_since, args.slack_until, args.slack_kind, args.page_url)
+            slack(
+                data,
+                args.slack_since,
+                args.slack_until,
+                args.slack_kind,
+                args.page_url,
+                style=args.slack_style,
+            )
             if want_slack
             else None
         )
