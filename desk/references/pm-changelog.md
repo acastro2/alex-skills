@@ -36,7 +36,7 @@ Keep org names, vault paths, and artifact IDs in gitignored `curated.json`.
 1. **Gather candidates since `newsletter.changelog.last_run`.** Record `window_to` as the timestamp when evidence reads start. Collect merged PRs, shipped releases, and harness `wrap_up` `shipped` rows in that window. On the first run with no cursor, start from the latest issue date in `newsletter.issues` or 14 days back.
 2. **Apply hard gates.** Drop any candidate that fails the four rules in [pm-newsletter.md](pm-newsletter.md#step-a-hard-gates-rules-never-jev): exclusion screen, no live weaknesses or internal plumbing failures, verified real evidence read in this run, and not already present in `changelog.json`.
 3. **Run ONE batched `ask_jev` call.** Score all surviving candidates together in one request using [pm-jev-gates.md](pm-jev-gates.md#newsletter-suitability-questions), because one call per item adds latency and token cost.
-4. **Draft one-line builder-facing entries (Voice rule).** Frame every entry as a new or better tool an engineer can try today, so the changelog reads like a tool shelf instead of a commit log. Write every entry `title` as a short phrase that reads after `"Shipped"` (for example `"one-command local sandboxes"`, not `"Spin up a full local sandbox in one command"` and never a PR title or ticket key). Write every `summary` in [Alex's voice](../../alex-voice/SKILL.md): plain words, active voice, what a builder can now do, and a real link. Pick `kind` from `new`, `improved`, or `fixed`. Set `ui_url` on every entry that has a live UI or tool (open and verify it in this run) alongside its PR in `sources`. Set `rank` (`1`, `2`, `3`) on the three best new tools in the batch: `rank` drives both the top `"Try these first"` card panel on the page and the lead order in the Slack post, so engineers see the best new tools first instead of whichever three merged last.
+4. **Draft one-line builder-facing entries (Voice rule).** Frame every entry as a new or better tool an engineer can try today, so the changelog reads like a tool shelf instead of a commit log. Write every entry `title` as a short phrase that reads after `"Shipped"` (for example `"one-command local sandboxes"`, not `"Spin up a full local sandbox in one command"` and never a PR title or ticket key). Write every `summary` in [Alex's voice](../../alex-voice/SKILL.md): plain words, active voice, what a builder can now do, and a real link. For weekly `list` posts, give each featured entry an `emoji` (1 to 8 code points, no ASCII letters, digits, whitespace, or Markdown punctuation) and a `hook` (about 10 words, written to `"you"` in Alex's voice, max 120 chars), and set top-level `slack_ask` (one plain ask with `"please"`, no `"!"`, max 160 chars). Pick `kind` from `new`, `improved`, or `fixed`. Set `ui_url` on every entry that has a live UI or tool (open and verify it in this run) alongside its PR in `sources`. Set `rank` (`1`, `2`, `3`) on the three best new tools in the batch: `rank` drives both the top `"Try these first"` card panel on the page and the lead order in the Slack post, so engineers see the best new tools first instead of whichever three merged last.
 5. **Build one isometric icon per entry.** Icons make each tool recognizable at a glance on the shared page (96 px in `"Try these first"`, 72 px in the dated log). Write an `icons.js` file next to `changelog.json` with one icon scene per entry (`opt: { icon: true }`, a block or two, signal tone on the main block, and one Lucide glyph from `GL`). Build and audit the icons at 72 px:
    ```bash
    node ops-console-scenes/scripts/build.mjs icons.js --icons --out <issue-dir>
@@ -48,7 +48,7 @@ Keep org names, vault paths, and artifact IDs in gitignored `curated.json`.
    - **First run** (no `newsletter.changelog.artifact_id`): upload with `config.artifacts.create_tool` using `config.artifacts.visibility_publish`, `config.artifacts.retention`, `config.artifacts.content_type`, and `config.newsletter.artifact_tags`. Store the returned ID and URL in `newsletter.changelog.artifact_id` and `newsletter.changelog.artifact_url`.
    - **Later runs:** call `config.artifacts.update_tool` on `newsletter.changelog.artifact_id` so the shared URL never changes.
 9. **Verify live and move the cursor.** Open or read back `newsletter.changelog.artifact_url` and confirm the new entries appear (wait for the new size if the artifact store lags up to a minute). Only after verification, set `newsletter.changelog.last_run` to `window_to` (the time evidence reads started, never the time the run ended, so changes landing mid-run are not missed).
-10. **Build the paste-ready Slack message.** After the live page verifies, run `desk/scripts/curator/render_changelog.py` for the batch window (`--slack-kind daily`, `--page-url` set to `newsletter.changelog.artifact_url`), and save the output next to the daily report note (for example `$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.slack.md`). Run `voice_check.py --register comms` on the saved message and fix any blocker or length warning. Print the message in your reply inside a fenced `markdown` block so Alex can copy and paste it into `config.newsletter.slack_channel`. Never send it to Slack.
+10. **Build the paste-ready Slack message.** After the live page verifies, run `desk/scripts/curator/render_changelog.py` for the batch window (`--slack-kind daily` with default `--slack-style sentence` unless Alex asks for `list`; weekly posts use `--slack-kind weekly --slack-style list`; `--page-url` set to `newsletter.changelog.artifact_url`), and save the output next to the daily report note (for example `$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.slack.md`). Run `voice_check.py --register comms` on the saved message and fix any blocker or length warning. Print the message in your reply inside a fenced `markdown` block so Alex can copy and paste it into `config.newsletter.slack_channel`. Never send it to Slack.
 
 ## 4. Schema (`changelog.json`)
 
@@ -60,6 +60,7 @@ Validated by `desk/scripts/curator/render_changelog.py` (tests in `desk/tests/cu
   "brand": "ops-orange",
   "updated": "2026-12-01",
   "feedback_url": "https://chat.acme.test/channels/dev-tools",
+  "slack_ask": "Can you try them this week and tell me what breaks please?",
   "icons": {
     "file": "icons.json",
     "css": "scene.css"
@@ -70,6 +71,8 @@ Validated by `desk/scripts/curator/render_changelog.py` (tests in `desk/tests/cu
       "date": "2026-12-01",
       "title": "One-command local sandbox",
       "summary": "Run acme dev up to start a seeded database and hot reload in under 90 seconds.",
+      "emoji": "🧪",
+      "hook": "start a seeded database and hot reload in one command",
       "kind": "new",
       "tag": "LOCAL DEV",
       "rank": 1,
@@ -84,7 +87,7 @@ Validated by `desk/scripts/curator/render_changelog.py` (tests in `desk/tests/cu
 }
 ```
 
-Required fields: `publication`, non-empty `entries`, and per entry: unique `id`, `date` (`YYYY-MM-DD` real calendar date), `title`, `summary`, `kind` (`new`, `improved`, or `fixed`), and `url` (`http://` or `https://`). Optional fields: `brand`, `updated` (`YYYY-MM-DD`), `feedback_url` (`http://` or `https://`), top-level `icons` (`{"file", "css"}`, relative paths inside the input file's directory), entry `tag`, entry `icon` (id in `icons.json`), entry `ui_url` (`http://` or `https://`, rendered as `"Open"` beside `sources`), entry `rank` (integer `>= 1`; orders Slack titles ascending before unranked entries while keeping the page newest first), and entry `sources` (`[{label, url}]`).
+Required fields: `publication`, non-empty `entries`, and per entry: unique `id`, `date` (`YYYY-MM-DD` real calendar date), `title`, `summary`, `kind` (`new`, `improved`, or `fixed`), and `url` (`http://` or `https://`). Optional fields: `brand`, `updated` (`YYYY-MM-DD`), `feedback_url` (`http://` or `https://`), `slack_ask` (max 160 chars; shown before `Full list:` in `list` style), top-level `icons` (`{"file", "css"}`, relative paths inside the input file's directory), entry `tag`, entry `icon` (id in `icons.json`), entry `emoji` (1 to 8 code points; no ASCII letters/digits, whitespace, backtick, or `< > [ ] ( ) * _ ~ | : @`), entry `hook` (max 120 chars; replaces the first-sentence hook in `list` style without changing case), entry `ui_url` (`http://` or `https://`, rendered as `"Open"` beside `sources`), entry `rank` (integer `>= 1`; orders Slack titles ascending before unranked entries while keeping the page newest first), and entry `sources` (`[{label, url}]`).
 
 Worked `icons.js` example for the entry above:
 
@@ -121,7 +124,7 @@ python3 desk/scripts/curator/render_changelog.py \
   --out-digest "$OBSIDIAN_VAULT/Reports/Newsletter/2026-11/digest.json"
 ```
 
-Build the paste-ready Slack message for a date window:
+Build the paste-ready Slack message for a date window (daily stays `sentence` unless Alex asks; weekly uses `--slack-style list`):
 
 ```bash
 python3 desk/scripts/curator/render_changelog.py \
@@ -133,7 +136,7 @@ python3 desk/scripts/curator/render_changelog.py \
   --out-slack "$OBSIDIAN_VAULT/Reports/Daily/2026-12-10.slack.md"
 ```
 
-Sample output (2 entries in the daily window):
+Sample daily output (2 entries, `--slack-style sentence`):
 
 ```markdown
 Shipped one-command local sandbox and shared remote build cache for Go and Node CI today. Changelog:
@@ -141,7 +144,34 @@ Shipped one-command local sandbox and shared remote build cache for Go and Node 
 https://hub.acme.test/_a/art_12345
 ```
 
-Expected exit codes: `0` on success, `2` on invalid JSON, schema violation, invalid `--slack-kind`, missing `--page-url` when required, or empty window (prints the error to stderr and writes no file).
+Build the weekly Slack post (`--slack-style list` writes up to 5 ranked-first bullets with links and requires `--page-url`):
+
+```bash
+python3 desk/scripts/curator/render_changelog.py \
+  --input "$OBSIDIAN_VAULT/Reports/Newsletter/changelog.json" \
+  --slack-since 2026-12-07 \
+  --slack-until 2026-12-11 \
+  --slack-kind weekly \
+  --slack-style list \
+  --page-url "https://hub.acme.test/_a/art_12345" \
+  --out-slack "$OBSIDIAN_VAULT/Reports/Daily/2026-12-11.weekly.slack.md"
+```
+
+Sample weekly output (`--slack-style list`):
+
+```markdown
+Hey all, this week we shipped:
+
+- 🧪 [One-command local sandbox](https://sandbox.acme.test/): start a seeded database and hot reload in one command
+
+Can you try them this week and tell me what breaks please?
+
+Full list:
+
+https://hub.acme.test/_a/art_12345
+```
+
+Expected exit codes: `0` on success, `2` on invalid JSON, schema violation, invalid `--slack-kind` or `--slack-style`, missing `--page-url` when required (always required for `--slack-style list`), or empty window (prints the error to stderr and writes no file).
 
 ## 6. What not to do
 
