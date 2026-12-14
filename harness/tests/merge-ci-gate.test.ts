@@ -382,3 +382,75 @@ test("pending check + mid Jev (0.5) warns with score; gh error falls back to CI 
   expect(rows[2]!.data).toMatchObject({ pr: 79, none: true, p: 0.5, decision: "unsure" })
   expect(verifyChain(db).ok).toBe(true)
 })
+
+// Rule: `--admin` bypasses branch protection, so a red or running check is a hard refuse. No Jev "unrelated" pass.
+function adminGh(checks: { name: string; state: string; bucket: string }[], mergeCalls: string[][]): Gh {
+  return (args) => {
+    if (args[0] === "pr" && args[1] === "checks") {
+      return { code: 1, stdout: JSON.stringify(checks.map((c) => ({ ...c, workflow: "CI" }))), stderr: "" }
+    }
+    if (args[0] === "pr" && args[1] === "view") {
+      return { code: 0, stdout: JSON.stringify({ title: "Docs typo fix", files: [{ path: "docs/a.md" }] }), stderr: "" }
+    }
+    mergeCalls.push(args)
+    return { code: 0, stdout: "Merged", stderr: "" }
+  }
+}
+
+test("--admin + failing or pending check refuses with --auto hint and check name, never calls Jev, never merges", async () => {
+  for (const check of [
+    { name: "integration", state: "FAILURE", bucket: "fail" },
+    { name: "e2e", state: "PENDING", bucket: "pending" },
+  ]) {
+    let judgeCalls = 0
+    let elicited = 0
+    const mergeCalls: string[][] = []
+    const out = await approveCommand(
+      makeElicitServer(() => {
+        elicited++
+      }),
+      db,
+      { session: "s1", command: "gh pr merge 929 -R o/r --squash --admin" },
+      adminGh([{ name: "lint", state: "SUCCESS", bucket: "pass" }, check], mergeCalls),
+      undefined,
+      async () => {
+        judgeCalls++
+        return { matters: { value: 0.0, source: "jev" } }
+      },
+    )
+    expect(out.ok).toBe(false)
+    expect(out.message).toContain("Refused")
+    expect(out.message).toContain("--auto")
+    expect(out.message).toContain(check.name)
+    expect(judgeCalls).toBe(0)
+    expect(elicited).toBe(0)
+    expect(mergeCalls).toHaveLength(0)
+  }
+})
+
+test("same failing check without --admin still goes to Jev and passes as 'unrelated'", async () => {
+  const mergeCalls: string[][] = []
+  const out = await approveCommand(
+    makeQuestionServer("claude-code"),
+    db,
+    { session: "s1", command: "gh pr merge 929 -R o/r --squash" },
+    adminGh([{ name: "integration", state: "FAILURE", bucket: "fail" }], mergeCalls),
+    undefined,
+    async () => ({ matters: { value: 0.1, source: "jev" } }),
+  )
+  expect(out.needs_question).toBe(true)
+  expect(out.questions![0]!.question).toContain("🟢 JEV: unrelated to this change (0.10)")
+})
+
+test("--admin + all checks green still proceeds", async () => {
+  let shown: string | null = null
+  const mergeCalls: string[][] = []
+  const out = await approveCommand(
+    makeElicitServer((m) => (shown = m)),
+    db,
+    { session: "s1", command: "gh pr merge 929 -R o/r --squash --admin" },
+    adminGh([{ name: "lint", state: "SUCCESS", bucket: "pass" }], mergeCalls),
+  )
+  expect(out.ok).toBe(true)
+  expect(shown!).toContain("🟢 CI: OK")
+})

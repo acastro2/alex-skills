@@ -1034,6 +1034,7 @@ async function checkMergeCi(
   run: Gh,
   runJudge: typeof judge,
   deleteBranch = false,
+  admin = false,
 ): Promise<CiGateResult> {
   const pr = Number.parseInt(prTarget, 10)
   const repoFlags = repo ? ["-R", repo] : []
@@ -1087,6 +1088,12 @@ async function checkMergeCi(
 
   const { failing, pending, workflows, none } = summarizeChecks(checks)
   const allNames = [...failing, ...pending]
+  if (admin && allNames.length > 0) {
+    const label = formatCheckNames(allNames)
+    const msg = `Refused: \`--admin\` cannot bypass failing or pending CI (${label}). Wait for green or use \`--auto\` without \`--admin\`.`
+    recordGate(db, session, "ci.gate", "refuse", { pr, repo, failing, pending, none, p: null, admin: true }, msg)
+    return { kind: "refuse", message: msg }
+  }
   const ciSummary = allNames.length > 0 ? `${allNames.length} red/running (${formatCheckNames(allNames)})` : "no checks ran"
   const ciStatusLine = allNames.length > 0 ? `🔴 CI: ${ciSummary}` : "🟡 CI: no checks ran"
   const meta = parsePrMeta(safeRunGh(repo, ["pr", "view", prTarget, ...repoFlags, "--json", "title,files"], run))
@@ -1673,7 +1680,7 @@ async function runApprovalGate(
       recordGate(db, session, "ci.gate", "unsure", { pr: null, repo, failing: [], pending: [], none: false, p: null, unknown: true })
       return { kind: "warn", statusLines: ["🟡 CI: state unknown", "🟡 JEV: unsure (n/a)"] }
     }
-    return checkMergeCi(db, session, resolved.repo, resolved.pr, run, runJudge, gh.flags.has("--delete-branch"))
+    return checkMergeCi(db, session, resolved.repo, resolved.pr, run, runJudge, gh.flags.has("--delete-branch"), gh.flags.has("--admin"))
   }
   if (args[0] === "pr" && gh?.prSubcmd === "review" && gh.flags.has("--approve")) {
     return checkPrApproval(db, session, repo, gh.prTarget, run, runJudge)

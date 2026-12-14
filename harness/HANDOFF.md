@@ -2,6 +2,13 @@
 
 Updated: 2026-12-11, `main` `82df46a` (PRs #41, #44), applied live as `764db831` (apply `01M9JXMF1M4ZQAF33AGR74Z9QN`)
 
+## 2026-12-14: `--admin` never bypasses red CI; `pr-stack` (`gate-admin-stack`)
+
+- **What changed:** `checkMergeCi()` in `harness/src/worktree/command.ts` refuses a `gh pr merge ... --admin` while any PR check is failing or pending. It decides without Jev, and the message names the checks and points to `--auto`. Without `--admin`, nothing changes. The new rule `pr-stack` (`harness/src/shell/prstack.ts`, wired once in `harness/src/policies/table.ts`, registered in `registry.ts`, mode enforce) denies `gh pr create` to `main` in `ChamberlainGroup-myQ-Shared/bt-hub` when the branch's units (`services/<x>`, `libs/<x>`, `apps/<x>`, `.sre/tf/<x>`, taken from `git diff origin/main...HEAD`) overlap an open PR to `main` that was updated in the last 72 h and whose head commit `HEAD` does not contain. The deny message gives the rebase and `--base` commands.
+- **Allowed:** `--base` set to another branch, the `stack-exempt` label, and any lookup failure, which fails open.
+- **Why:** 6 of 45 PRs checked merged with `--admin` over red CI. Agents opened competing PRs on the same service. The bt-hub twin is the CI check `hubctl ci stack-overlap` (bt-hub #2296).
+- **State:** Applied live as `d117705e` (apply `01M9TNSYYKC4999PCK0H1PE84Q`). This branch is stacked on #78 (`verify-runs-acceptance-on-docs`), because the applied tree includes it. Verify with `cd harness && bun test tests/merge-ci-gate.test.ts tests/sec-l03-push.test.ts`.
+
 ## 2026-12-14: verify runs acceptance commands on docs-only diffs (`verify-runs-acceptance-on-docs`)
 
 - **What changed:** `verify()` in `harness/src/proof/verify.ts` now takes the `docs only` green shortcut only when `!o.commands.length` (no acceptance commands given). When acceptance commands are given on a `.md`-only diff, `verify()` runs them and records their reruns instead of short-circuiting green.
