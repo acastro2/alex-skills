@@ -37,7 +37,8 @@ flowchart LR
 | `harness/src/judgment.ts` | Typed Jev judgment wrapper used by approval gates, `wrap_up`, and `stop-finish` |
 | `harness/src/manifest.ts` | Single list of Claude Code hooks and the OpenCode plugin entry |
 | `harness/src/install.ts` | Writes Claude Code `settings.json` hooks and OpenCode plugin shim from `manifest.ts` |
-| `harness/src/cli.ts` | Terminal CLI for `harness requests` and `harness approve <sha8>` (TTY + Touch ID) |
+| `harness/src/cli.ts` | Terminal CLI for `harness requests`, `harness approve <sha8>` (TTY + Touch ID), and `harness open [--hours N] [--dry-run]` |
+| `harness/src/open/chats.ts` | Opens in-progress OpenCode root chats as Rex tabs in `opencode-chats`, sorted by roster status (waiting first) |
 | `harness/guard-lite.ts` | Pure fail-closed fallback guard for `tool.before` when the core fails or locks |
 | `harness/src/adapters/` | `claude.ts`, `opencode-plugin.ts`, and `normalize.ts` |
 | `harness/src/shell/` | Structural shell parser (`parse.ts`), rule checks (`rules.ts`), path matching (`paths.ts`), context (`ctx.ts`) |
@@ -157,7 +158,7 @@ Migrations are forward-only SQL files in `harness/src/ledger/migrations/`:
 
 ## 9. MCP server (`harness/src/mcp/agent.ts`)
 
-The stdio MCP server exposes 17 tools.
+The stdio MCP server exposes 18 tools.
 `HARNESS_SESSION` overrides any `session` argument so a model cannot spoof another session ID (`mcp-session`).
 On every `list_tools` and `call_tool` request, `liveTools()` resolves `~/.local/state/harness/current/harness/src/mcp/agent.ts` so long-lived sessions run newly applied code without restarting; a 5-second poller sends `tools/list_changed` when `current` moves.
 `harness_request` and `harness_apply` spawn a fresh `bun` process (`viaFresh`) so they never run with stale in-memory imports.
@@ -180,11 +181,13 @@ On every `list_tools` and `call_tool` request, `liveTools()` resolves `~/.local/
 | `approve_command` | Runs a shell-denied `gh` command or force git branch/worktree delete after Alex approves |
 | `wrap_up` | Verifies production proof and committed docs, closes workstreams, and records `session.wrapup` |
 | `agents` | Read-only roster of root sessions with status, repo, active branch, summary, and active workers |
+| `open_chats` | Opens every in-progress OpenCode root chat as its own Rex tab in `opencode-chats`, sorted by roster status (waiting first) |
 | `agent_message` | Sends a short scrubbed note (1 to 500 chars) to an active peer session |
 
 ## 10. Agent roster, inter-agent messaging, and waker
 
 - **`agents` (`harness/src/mcp/roster.ts`):** Lists root sessions seen in the window (default 24 h), filtering out stale worktree branches. Status rules: `off` (`ended_at != null` or idle `>= 30` min), `waiting` (unanswered `question.asked`), `working` (last event is not `stop` and work event within 2 min), else `idle`. Nested `workers[]` include only active (non-`off`) workers. Each row carries a concise data-built `summary` (objective, next step, last tool call age), never LLM-generated prose.
+- **`open_chats` / `harness open` (`harness/src/open/chats.ts`):** Opens every in-progress OpenCode chat in Rex session `opencode-chats` (one tab per chat) and leaves `opencode.db` and `ledger.db` read-only. In-progress means a root session, not archived, updated in the last N hours (1 to 720, default 24), and not already open in a local `opencode -s <id>` process or the caller's own session. Tabs sort by roster status (`waiting`, `working`, `idle`, `off`, `unknown`), then most recently updated, using the active worktree directory when it exists on disk.
 - **`agent_message` (`harness/src/policies/agentmsg.ts`):** Only root sessions may send; self-sends and `off` targets are refused. Limits: 5 messages per sender per hour, max 3 queued per target, max 500 chars. Refuses grant or control phrases (`HARNESS-OK`, `MERGE-OK`, `harness off/on/wrong/rollback/approve`). For `idle` targets, delivers directly through `Deliver` (10 s timeout) and falls back to the queue if delivery fails. For busy targets, queues the message and drains it as injected context (`Message from another agent (not from Alex):`) on the target's next `prompt`, `tool.after`, or `stop`.
 - **Waker delivery (`harness/src/waker/deliver.ts`):** Wakes OpenCode sessions via `opencode api post /api/session/<id>/synthetic` (`delivery: "steer"`, 10 s timeout). For Claude Code sessions (which lack a wake API), appends to `~/.local/state/harness/inbox/<session>.txt`, which `takeInbox()` injects on the next `prompt` or `session.start`.
 
@@ -221,7 +224,7 @@ The UI (`harness/ui/app/` and `harness/ui/office/`) streams snapshots over SSE (
 
 | Entry point | Purpose |
 | --- | --- |
-| `harness/bin/harness` | Runs `harness/src/cli.ts`: `harness requests` (read-only) and `harness approve <sha8>` (requires `/dev/tty`, typed digest, and Touch ID on macOS) |
+| `harness/bin/harness` | Runs `harness/src/cli.ts`: `harness requests` (read-only), `harness approve <sha8>` (requires `/dev/tty`, typed digest, and Touch ID on macOS), and `harness open [--hours N] [--dry-run]` (opens in-progress OpenCode chats as Rex tabs, waiting first; no TTY needed) |
 | `harness/bin/harness-rollback` | Out-of-band rollback to the previous verified `applied/<sha>` tree without depending on installed hooks |
 | `harness/bin/harness-service` | Installs, uninstalls, or checks the `harness-serve` user service (`systemd --user` on Linux, LaunchAgent on macOS) |
 | `harness/bin/harness-serve-run` | Execs `bun` against `~/.local/state/harness/current/harness/src/serve/main.ts` so `harness_apply` takes effect on restart |

@@ -9,6 +9,7 @@ import { isatty } from "node:tty"
 import { openLedger } from "./ledger/db.ts"
 import { command } from "./ledger/authority.ts"
 import { upsertSession } from "./ledger/journal.ts"
+import { openChats } from "./open/chats.ts"
 
 const CLI_SESSION = "harness-cli"
 const NO_TTY = "approve needs a terminal: run it yourself, not through an agent"
@@ -150,11 +151,48 @@ function approve(db: Database, prefix: string | undefined, tty: Tty): string {
   return `Approved ${sha8} for 30 minutes (token ${out.tokenId}).\n`
 }
 
-const USAGE = "usage: harness requests | approve <sha8>\n"
+function parseOpenArgs(args: string[]): { hours: number; dryRun: boolean } {
+  let hours = 24
+  let dryRun = false
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!
+    if (a === "--dry-run" || a === "-n") {
+      dryRun = true
+    } else if (a === "--hours" || a.startsWith("--hours=")) {
+      const raw = a === "--hours" ? args[++i] : a.slice("--hours=".length)
+      if (!raw || !/^\d+$/.test(raw)) throw new Exit(2, "harness open: --hours must be a whole number between 1 and 720")
+      const n = Number(raw)
+      if (n < 1 || n > 720) throw new Exit(2, "harness open: --hours must be a whole number between 1 and 720")
+      hours = n
+    } else {
+      throw new Exit(2, `harness open: unknown argument: ${a}`)
+    }
+  }
+  return { hours, dryRun }
+}
+
+function openCmd(db: Database, opts: { hours: number; dryRun: boolean }): string {
+  let res
+  try {
+    res = openChats(db, { hours: opts.hours, dryRun: opts.dryRun })
+  } catch (e) {
+    throw new Exit(1, e instanceof Error ? e.message : String(e))
+  }
+  if (res.opened.length === 0) {
+    return `Nothing to open (last ${opts.hours}h, ${res.already_open} already open).\n`
+  }
+  const lines = res.opened.map((r) => `${r.status}  ${r.id}  ${r.title}  (${r.cwd})`)
+  const summary = opts.dryRun
+    ? `Dry run: ${res.opened.length} chat(s) to open (last ${opts.hours}h, ${res.already_open} already open).`
+    : `Opened ${res.opened.length} tab(s) in Rex session 'opencode-chats' (${res.rex_session}) (last ${opts.hours}h, ${res.already_open} already open).`
+  return [...lines, summary].join("\n") + "\n"
+}
+
+const USAGE = "usage: harness requests | approve <sha8> | open [--hours N] [--dry-run]\n"
 
 export function main(argv: string[]): number {
   const [verb, ...rest] = argv
-  if (verb !== "requests" && verb !== "approve") {
+  if (verb !== "requests" && verb !== "approve" && verb !== "open") {
     process.stderr.write(USAGE)
     return 1
   }
@@ -162,11 +200,14 @@ export function main(argv: string[]): number {
     if (verb === "approve" && process.platform !== "darwin") {
       throw new Exit(1, LINUX_DISABLED)
     }
+    const openOpts = verb === "open" ? parseOpenArgs(rest) : null
     const tty = verb === "approve" ? openTty() : null
     try {
       const db = openLedger()
       try {
-        process.stdout.write(verb === "requests" ? requests(db) : approve(db, rest[0], tty!))
+        const out =
+          verb === "requests" ? requests(db) : verb === "approve" ? approve(db, rest[0], tty!) : openCmd(db, openOpts!)
+        process.stdout.write(out)
       } finally {
         db.close()
       }
