@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Render a rolling engineering changelog page in Ops Console HTML and build
-a monthly newsletter digest input for render_newsletter.py.
+"""Render a rolling engineering changelog page in Ops Console HTML, build a
+monthly newsletter digest input for render_newsletter.py, and build a
+paste-ready Slack channel message.
 
   render_changelog.py --input changelog.json --out page.html
   render_changelog.py --input changelog.json --digest-since YYYY-MM-DD \
       [--digest-until YYYY-MM-DD] --out-digest digest.json
+  render_changelog.py --input changelog.json --slack-since YYYY-MM-DD \
+      [--slack-until YYYY-MM-DD] [--slack-kind daily|weekly] \
+      [--page-url URL] --out-slack msg.md
 
 Exit 0 on success, 2 on invalid input, JSON, or CLI usage.
 """
@@ -13,6 +17,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -530,15 +535,110 @@ def digest(data: dict, since: str, until: str | None = None) -> dict:
     return result
 
 
+MASS_MENTION_RE = re.compile(r"@(channel|here|everyone)", re.IGNORECASE)
+WHITESPACE_RE = re.compile(r"\s+")
+
+
+def _neutralize_mentions(text: str) -> str:
+    # Insert U+200B so Slack cannot broadcast mass mentions from pasted text.
+    text = MASS_MENTION_RE.sub(lambda match: f"@\u200b{match.group(1)}", text)
+    return text.replace("<!", "<\u200b!")
+
+
+def _sanitize_slack_title(title: str) -> str:
+    collapsed = WHITESPACE_RE.sub(" ", title).strip()
+    neutralized = _neutralize_mentions(collapsed)
+    if neutralized and not (len(neutralized) >= 2 and neutralized[1].isupper()):
+        neutralized = neutralized[0].lower() + neutralized[1:]
+    return neutralized
+
+
+def _sanitize_slack_url(url: str) -> str:
+    clean = WHITESPACE_RE.sub("%20", url.strip())
+    return _neutralize_mentions(clean)
+
+
+def slack(
+    data: dict,
+    since: str,
+    until: str | None = None,
+    kind: str = "daily",
+    page_url: str | None = None,
+) -> str:
+    """Build a short paste-ready Slack channel message in Alex's voice."""
+    clean = _validate_data(data)
+    since_iso = _validate_iso_date(since, "slack", "since")
+    until_iso = _validate_iso_date(until, "slack", "until") if until is not None else None
+    if kind not in ("daily", "weekly"):
+        raise ChangelogError(f"slack: 'kind' must be 'daily' or 'weekly', got {kind!r}")
+
+    try:
+        validated_page_url = _opt_url({"page_url": page_url}, "page_url", "slack")
+    except NewsletterError as exc:
+        raise ChangelogError(str(exc)) from exc
+
+    in_window = [
+        entry
+        for entry in clean["entries"]
+        if entry["date"] >= since_iso and (until_iso is None or entry["date"] <= until_iso)
+    ]
+    if not in_window:
+        end_label = until_iso or "latest"
+        raise ChangelogError(f"slack: no entries in window {since_iso}..{end_label}")
+
+    if not (kind == "daily" and len(in_window) == 1) and not validated_page_url:
+        raise ChangelogError("slack: 'page_url' is required except for daily with 1 entry")
+
+    titles = [_sanitize_slack_title(entry["title"]) for entry in in_window]
+    count = len(titles)
+
+    if kind == "daily":
+        if count == 1:
+            lead = f"Shipped {titles[0]}:"
+            link = _sanitize_slack_url(in_window[0]["url"])
+        elif count == 2:
+            lead = f"Shipped {titles[0]} and {titles[1]} today. Changelog:"
+            link = _sanitize_slack_url(validated_page_url)
+        elif count == 3:
+            lead = f"Shipped {titles[0]}, {titles[1]} and {titles[2]} today. Changelog:"
+            link = _sanitize_slack_url(validated_page_url)
+        else:
+            lead = f"Shipped {titles[0]}, {titles[1]} and {count - 2} more today. Changelog:"
+            link = _sanitize_slack_url(validated_page_url)
+    else:
+        if count == 1:
+            items = titles[0]
+        elif count == 2:
+            items = f"{titles[0]} and {titles[1]}"
+        elif count == 3:
+            items = f"{titles[0]}, {titles[1]} and {titles[2]}"
+        else:
+            items = f"{titles[0]}, {titles[1]} and {titles[2]}, plus {count - 3} more"
+        lead = f"Hey all, this week we shipped {items}. Full list:"
+        link = _sanitize_slack_url(validated_page_url)
+
+    return f"{lead.rstrip()}\n\n{link.rstrip()}\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Render a rolling changelog HTML page or build a newsletter digest JSON."
+        description="Render a rolling changelog HTML page, newsletter digest JSON, or Slack message."
     )
     parser.add_argument("--input", required=True, help="Path to changelog.json")
     parser.add_argument("--out", help="Path to write rendered HTML page")
     parser.add_argument("--digest-since", help="Window start date (YYYY-MM-DD) for newsletter digest")
     parser.add_argument("--digest-until", help="Optional window end date (YYYY-MM-DD) for digest")
     parser.add_argument("--out-digest", help="Path to write newsletter digest JSON")
+    parser.add_argument("--slack-since", help="Window start date (YYYY-MM-DD) for Slack message")
+    parser.add_argument("--slack-until", help="Optional window end date (YYYY-MM-DD) for Slack message")
+    parser.add_argument(
+        "--slack-kind",
+        choices=("daily", "weekly"),
+        default="daily",
+        help="Slack message kind: daily or weekly (default: daily)",
+    )
+    parser.add_argument("--page-url", help="Shared changelog URL for Slack message")
+    parser.add_argument("--out-slack", help="Path to write paste-ready Slack message")
 
     try:
         args = parser.parse_args(argv)
@@ -547,11 +647,18 @@ def main(argv: list[str] | None = None) -> int:
 
     want_render = bool(args.out)
     want_digest = bool(args.digest_since or args.out_digest)
-    if not want_render and not want_digest:
-        print("error: pass --out or --digest-since with --out-digest", file=sys.stderr)
+    want_slack = bool(args.slack_since or args.slack_until or args.page_url or args.out_slack)
+    if not want_render and not want_digest and not want_slack:
+        print(
+            "error: pass --out, --digest-since with --out-digest, or --slack-since with --out-slack",
+            file=sys.stderr,
+        )
         return 2
     if want_digest and (not args.digest_since or not args.out_digest):
         print("error: --digest-since and --out-digest must be provided together", file=sys.stderr)
+        return 2
+    if want_slack and (not args.slack_since or not args.out_slack):
+        print("error: --slack-since and --out-slack must be provided together", file=sys.stderr)
         return 2
 
     try:
@@ -559,6 +666,11 @@ def main(argv: list[str] | None = None) -> int:
         data = json.loads(raw_text)
         html_out = render(data) if want_render else None
         digest_out = digest(data, args.digest_since, args.digest_until) if want_digest else None
+        slack_out = (
+            slack(data, args.slack_since, args.slack_until, args.slack_kind, args.page_url)
+            if want_slack
+            else None
+        )
     except (OSError, ValueError, ChangelogError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -572,6 +684,12 @@ def main(argv: list[str] | None = None) -> int:
         digest_path = Path(args.out_digest)
         digest_path.parent.mkdir(parents=True, exist_ok=True)
         digest_path.write_text(json.dumps(digest_out, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    if slack_out is not None and args.out_slack:
+        slack_path = Path(args.out_slack)
+        slack_path.parent.mkdir(parents=True, exist_ok=True)
+        slack_path.write_text(slack_out, encoding="utf-8")
+        sys.stdout.write(slack_out)
 
     return 0
 

@@ -58,7 +58,7 @@ Run [pm-wiki-pass.md](pm-wiki-pass.md) only on pages in `config.wiki.pages` whos
 
 Use the same gate and groups as `pm-board.md`: R F W B P order, grouped into Needs you, Check the words, and Routine. In Team mode, Alex answers through the `question` tool with one question per group. Cap lines at `review.daily_max_lines` (default 8), while Routine stays exempt as one answer.
 
-**Rolling changelog step:** if shipped evidence in the window produces one or more changelog candidates that pass the hard gates in [pm-changelog.md](pm-changelog.md), add **ONE** changelog question to this same review (it counts as one line toward `review.daily_max_lines`). On Alex's yes, run the append, render, in-place artifact update, live verification, and cursor update steps from [pm-changelog.md](pm-changelog.md). This keeps the shared changelog page current daily with no extra command.
+**Rolling changelog step:** if shipped evidence in the window produces one or more changelog candidates that pass the hard gates in [pm-changelog.md](pm-changelog.md), add **ONE** changelog question to this same review (it counts as one line toward `review.daily_max_lines`). On Alex's yes, run the append, render, in-place artifact update, live verification, cursor update, and Slack message steps from [pm-changelog.md](pm-changelog.md). Verify the Slack message with `voice_check.py --register comms` (fixing any blocker or length warning), store it in the `## Slack` section of the daily report note, and show the exact same message in the final reply inside a fenced `markdown` block for Alex to paste into `config.newsletter.slack_channel` (never send it to Slack). This keeps the shared changelog page current daily with no extra command.
 
 Overflow rolls to `open_items`, as today. Mark each entry either `rolled` (never shown to Alex) or `asked: <date>` (shown, and he skipped it), because re-asking a skipped line the same week is noise while a rolled line never asked must not be lost.
 
@@ -105,6 +105,9 @@ Seen daily, not acted on. Weekly checks each source live before it writes a line
 - New-initiative candidates: <candidate> · <evidence>
 - Forum signals: <signal>
 - Connections leads: <lead>
+
+## Slack
+Paste-ready message when changelog entries were added today (verified with `voice_check.py --register comms`; shown in the final reply inside a fenced markdown block).
 ```
 
 ## 8. Ledger and the weekly run
