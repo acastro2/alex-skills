@@ -897,6 +897,12 @@ function parseChecks(r: { code: number; stdout: string; stderr: string }): RawCh
   return null
 }
 
+// Red CI is the agent's job, not Alex's: refuse before Jev or a question (Alex 2026-12-15).
+// Pending checks are not refused: --auto and the merge queue wait for them.
+function redCiMessage(pr: number, failing: string[]): string {
+  return `Refused: CI is red on PR #${pr} (${formatCheckNames(failing)}). Fix CI, do not ask Alex: read the failing log (\`gh run view <run-id> --log-failed\`), fix the code or rerun a flake once (\`gh run rerun <run-id> --failed\`), and ask again when \`gh pr checks\` shows no failing check.`
+}
+
 function summarizeChecks(checks: RawCheck[]) {
   const failing: string[] = []
   const pending: string[] = []
@@ -1092,6 +1098,11 @@ async function checkMergeCi(
     const label = formatCheckNames(allNames)
     const msg = `Refused: \`--admin\` cannot bypass failing or pending CI (${label}). Wait for green or use \`--auto\` without \`--admin\`.`
     recordGate(db, session, "ci.gate", "refuse", { pr, repo, failing, pending, none, p: null, admin: true }, msg)
+    return { kind: "refuse", message: msg }
+  }
+  if (failing.length > 0) {
+    const msg = redCiMessage(pr, failing)
+    recordGate(db, session, "ci.gate", "refuse", { pr, repo, failing, pending, none, p: null, red: true }, msg)
     return { kind: "refuse", message: msg }
   }
   const ciSummary = allNames.length > 0 ? `${allNames.length} red/running (${formatCheckNames(allNames)})` : "no checks ran"
@@ -1646,6 +1657,11 @@ async function checkPrApproval(
         : none
           ? "🟡 CI: no checks ran"
           : "🟢 CI: OK"
+  if (failing.length > 0) {
+    const msg = redCiMessage(pr, failing)
+    recordGate(db, session, "review.gate", "refuse", { pr, repo: resolved.repo, failing, pending, none, p: null, red: true }, msg)
+    return { kind: "refuse", message: msg }
+  }
   if (!meta) {
     recordGate(db, session, "review.gate", "unsure", { pr, repo: resolved.repo, failing, pending, none, p: null, unknown: true })
     return { kind: "warn", statusLines: [ciStatusLine, "🟡 JEV: unsure (n/a)"] }

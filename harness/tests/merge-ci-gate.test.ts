@@ -106,7 +106,7 @@ test("all-green checks (pass/skipping) proceed unchanged with no CI line, no Jev
   expect(verifyChain(db).ok).toBe(true)
 })
 
-test("failing check + Jev 0.9 refuses before question/elicit, never runs gh merge, and journals ci.gate", async () => {
+test("red CI refuses before Jev, question or elicit, never runs gh merge, and journals ci.gate", async () => {
   let elicited = 0
   const mergeCalls: string[][] = []
   let seenQuestionId = ""
@@ -157,10 +157,8 @@ test("failing check + Jev 0.9 refuses before question/elicit, never runs gh merg
   expect(qOut.ok).toBe(false)
   expect(qOut.needs_question).toBeUndefined()
   expect(qOut.questions).toBeUndefined()
-  expect(qOut.message).toStartWith("Refused: CI ")
-  expect(qOut.message).toContain("integration")
-  expect(qOut.message).toContain("smoke")
-  expect(qOut.message).toContain("0.90")
+  expect(qOut.message).toStartWith("Refused: CI is red on PR #929 (integration, smoke)")
+  expect(qOut.message).toContain("Fix CI, do not ask Alex")
   expect(mergeCalls).toHaveLength(0)
   expect((db.query("select count(*) as n from journal where event = 'grant.offer'").get() as { n: number }).n).toBe(0)
 
@@ -179,23 +177,21 @@ test("failing check + Jev 0.9 refuses before question/elicit, never runs gh merg
   expect(elicited).toBe(0)
   expect(mergeCalls).toHaveLength(0)
 
-  expect(seenQuestionId).toBe("matters")
-  expect(seenOpts).toEqual({ timeoutMs: 3000, failFast: true })
-  const parsedState = JSON.parse(seenState)
-  expect(parsedState.title).toBe("Update auth middleware")
-  expect(parsedState.failing).toEqual(["integration", "smoke"])
-  expect(parsedState.files).toEqual(["src/auth.ts", "src/routes.ts"])
+  // Red CI never reaches Jev: there is nothing to judge.
+  expect(seenQuestionId).toBe("")
+  expect(seenOpts).toBeUndefined()
+  expect(seenState).toBe("")
 
   const rows = ciGateRows()
   expect(rows).toHaveLength(2)
   expect(rows[0]).toEqual({
     outcome: "deny",
-    data: { pr: 929, repo: "o/r", failing: ["integration", "smoke"], pending: [], none: false, p: 0.9, decision: "refuse" },
+    data: { pr: 929, repo: "o/r", failing: ["integration", "smoke"], pending: [], none: false, p: null, red: true, decision: "refuse" },
   })
   expect(verifyChain(db).ok).toBe(true)
 })
 
-test("failing checks + Jev 0.1 proceeds to question with 'unrelated', caps names at 5 and files at 60", async () => {
+test("pending checks + Jev 0.1 proceeds to question with 'unrelated', caps names at 5 and files at 60", async () => {
   let seenState = ""
   const fakeJudge: typeof judge = async (_qs, summary) => {
     seenState = summary
@@ -206,10 +202,10 @@ test("failing checks + Jev 0.1 proceeds to question with 'unrelated', caps names
       return {
         code: 1,
         stdout: JSON.stringify([
-          { name: "c1", state: "FAILURE", bucket: "fail", workflow: "CI" },
-          { name: "c2", state: "FAILURE", bucket: "fail", workflow: "CI" },
-          { name: "c3", state: "FAILURE", bucket: "fail", workflow: "CI" },
-          { name: "c4", state: "FAILURE", bucket: "fail", workflow: "CI" },
+          { name: "c1", state: "PENDING", bucket: "pending", workflow: "CI" },
+          { name: "c2", state: "PENDING", bucket: "pending", workflow: "CI" },
+          { name: "c3", state: "PENDING", bucket: "pending", workflow: "CI" },
+          { name: "c4", state: "PENDING", bucket: "pending", workflow: "CI" },
           { name: "c5", state: "PENDING", bucket: "pending", workflow: "CI" },
           { name: "c6-overflow", state: "PENDING", bucket: "pending", workflow: "CI" },
         ]),
@@ -250,8 +246,8 @@ test("failing checks + Jev 0.1 proceeds to question with 'unrelated', caps names
   expect(rows[0]!.data).toMatchObject({
     pr: 1095,
     repo: "o/r",
-    failing: ["c1", "c2", "c3", "c4"],
-    pending: ["c5", "c6-overflow"],
+    failing: [],
+    pending: ["c1", "c2", "c3", "c4", "c5", "c6-overflow"],
     none: false,
     p: 0.1,
     decision: "unrelated",
@@ -428,18 +424,36 @@ test("--admin + failing or pending check refuses with --auto hint and check name
   }
 })
 
-test("same failing check without --admin still goes to Jev and passes as 'unrelated'", async () => {
+test("same failing check without --admin is refused as red CI and never calls Jev; a pending check still goes to Jev", async () => {
   const mergeCalls: string[][] = []
-  const out = await approveCommand(
+  let judgeCalls = 0
+  const red = await approveCommand(
     makeQuestionServer("claude-code"),
     db,
     { session: "s1", command: "gh pr merge 929 -R o/r --squash" },
     adminGh([{ name: "integration", state: "FAILURE", bucket: "fail" }], mergeCalls),
     undefined,
+    async () => {
+      judgeCalls++
+      return { matters: { value: 0.1, source: "jev" } }
+    },
+  )
+  expect(red.ok).toBe(false)
+  expect(red.needs_question).toBeUndefined()
+  expect(red.message).toStartWith("Refused: CI is red on PR #929 (integration)")
+  expect(judgeCalls).toBe(0)
+  expect(mergeCalls).toHaveLength(0)
+
+  const pending = await approveCommand(
+    makeQuestionServer("claude-code"),
+    db,
+    { session: "s1", command: "gh pr merge 929 -R o/r --squash --auto" },
+    adminGh([{ name: "e2e", state: "PENDING", bucket: "pending" }], mergeCalls),
+    undefined,
     async () => ({ matters: { value: 0.1, source: "jev" } }),
   )
-  expect(out.needs_question).toBe(true)
-  expect(out.questions![0]!.question).toContain("🟢 JEV: unrelated to this change (0.10)")
+  expect(pending.needs_question).toBe(true)
+  expect(pending.questions![0]!.question).toContain("🟢 JEV: unrelated to this change (0.10)")
 })
 
 test("--admin + all checks green still proceeds", async () => {

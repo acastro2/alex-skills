@@ -60,7 +60,7 @@ test("merge by PR URL extracts repo and PR number, runs CI gate, and refuses at 
     if (args[0] === "pr" && args[1] === "checks") {
       return {
         code: 1,
-        stdout: JSON.stringify([{ name: "test", state: "FAILURE", bucket: "fail", workflow: "CI" }]),
+        stdout: JSON.stringify([{ name: "test", state: "PENDING", bucket: "pending", workflow: "CI" }]),
         stderr: "",
       }
     }
@@ -106,7 +106,7 @@ test("merge by branch name and no target resolve PR via gh pr view, refuse at 0.
     if (args[0] === "pr" && args[1] === "checks") {
       return {
         code: 1,
-        stdout: JSON.stringify([{ name: "unit", state: "FAILURE", bucket: "fail", workflow: "CI" }]),
+        stdout: JSON.stringify([{ name: "unit", state: "PENDING", bucket: "pending", workflow: "CI" }]),
         stderr: "",
       }
     }
@@ -445,7 +445,7 @@ test("PR approval refuses at 0.9, warns at 0.5, and journals review.gate", async
     if (args[0] === "pr" && args[1] === "checks") {
       return {
         code: 1,
-        stdout: JSON.stringify([{ name: "secret-scan", state: "FAILURE", bucket: "fail", workflow: "Security" }]),
+        stdout: JSON.stringify([{ name: "secret-scan", state: "PENDING", bucket: "pending", workflow: "Security" }]),
         stderr: "",
       }
     }
@@ -472,7 +472,7 @@ test("PR approval refuses at 0.9, warns at 0.5, and journals review.gate", async
   const parsed = JSON.parse(seenState)
   expect(parsed.title).toBe("Update README typo")
   expect(parsed.files).toEqual(["README.md", ".env.prod"])
-  expect(parsed.failing).toEqual(["secret-scan"])
+  expect(parsed.pending).toEqual(["secret-scan"])
 
   // Warn at 0.5 (also test -a short flag + PR URL)
   const warnOut = await approveCommand(
@@ -502,7 +502,7 @@ test("gate factors render sorted Why line on unsure and refuse and journal facto
     if (args[0] === "pr" && args[1] === "checks") {
       return {
         code: 1,
-        stdout: JSON.stringify([{ name: "prod-plan", state: "FAILURE", bucket: "fail", workflow: "Deploy" }]),
+        stdout: JSON.stringify([{ name: "prod-plan", state: "PENDING", bucket: "pending", workflow: "Deploy" }]),
         stderr: "",
       }
     }
@@ -1214,4 +1214,35 @@ test("Given a pull request run, when approving, then Jev judges only that PR eve
   expect(needsQuestion).toBe(true)
   expect(state).toMatchObject({ pr: 88, title: "Rotate DNS record", files: ["infra/dns.tf"] })
   expect([...prsInState(state).keys()].filter((n) => n !== 88)).toEqual([])
+})
+
+test("PR approval with red CI is refused before Jev and the question, and journals review.gate", async () => {
+  let judgeCalls = 0
+  const fakeGh: Gh = (args) => {
+    if (args[0] === "pr" && args[1] === "view") {
+      return { code: 0, stdout: JSON.stringify({ title: "Fix journeys", files: [{ path: "a.ts" }] }), stderr: "" }
+    }
+    if (args[0] === "pr" && args[1] === "checks") {
+      return { code: 1, stdout: JSON.stringify([{ name: "GUI / E2E (13/16)", state: "FAILURE", bucket: "fail", workflow: "GUI" }]), stderr: "" }
+    }
+    return { code: 0, stdout: "", stderr: "" }
+  }
+  const out = await approveCommand(
+    makeQuestionServer("opencode"),
+    db,
+    { session: "s1", command: "gh pr review 42 -R acme/app --approve" },
+    fakeGh,
+    undefined,
+    async () => {
+      judgeCalls++
+      return { matters: { value: 0.1, source: "jev" } }
+    },
+  )
+  expect(out.ok).toBe(false)
+  expect(out.needs_question).toBeUndefined()
+  expect(out.message).toStartWith("Refused: CI is red on PR #42 (GUI / E2E (13/16))")
+  expect(judgeCalls).toBe(0)
+  const row = db.query("select outcome, data_json from journal where event = 'review.gate' order by seq desc limit 1").get() as { outcome: string; data_json: string }
+  expect(row.outcome).toBe("deny")
+  expect(JSON.parse(row.data_json)).toMatchObject({ pr: 42, failing: ["GUI / E2E (13/16)"], red: true, decision: "refuse" })
 })
