@@ -41,7 +41,7 @@ const STATUS_RANK: Record<ChatStatus, number> = { waiting: 0, working: 1, idle: 
 const DONE_THRESHOLD = 0.80
 const JEV_CONCURRENCY = 6
 const DONE_Q =
-  "Is this chat's work finished: the assistant's last message reports the asked work as done, shipped or answered, with no open question, no pending step, no next step it said it would do, and nothing waiting on Alex?"
+  "Is this chat's work finished: the assistant's last message reports the asked work as done, shipped or answered, with no open question, no pending step, no next step it said it would do, and nothing waiting on Alex? wrapped_up_after_last_prompt=true means the agent formally closed the task. Out-of-scope follow-ups listed as Later or Open for another time are not pending work; a direct question or a step it says it will do next is."
 
 // Same style as ~/.config/opencode/rex-opencode-tab-label: keep a leading emoji
 // (the title agent adds one), then 3 lowercase hyphen words, at most 30 chars.
@@ -152,6 +152,13 @@ function readLastUserText(ocDb: Database, sessionId: string): string {
   }
 }
 
+// Keep the head (a wrap-up headline or summary) and the tail (a final ask), not the tail alone.
+function headTail(t: string, max: number): string {
+  if (t.length <= max) return t
+  const half = Math.floor((max - 5) / 2)
+  return `${t.slice(0, half)} ... ${t.slice(-half)}`
+}
+
 function readLastAssistantText(ocDb: Database, sessionId: string): string {
   try {
     const rows = ocDb
@@ -159,7 +166,7 @@ function readLastAssistantText(ocDb: Database, sessionId: string): string {
       .all(sessionId) as { data: unknown }[]
     for (const r of rows) {
       const t = extractText(r.data).trim()
-      if (t) return t.slice(-1500)
+      if (t) return headTail(t, 1500)
     }
     return ""
   } catch {
@@ -198,7 +205,7 @@ function buildDoneEvidence(
   const json = JSON.stringify(evidence)
   if (json.length < 4000) return json
   evidence.last_user = lastUser.slice(0, 300)
-  evidence.last_assistant = lastAssistant.slice(-800)
+  evidence.last_assistant = headTail(lastAssistant, 800)
   return JSON.stringify(evidence)
 }
 
