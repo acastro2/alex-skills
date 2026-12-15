@@ -1034,6 +1034,57 @@ def slack(
     return f"{lead.rstrip()}\n\n{link.rstrip()}\n"
 
 
+def teams(
+    data: dict,
+    since: str,
+    until: str | None = None,
+    kind: str = "daily",
+    page_url: str | None = None,
+) -> str:
+    """Build a plain-text paste-ready Teams channel message (no Markdown links or backticks)."""
+    clean = _validate_data(data)
+    since_iso = _validate_iso_date(since, "teams", "since")
+    until_iso = _validate_iso_date(until, "teams", "until") if until is not None else None
+    if kind not in ("daily", "weekly"):
+        raise ChangelogError(f"teams: 'kind' must be 'daily' or 'weekly', got {kind!r}")
+
+    try:
+        validated_page_url = _opt_url({"page_url": page_url}, "page_url", "teams")
+    except NewsletterError as exc:
+        raise ChangelogError(str(exc)) from exc
+    if not validated_page_url:
+        raise ChangelogError("teams: 'page_url' is required")
+
+    in_window = [
+        entry
+        for entry in clean["entries"]
+        if entry["date"] >= since_iso and (until_iso is None or entry["date"] <= until_iso)
+    ]
+    if not in_window:
+        end_label = until_iso or "latest"
+        raise ChangelogError(f"teams: no entries in window {since_iso}..{end_label}")
+
+    in_window = sorted(in_window, key=lambda item: (item["rank"] is None, item["rank"] or 0))
+    header = "Hey all, this week we shipped:" if kind == "weekly" else "Hey all, today we shipped:"
+    bullets: list[str] = []
+    for entry in in_window[:5]:
+        prefix = f"• {entry['emoji']} " if entry["emoji"] else "• "
+        title_txt = _format_slack_list_title(entry["title"]).replace("`", "")
+        url_txt = _sanitize_slack_url(entry["ui_url"] or entry["url"]).rstrip()
+        hook = (entry["hook"] if entry["hook"] is not None else _format_slack_hook(entry["summary"])).replace("`", "")
+        bullets.append(f"{prefix}{title_txt}: {hook}\n  {url_txt}".rstrip())
+    parts = [header, "\n".join(bullets)]
+    more = len(in_window) - 5
+    if clean["slack_ask"]:
+        ask_line = f"Plus {more} more. {clean['slack_ask']}" if more > 0 else clean["slack_ask"]
+        parts.append(ask_line)
+        parts.append(f"Full list:\n{_sanitize_slack_url(validated_page_url).rstrip()}")
+    else:
+        lead_full = f"Plus {more} more.\n\nFull list:" if more > 0 else "Full list:"
+        parts.append(f"{lead_full}\n{_sanitize_slack_url(validated_page_url).rstrip()}")
+    return "\n\n".join(parts) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Render a rolling changelog HTML page, newsletter digest JSON, or Slack message."
@@ -1057,8 +1108,9 @@ def main(argv: list[str] | None = None) -> int:
         default="list",
         help="Slack message style: list or sentence (default: list)",
     )
-    parser.add_argument("--page-url", help="Shared changelog URL for Slack message")
+    parser.add_argument("--page-url", help="Shared changelog URL for Slack/Teams messages")
     parser.add_argument("--out-slack", help="Path to write paste-ready Slack message")
+    parser.add_argument("--out-teams", help="Path to write paste-ready Teams plain-text message")
 
     try:
         args = parser.parse_args(argv)
@@ -1067,18 +1119,20 @@ def main(argv: list[str] | None = None) -> int:
 
     want_render = bool(args.out)
     want_digest = bool(args.digest_since or args.out_digest)
-    want_slack = bool(args.slack_since or args.slack_until or args.page_url or args.out_slack)
-    if not want_render and not want_digest and not want_slack:
+    want_slack = bool(args.out_slack)
+    want_teams = bool(args.out_teams)
+    want_msg = bool(args.slack_since or args.slack_until or args.page_url or want_slack or want_teams)
+    if not want_render and not want_digest and not want_msg:
         print(
-            "error: pass --out, --digest-since with --out-digest, or --slack-since with --out-slack",
+            "error: pass --out, --digest-since with --out-digest, or --slack-since with --out-slack/--out-teams",
             file=sys.stderr,
         )
         return 2
     if want_digest and (not args.digest_since or not args.out_digest):
         print("error: --digest-since and --out-digest must be provided together", file=sys.stderr)
         return 2
-    if want_slack and (not args.slack_since or not args.out_slack):
-        print("error: --slack-since and --out-slack must be provided together", file=sys.stderr)
+    if want_msg and (not args.slack_since or not (want_slack or want_teams)):
+        print("error: --slack-since must be paired with --out-slack and/or --out-teams", file=sys.stderr)
         return 2
 
     try:
@@ -1097,6 +1151,17 @@ def main(argv: list[str] | None = None) -> int:
                 style=args.slack_style,
             )
             if want_slack
+            else None
+        )
+        teams_out = (
+            teams(
+                data,
+                args.slack_since,
+                args.slack_until,
+                args.slack_kind,
+                args.page_url,
+            )
+            if want_teams
             else None
         )
     except (OSError, ValueError, ChangelogError) as exc:
@@ -1118,6 +1183,12 @@ def main(argv: list[str] | None = None) -> int:
         slack_path.parent.mkdir(parents=True, exist_ok=True)
         slack_path.write_text(slack_out, encoding="utf-8")
         sys.stdout.write(slack_out)
+
+    if teams_out is not None and args.out_teams:
+        teams_path = Path(args.out_teams)
+        teams_path.parent.mkdir(parents=True, exist_ok=True)
+        teams_path.write_text(teams_out, encoding="utf-8")
+        sys.stdout.write(teams_out)
 
     return 0
 

@@ -53,7 +53,7 @@ Keep org names, vault paths, and artifact IDs in gitignored `curated.json`.
      ```
      `--url` goes before `artifact`; without it `bt` stops with `no hub URL`.
 9. **Verify live and move the cursor.** Read the artifact back and check three things: its `sha256` equals `sha256sum` of your local render, `revision` went up by one, and `scan_status` is `clean` with `preview_status` `ready` (both start `pending`; read again after a minute). Look at the page too: screenshot it with Playwright in light and dark at 1280 and 393 px (`colorScheme`, `reducedMotion: "reduce"`) and check the icons read, the `"Try these first"` panel leads, and nothing scrolls sideways. When no browser is connected, the screenshots of the same local render are the visual proof; say so. Only after verification, set `newsletter.changelog.last_run` to `window_to` (the time evidence reads started, never the time the run ended, so changes landing mid-run are not missed).
-10. **Build the paste-ready Slack message.** After the live page verifies, run `desk/scripts/curator/render_changelog.py` for the batch window (`--slack-kind daily` or `--slack-kind weekly`; both default to `--slack-style list`, which writes up to 5 ranked-first emoji bullets with links, hooks, `slack_ask`, and the `Full list:` URL; pass `--slack-style sentence` only if Alex asks for a one-liner; `--page-url` set to `newsletter.changelog.artifact_url`), and save the output next to the daily report note (for example `$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.slack.md`). Run `voice_check.py --register comms` on the saved message and fix any blocker or length warning. Print the message in your reply inside a fenced `markdown` block so Alex can copy and paste it into `config.newsletter.slack_channel`. Never send it to Slack.
+10. **Build both paste-ready messages (Slack and Teams).** After the live page verifies, run `desk/scripts/curator/render_changelog.py` for the batch window with both `--out-slack` and `--out-teams` (`--slack-kind daily` or `--slack-kind weekly`; both default to `--slack-style list`, which writes up to 5 ranked-first emoji bullets with links, hooks, `slack_ask`, and the `Full list:` URL; pass `--slack-style sentence` only if Alex asks for a one-liner; `--page-url` set to `newsletter.changelog.artifact_url`). Save both outputs next to the daily report note (`$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.slack.md` and `.teams.txt`). Why two: Slack renders `[title](url)` Markdown links and backticks on paste, whereas Teams prints literal brackets and breaks URLs, so `--out-teams` emits `•` bullets with bare URLs on the next line and no backticks. Run `voice_check.py --register comms` on the saved Slack message and fix any blocker or length warning. Print **both** messages in your reply (Slack in a fenced `markdown` block, Teams in a fenced `text` block) so Alex can paste into `config.newsletter.slack_channel` and Teams. Never send them automatically.
 
 ## 4. Schema (`changelog.json`)
 
@@ -129,7 +129,7 @@ python3 desk/scripts/curator/render_changelog.py \
   --out-digest "$OBSIDIAN_VAULT/Reports/Newsletter/2026-11/digest.json"
 ```
 
-Build the paste-ready Slack message for a date window (both daily and weekly default to `--slack-style list`, which writes up to 5 ranked-first emoji bullets with links and requires `--page-url`; pass `--slack-style sentence` only when Alex asks for a one-liner):
+Build both paste-ready Slack and Teams messages for a date window (both daily and weekly default to `--slack-style list`, which writes up to 5 ranked-first emoji bullets with links and requires `--page-url`; `--out-teams` emits plain-text `•` bullets with bare URLs and no Markdown syntax):
 
 ```bash
 python3 desk/scripts/curator/render_changelog.py \
@@ -138,7 +138,8 @@ python3 desk/scripts/curator/render_changelog.py \
   --slack-until 2026-12-15 \
   --slack-kind daily \
   --page-url "https://hub.acme.test/_a/art_12345" \
-  --out-slack "$OBSIDIAN_VAULT/Reports/Daily/2026-12-15.slack.md"
+  --out-slack "$OBSIDIAN_VAULT/Reports/Daily/2026-12-15.slack.md" \
+  --out-teams "$OBSIDIAN_VAULT/Reports/Daily/2026-12-15.teams.txt"
 ```
 
 Sample daily output (default `--slack-style list`):

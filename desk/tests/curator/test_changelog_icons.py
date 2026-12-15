@@ -211,6 +211,10 @@ class TestChangelogIcons(unittest.TestCase):
         )
         list_out = render_changelog.slack(data, "2026-10-01", "2026-12-31", "daily", "https://changelog.acme.test")
         self.assertTrue(list_out.startswith("Hey all, today we shipped:\n\n- [Title-Oct30]("))
+        teams_out = render_changelog.teams(data, "2026-10-01", "2026-12-31", "daily", "https://changelog.acme.test")
+        self.assertTrue(teams_out.startswith("Hey all, today we shipped:\n\n• Title-Oct30: "))
+        self.assertNotIn("](", teams_out)
+        self.assertIn("\n  https://docs.acme.test/oct-30\n", teams_out)
 
     def test_given_ranks_when_rendered_then_try_first_panel_precedes_the_full_dated_log(self) -> None:
         data = self.ws.data()
