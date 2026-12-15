@@ -172,20 +172,21 @@ function parseOpenArgs(args: string[]): { hours: number; dryRun: boolean } {
   return { hours, dryRun }
 }
 
-function openCmd(db: Database, opts: { hours: number; dryRun: boolean }): string {
+async function openCmd(db: Database, opts: { hours: number; dryRun: boolean }): Promise<string> {
   let res
   try {
-    res = openChats(db, { hours: opts.hours, dryRun: opts.dryRun })
+    res = await openChats(db, { hours: opts.hours, dryRun: opts.dryRun })
   } catch (e) {
     throw new Exit(1, e instanceof Error ? e.message : String(e))
   }
+  const skippedNote = res.skipped_completed.length ? `, ${res.skipped_completed.length} finished skipped` : ""
   if (res.opened.length === 0) {
-    return `Nothing to open (last ${opts.hours}h, ${res.already_open} already open).\n`
+    return `Nothing to open (last ${opts.hours}h, ${res.already_open} already open${skippedNote}).\n`
   }
   const lines = res.opened.map((r) => `${r.status}  ${r.id}  ${r.title}  (${r.cwd})`)
   const summary = opts.dryRun
-    ? `Dry run: ${res.opened.length} chat(s) to open (last ${opts.hours}h, ${res.already_open} already open).`
-    : `Opened ${res.opened.length} tab(s) in Rex session 'opencode-chats' (${res.rex_session}) (last ${opts.hours}h, ${res.already_open} already open).`
+    ? `Dry run: ${res.opened.length} chat(s) to open (last ${opts.hours}h, ${res.already_open} already open${skippedNote}).`
+    : `Opened ${res.opened.length} tab(s) in Rex session 'opencode-chats' (${res.rex_session}) (last ${opts.hours}h, ${res.already_open} already open${skippedNote}).`
   return [...lines, summary].join("\n") + "\n"
 }
 
@@ -212,7 +213,7 @@ function readStdinBounded(limit: number): string {
   return Buffer.concat(chunks, total).toString("utf8")
 }
 
-export function main(argv: string[]): number {
+export function main(argv: string[]): number | Promise<number> {
   const [verb, ...rest] = argv
   if (verb === "transfer") {
     try {
@@ -246,9 +247,25 @@ export function main(argv: string[]): number {
       } catch (e) {
         throw new Exit(1, e instanceof Error ? e.message : String(e))
       }
+      if (verb === "open") {
+        return openCmd(db, openOpts!)
+          .then((out) => {
+            process.stdout.write(out)
+            return 0
+          })
+          .catch((e) => {
+            if (e instanceof Exit) {
+              process.stderr.write(e.message + "\n")
+              return e.code
+            }
+            throw e
+          })
+          .finally(() => {
+            db.close()
+          })
+      }
       try {
-        const out =
-          verb === "requests" ? requests(db) : verb === "approve" ? approve(db, rest[0], tty!) : openCmd(db, openOpts!)
+        const out = verb === "requests" ? requests(db) : approve(db, rest[0], tty!)
         process.stdout.write(out)
       } finally {
         db.close()
@@ -266,4 +283,4 @@ export function main(argv: string[]): number {
   }
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)))
+if (import.meta.main) Promise.resolve(main(process.argv.slice(2))).then((c) => process.exit(c))
