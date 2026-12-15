@@ -21,13 +21,14 @@ ACCEPTANCE:
 - AC-2 -> `<exact command>` -> <expected result>
 ```
 
-## Example (10 lines)
+## Example
 
 ```text
 OBJECTIVE: Reject expired invite tokens in POST /invites/accept.
 WORKTREE: /home/ubuntu/.worktrees/api/invite-ttl (branch fix/invite-ttl)
 FILES ALLOWED: src/routes/invites.ts (no test files)
 MUST NOT CHANGE: InviteResponse JSON shape; GET /invites/:id
+CRITERIA:
 - AC-1: Expired token (now > expiresAt) returns 410; now === expiresAt is valid.
 - AC-2: Unknown token still returns 404 without DB writes.
 OUT OF SCOPE: Cleanup cron, email templates.
