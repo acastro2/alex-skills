@@ -1229,8 +1229,8 @@ function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow
     const sup = superseded.has(b.id);
     rec("bundle", root, { v: sup ? "superseded" : v });
     item(root, {
-      id: `bundle:${b.id}`, node: "bundle", cat: "proof", sev: sup ? "info" : v === "red" ? "error" : v === "green" ? "info" : "warn", rule: sup ? "bundle-superseded" : "bundle",
-      text: excerpt(`${sup ? "superseded" : v} ${b.head_sha?.slice(0, 8) ?? ""}: ${b.summary ?? "no summary"}`) ?? v, excerpt: null, session: b.session_id, time, seq: b.journal_seq,
+      id: `bundle:${b.id}`, node: "bundle", cat: "proof", sev: sup ? "info" : v === "red" ? "error" : v === "green" || v === "infra" ? "info" : "warn", rule: sup ? "bundle-superseded" : "bundle",
+      text: excerpt(`${sup ? "superseded" : v === "infra" ? "Infra" : v} ${b.head_sha?.slice(0, 8) ?? ""}: ${b.summary ?? "no summary"}`) ?? v, excerpt: null, session: b.session_id, time, seq: b.journal_seq,
       ...(sup ? { superseded: true } : {}),
     });
   }

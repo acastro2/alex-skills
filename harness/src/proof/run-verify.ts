@@ -32,9 +32,14 @@ export function summaryOf(workerId: string, b: Bundle): string {
     testsChanged.length > 0
       ? `Tests changed by worker: ${testsChanged.slice(0, 5).join(", ")}${testsChanged.length > 5 ? ` (+${testsChanged.length - 5} more)` : ""}`
       : null
+  const infraLine =
+    b.verdict === "infra"
+      ? `infra: the verify environment lacks ${b.verified.reason || "a required tool or module"}. This is not a code defect; do not send the worker back. Fix the environment or prove it in the worktree.`
+      : null
   return [
     `Harness verified worker ${workerId}.`,
     line("Verdict:"),
+    ...(infraLine ? [infraLine] : []),
     line("Head SHA:"),
     `Acceptance: ${b.verified.reruns.length} command(s), ${failed.length} failed${failed.length ? ` (${failed.map((r) => r.command).join("; ").slice(0, 120)})` : ""}`,
     line("Bundle:"),

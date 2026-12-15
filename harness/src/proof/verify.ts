@@ -1,8 +1,8 @@
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs"
+import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { basename, join, relative } from "node:path"
+import { basename, dirname, join, relative } from "node:path"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { ulid } from "../ledger/ulid.ts"
 import { parse } from "../shell/parse.ts"
@@ -86,9 +86,44 @@ function changedRunnerConfigs(cwd: string, base: string, head: string): string[]
   return out
 }
 
+const ANSI = /\x1b\[[0-9;]*[a-zA-Z]/g
+
+// Returns the missing tool or module name when a failing rerun tail shows an environment/dependency
+// failure rather than a code or assertion failure; returns null for real failures.
+export function classifyInfra(tailRaw: string): string | null {
+  const tail = tailRaw.replace(ANSI, "")
+  let m = /(?:^|\n)(?:\/(?:usr\/)?bin\/)?(?:sh|dash):\s*(?:\d+:\s*)?([^\n:]+):\s*(?:not found|Too many levels of symbolic links)\b/.exec(tail)
+  if (m) return m[1]!.trim()
+  m = /(?:^|\n)(?:\/(?:usr\/)?bin\/)?(?:bash|zsh):\s*(?:line \d+:\s*)?([^\n:]+):\s*command not found\b/.exec(tail)
+  if (m) return m[1]!.trim()
+  m = /(?:^|\n)([^\n:]+):\s*command not found\b/.exec(tail)
+  if (m) return m[1]!.trim()
+  m = /(?:^|\n)env:\s*['‘]?([^\s'’]+)['’]?:\s*No such file or directory\b/.exec(tail)
+  if (m) return m[1]!.trim()
+  m = /mise ERROR No version is set for shim:\s*([^\s.]+)/.exec(tail)
+  if (m) return m[1]!.trim()
+  if (/To get access to the TypeScript compiler,\s*tsc\b/.test(tail)) return "tsc"
+  m = /(?:^|\n)(?:E\s+)?(?:ModuleNotFoundError:\s*|[^\n]*python[^\n]*:\s*)No module named ['"]?([^\s'"]+)['"]?/.exec(tail)
+  if (m) return m[1]!.trim()
+  m = /Cannot find package ['"]([^'"]+)['"]/.exec(tail)
+  if (m) return m[1]!.trim()
+  m = /Cannot find module ['"]([^./'"][^'"]*)['"]/.exec(tail)
+  if (m) return m[1]!.trim()
+  if (/\bERR_MODULE_NOT_FOUND\b/.test(tail)) return "node module"
+  if (/Local package\.json exists, but node_modules missing/.test(tail)) return "node_modules"
+  return null
+}
+
 function verdictOf(clean: boolean, reruns: Rerun[], commands: string[], configChanged: string[] = []): Verified {
   if (!reruns.length) return { clean, reruns, verdict: "partial", reason: "no acceptance commands" }
-  if (!reruns.every((r) => r.exit === 0)) return { clean, reruns, verdict: "red" }
+  const failed = reruns.filter((r) => r.exit !== 0)
+  if (failed.length) {
+    const infraTools = failed.map((r) => classifyInfra(r.tail))
+    if (infraTools.every((t): t is string => t !== null)) {
+      return { clean, reruns, verdict: "infra", reason: [...new Set(infraTools)].join(", ") }
+    }
+    return { clean, reruns, verdict: "red" }
+  }
   const reasons: string[] = []
   const checked = commands.length ? commands : reruns.map((r) => r.command)
   if (checked.every(isTrivial)) reasons.push("trivial acceptance")
@@ -123,13 +158,13 @@ function repoVerify(root: string): string | null {
   return null
 }
 
-async function runCommand(command: string, cwd: string): Promise<Rerun> {
+async function runCommand(command: string, cwd: string, env?: Record<string, string | undefined>): Promise<Rerun> {
   const dir = mkdtempSync(join(tmpdir(), "harness-run-"))
   const file = join(dir, "out")
   // Output goes to a file, not a pipe: a child that outlives a timeout cannot hold the read open.
   const fd = openSync(file, "w")
   try {
-    const p = Bun.spawn(["sh", "-c", command], { cwd, stdin: "ignore", stdout: fd, stderr: fd, timeout: TIMEOUT_MS, killSignal: "SIGKILL" })
+    const p = Bun.spawn(["sh", "-c", command], { cwd, env, stdin: "ignore", stdout: fd, stderr: fd, timeout: TIMEOUT_MS, killSignal: "SIGKILL" })
     const code = await p.exited
     const timedOut = p.signalCode === "SIGKILL"
     closeSync(fd)
@@ -243,11 +278,11 @@ function effectiveBase(cwd: string, recorded: string, head: string): { base: str
   return { base: recorded, gap: `base not an ancestor: ${recorded.slice(0, 12)} is not under HEAD or a default branch, so tests restore from it as recorded` }
 }
 
-// Default base when the caller passes no baseSha (e.g. the `verify` MCP tool): fork point from
-// origin/main, falling back to origin/HEAD. Returns null when neither ref resolves in this repo.
-function defaultBase(cwd: string): string | null {
-  for (const ref of ["origin/main", "origin/HEAD"]) {
-    const r = git(cwd, "merge-base", "HEAD", ref)
+// Default base when the caller passes no baseSha (e.g. the `verify` MCP tool) or when a recorded base
+// is not in this repo: fork point from origin's default branch. Returns null when no ref resolves.
+function defaultBase(cwd: string, head = "HEAD"): string | null {
+  for (const ref of ["origin/main", "origin/HEAD", "origin/master"]) {
+    const r = git(cwd, "merge-base", head, ref)
     const sha = r.out.trim()
     if (r.code === 0 && sha) return sha
   }
@@ -277,15 +312,22 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
   if (o.baseSha) {
     const baseThere = git(o.cwd, "rev-parse", "--verify", "-q", `${o.baseSha}^{commit}`).code === 0
     if (!baseThere) {
-      const gap = `recorded base ${o.baseSha.slice(0, 12)} is not in this repo, so tests restore from HEAD`
-      o = { ...o, knownGaps: [o.knownGaps, gap].filter(Boolean).join("\n") }
+      const def = defaultBase(o.cwd, head)
+      if (def) {
+        base = def
+        const gap = `recorded base ${o.baseSha.slice(0, 12)} is not in this repo; fell back to merge-base ${def.slice(0, 12)} with origin's default branch`
+        o = { ...o, knownGaps: [o.knownGaps, gap].filter(Boolean).join("\n") }
+      } else {
+        const gap = `recorded base ${o.baseSha.slice(0, 12)} is not in this repo, so tests restore from HEAD`
+        o = { ...o, knownGaps: [o.knownGaps, gap].filter(Boolean).join("\n") }
+      }
     } else {
       const eff = effectiveBase(o.cwd, o.baseSha, head)
       base = eff.base
       if (eff.gap) o = { ...o, knownGaps: [o.knownGaps, eff.gap].filter(Boolean).join("\n") }
     }
   } else {
-    const def = defaultBase(o.cwd)
+    const def = defaultBase(o.cwd, head)
     if (def) {
       base = def
       baseSha = def
@@ -343,7 +385,8 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
     gitOk(o.cwd, "worktree", "add", "--detach", wt, head)
     if (base && restore.length) gitOk(wt, "checkout", base, "--", ...restore)
     for (const f of drop) rmSync(join(wt, f), { force: true })
-    linkDeps(o.cwd, wt)
+    const binDirs = linkDeps(o.cwd, wt)
+    const runEnv = binDirs.length ? { ...process.env, PATH: [...binDirs, process.env.PATH ?? ""].filter(Boolean).join(":") } : undefined
     const commands = [...o.commands]
     const committed = repoVerify(wt)
     if (committed && !commands.includes(committed)) commands.push(committed)
@@ -352,7 +395,7 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
     const top = git(o.cwd, "rev-parse", "--show-toplevel").out.trim() || o.cwd
     const homes = [...new Set([top, realOr(top)])].sort((a, b) => b.length - a.length)
     const local = (c: string) => homes.reduce((s, h) => s.split(h).join(wt), c)
-    for (const c of commands) reruns.push({ ...(await runCommand(local(c), wt)), command: c })
+    for (const c of commands) reruns.push({ ...(await runCommand(local(c), wt, runEnv)), command: c })
   } finally {
     git(o.cwd, "worktree", "remove", "--force", wt)
     rmSync(tmp, { recursive: true, force: true })
@@ -363,21 +406,53 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
   return store(db, o, head, verified.verdict, did, verified)
 }
 
+const SKIP_DIRS = new Set([".git", "dist", "build", "target", ".next", ".turbo", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", "coverage"])
+const VENV_DIR = /^\.venv(?:[-_].+)?$/
+
 // The re-run worktree has only tracked files. Link the source checkout's installed
-// dependencies (node_modules at the repo root and one level down) so acceptance
-// commands that need them can run. Read-only use: the links point at the source.
-function linkDeps(cwd: string, wt: string): void {
+// dependencies (node_modules and .venv* at any depth) and return their bin dirs for PATH
+// so acceptance commands can run against the exact verified commit.
+function linkDeps(cwd: string, wt: string): string[] {
   const top = Bun.spawnSync(["git", "rev-parse", "--show-toplevel"], { cwd, stdout: "pipe", stderr: "ignore" })
   const root = top.exitCode === 0 ? top.stdout.toString().trim() : cwd
-  const dirs = [root]
-  try {
-    for (const e of readdirSync(root, { withFileTypes: true })) if (e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules") dirs.push(join(root, e.name))
-  } catch {}
-  for (const d of dirs) {
-    const nm = join(d, "node_modules")
-    const target = join(wt, relative(root, d), "node_modules")
-    if (existsSync(nm) && existsSync(join(target, "..")) && !existsSync(target)) {
-      try { symlinkSync(nm, target, "dir") } catch {}
+  const binDirs: string[] = []
+  const queue = [root]
+  while (queue.length) {
+    const dir = queue.shift()!
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const e of entries) {
+      const full = join(dir, e.name)
+      const isNm = e.name === "node_modules"
+      const isVenv = VENV_DIR.test(e.name)
+      if (isNm || isVenv) {
+        try {
+          if (!statSync(full).isDirectory()) continue
+        } catch {
+          continue
+        }
+        const target = join(wt, relative(root, full))
+        if (!existsSync(dirname(target))) continue
+        let targetExists = false
+        try {
+          lstatSync(target)
+          targetExists = true
+        } catch {}
+        if (!targetExists) {
+          try {
+            symlinkSync(realOr(full), target, "dir")
+          } catch {}
+        }
+        const bin = join(target, isNm ? ".bin" : "bin")
+        if (existsSync(bin)) binDirs.push(bin)
+        continue
+      }
+      if (e.isDirectory() && !e.isSymbolicLink() && !SKIP_DIRS.has(e.name)) queue.push(full)
     }
   }
+  return binDirs
 }
