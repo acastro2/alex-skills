@@ -1,6 +1,14 @@
 # HANDOFF: harness
 
-Updated: 2026-12-14, HEAD `5fce88a` plus uncommitted lease work in worktree `den-session-lease` (not merged or applied live)
+Updated: 2026-12-14, HEAD `5c556c3` on `feat/harness-verify-strength` (not merged or applied live)
+
+## 2026-12-14: verify reproducer and changed-line mutation gates (`verify-strength`)
+
+- **What changed:** `verify(db, opts)` in `harness/src/proof/verify.ts` takes optional `taskKind`. For a bugfix route (`bugfix`, `bug-fix`, `fix`) with a green head verdict, it reruns the contract acceptance commands on the recorded base commit in its own worktree, records `did.base_reruns` and `did.reproducer`, and returns `partial` with `no reproducer` unless at least one base command fails with a real (non-infra) failure. After that, still-green results sample up to 4 operator mutants on added source lines (`>=`, `<=`, `==`, `===`, `&&`, `true`, `and`, ...), rerun the head commands on each mutant inside the head verify worktree (2 min cap per command), record `did.mutation` (`checked`, `killed`, `survived`, `skipped`, `score`, `survivors`), and return `partial` with `mutation survived: <file>:<line>` when any mutant survives. `run-verify.ts` selects `workers.task_kind` and passes `taskKind`. `harness/README.md` section 11 documents both gates.
+- **Why:** a green bundle only showed the acceptance command passed on head. It did not show the command fails on base for a bugfix or that the suite catches a wrong change on the changed line.
+- **State:** branch `feat/harness-verify-strength`, worktree `~/.worktrees/skills/harness-verify-strength`, commit `5c556c3`; not merged or applied live.
+- **Check:** `cd harness && npx --yes bun test tests/verify-reproducer.test.ts tests/verify-mutation.test.ts tests/proof.test.ts tests/verify-base.test.ts tests/verify-new-tests.test.ts tests/verify-docs-only.test.ts` -> 35 pass, 0 fail on 2026-12-14. Full suite on this Mac: 773 pass, 9 fail; the same tests fail on base `575d1f8` (macOS shell message and path/symlink environment, including pre-existing `verify-infra.test.ts` AC-3 and AC-5).
+- **Gotcha:** `bun` is not installed on this Mac; use `npx --yes bun`. Mutation checks do not run when no added source line has a supported operator, and they do not run on red, partial, or infra bundles.
 
 ## 2026-12-15: one-shot plan, phases 1-3 (`one-shot-plan`)
 
