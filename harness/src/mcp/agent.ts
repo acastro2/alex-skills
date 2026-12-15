@@ -511,16 +511,18 @@ export const TOOLS: Tool[] = [
   {
     name: "open_chats",
     description:
-      "Open every in-progress OpenCode root chat (not archived, updated in the last N hours, not already open locally) as its own Rex tab on the user's machine in session 'opencode-chats', sorted by roster status (waiting first). Set dry_run=true to return the list without opening tabs.",
+      "Open every in-progress OpenCode root chat (not archived, updated in the last N hours, not already open locally) as its own Rex tab on the user's machine in session 'opencode-chats', sorted by roster status (waiting first). Idle chats are checked with Jev and skipped when finished unless include_completed=true. Set dry_run=true to return the list without opening tabs.",
     inputSchema: schema({
       hours: { type: "integer", minimum: 1, maximum: 720, description: "Look-back window in hours. Default 24." },
       dry_run: { type: "boolean", description: "Return matching chats without opening Rex tabs. Default false." },
+      include_completed: { type: "boolean", description: "Open finished chats too. Default false." },
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    run: (a, c) =>
-      openChats(c.db, {
+    run: async (a, c) =>
+      await openChats(c.db, {
         hours: int(a, "hours"),
         dryRun: bool(a, "dry_run"),
+        includeCompleted: bool(a, "include_completed"),
         selfIds: [c.session],
       }),
   },

@@ -4,6 +4,7 @@ import { Database } from "bun:sqlite"
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { judge, type Question } from "../judgment.ts"
 import { listAgents, type AgentStatus } from "../mcp/roster.ts"
 
 export type ChatStatus = AgentStatus | "unknown"
@@ -14,6 +15,7 @@ export interface ChatRow {
   status: ChatStatus
   open_question: boolean
   cwd: string
+  done_p: number | null
 }
 
 export interface OpenChatsOpts {
@@ -22,17 +24,24 @@ export interface OpenChatsOpts {
   selfIds?: string[]
   opencodeDbPath?: string
   now?: number
+  judgeDone?: typeof judge
+  includeCompleted?: boolean
 }
 
 export interface OpenChatsResult {
   rex_session: string | null
   opened: ChatRow[]
+  skipped_completed: ChatRow[]
   already_open: number
 }
 
 const HOUR_MS = 3600_000
 const REX_SESSION = "opencode-chats"
 const STATUS_RANK: Record<ChatStatus, number> = { waiting: 0, working: 1, idle: 2, off: 3, unknown: 4 }
+const DONE_THRESHOLD = 0.80
+const JEV_CONCURRENCY = 6
+const DONE_Q =
+  "Is this chat's work finished: the assistant's last message reports the asked work as done, shipped or answered, with no open question, no pending step, no next step it said it would do, and nothing waiting on Alex?"
 
 // Same style as ~/.config/opencode/rex-opencode-tab-label: keep a leading emoji
 // (the title agent adds one), then 3 lowercase hyphen words, at most 30 chars.
@@ -118,22 +127,114 @@ function runRex(args: string[]): string {
   return p.stdout.toString()
 }
 
-export function openChats(ledgerDb: Database, opts: OpenChatsOpts = {}): OpenChatsResult {
+function extractText(data: unknown): string {
+  if (typeof data !== "string" || !data) return ""
+  try {
+    const parsed = JSON.parse(data) as { text?: unknown } | null
+    return typeof parsed?.text === "string" ? parsed.text : ""
+  } catch {
+    return ""
+  }
+}
+
+function readLastUserText(ocDb: Database, sessionId: string): string {
+  try {
+    const rows = ocDb
+      .query("select data from session_message where session_id = ? and type = 'user' order by seq desc, time_created desc limit 5")
+      .all(sessionId) as { data: unknown }[]
+    for (const r of rows) {
+      const t = extractText(r.data).trim()
+      if (t) return t.slice(0, 600)
+    }
+    return ""
+  } catch {
+    return ""
+  }
+}
+
+function readLastAssistantText(ocDb: Database, sessionId: string): string {
+  try {
+    const rows = ocDb
+      .query("select data from session_part where session_id = ? and type = 'text' order by time_created desc, ordinal desc limit 10")
+      .all(sessionId) as { data: unknown }[]
+    for (const r of rows) {
+      const t = extractText(r.data).trim()
+      if (t) return t.slice(-1500)
+    }
+    return ""
+  } catch {
+    return ""
+  }
+}
+
+function hasWrappedUpAfterLastPrompt(ledgerDb: Database, sessionId: string): boolean {
+  const wrap = ledgerDb
+    .query("select max(seq) as seq from journal where session_id = ? and event = 'session.wrapup'")
+    .get(sessionId) as { seq: number | null } | null
+  if (wrap?.seq == null) return false
+  const prompt = ledgerDb
+    .query("select max(seq) as seq from journal where session_id = ? and event = 'prompt'")
+    .get(sessionId) as { seq: number | null } | null
+  return prompt?.seq == null || wrap.seq > prompt.seq
+}
+
+function buildDoneEvidence(
+  ocDb: Database,
+  ledgerDb: Database,
+  row: { id: string; title: string; status: ChatStatus },
+  timeUpdated: number,
+  now: number,
+): string {
+  const lastUser = readLastUserText(ocDb, row.id)
+  const lastAssistant = readLastAssistantText(ocDb, row.id)
+  const evidence = {
+    title: row.title.slice(0, 200),
+    status: row.status,
+    hours_since_update: Math.max(0, Math.round(((now - timeUpdated) / HOUR_MS) * 10) / 10),
+    last_user: lastUser,
+    last_assistant: lastAssistant,
+    wrapped_up_after_last_prompt: hasWrappedUpAfterLastPrompt(ledgerDb, row.id),
+  }
+  const json = JSON.stringify(evidence)
+  if (json.length < 4000) return json
+  evidence.last_user = lastUser.slice(0, 300)
+  evidence.last_assistant = lastAssistant.slice(-800)
+  return JSON.stringify(evidence)
+}
+
+async function mapConcurrent<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length)
+  let next = 0
+  const worker = async () => {
+    while (next < items.length) {
+      const idx = next++
+      out[idx] = await fn(items[idx]!)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+  return out
+}
+
+export async function openChats(ledgerDb: Database, opts: OpenChatsOpts = {}): Promise<OpenChatsResult> {
   const hours = opts.hours ?? 24
   if (!Number.isInteger(hours) || hours < 1 || hours > 720) {
     throw new Error("hours must be a whole number between 1 and 720")
   }
   const now = opts.now ?? Date.now()
   const dryRun = opts.dryRun ?? false
+  const judgeDone = opts.judgeDone ?? judge
+  const includeCompleted = opts.includeCompleted ?? false
   const dbPath = opts.opencodeDbPath ?? (process.env.OPENCODE_DB || join(homedir(), ".local", "share", "opencode", "opencode.db"))
   if (!existsSync(dbPath)) {
     throw new Error(`OpenCode DB not found: ${dbPath}`)
   }
 
-  let candidates: CandidateRow[]
+  let enrichedWithEvidence: { row: Omit<ChatRow, "done_p">; time_updated: number; evidence: string | null }[]
+  let already_open = 0
+
   const ocDb = new Database(dbPath, { readonly: true })
   try {
-    candidates = ocDb
+    const candidates = ocDb
       .query(
         `select id, directory, coalesce(title, slug) as title, time_updated
          from session_v2
@@ -143,51 +244,82 @@ export function openChats(ledgerDb: Database, opts: OpenChatsOpts = {}): OpenCha
          order by time_updated desc`,
       )
       .all(now - hours * HOUR_MS) as CandidateRow[]
+
+    const selfSet = new Set<string>()
+    if (process.env.OPENCODE_SESSION_ID) selfSet.add(process.env.OPENCODE_SESSION_ID)
+    for (const id of opts.selfIds ?? []) {
+      if (id) selfSet.add(id)
+    }
+
+    const openIds = localOpenSessionIds()
+    for (const id of presenceSessionIds()) openIds.add(id)
+    const filtered: CandidateRow[] = []
+    for (const c of candidates) {
+      if (!c.id) continue
+      if (selfSet.has(c.id) || openIds.has(c.id)) {
+        already_open++
+        continue
+      }
+      filtered.push(c)
+    }
+
+    const roster = listAgents(ledgerDb, { since_hours: hours, include_workers: false, limit: 200 }, now)
+    const bySession = new Map(roster.rows.map((r) => [r.session, r]))
+    const home = process.env.HOME || homedir()
+
+    const enriched = filtered.map((c) => {
+      const r = bySession.get(c.id)
+      const status: ChatStatus = r?.status ?? "unknown"
+      const open_question = r?.open_question ?? false
+      // OpenCode attaches in the session's own directory (a session move updates it); a ledger worktree can be stale.
+      const cwd = isDir(c.directory) ? c.directory : (activeWorktreePath(ledgerDb, c.id) ?? home)
+      const title = (c.title ?? "").replace(/[\r\n\t]+/g, " ").trim() || c.id
+      return {
+        row: { id: c.id, title, status, open_question, cwd },
+        time_updated: c.time_updated,
+      }
+    })
+
+    enriched.sort((a, b) => STATUS_RANK[a.row.status] - STATUS_RANK[b.row.status] || b.time_updated - a.time_updated)
+
+    enrichedWithEvidence = enriched.map((e) => {
+      const mustOpen = e.row.status === "waiting" || e.row.open_question || e.row.status === "working"
+      return {
+        ...e,
+        evidence: mustOpen ? null : buildDoneEvidence(ocDb, ledgerDb, e.row, e.time_updated, now),
+      }
+    })
   } finally {
     ocDb.close()
   }
 
-  const selfSet = new Set<string>()
-  if (process.env.OPENCODE_SESSION_ID) selfSet.add(process.env.OPENCODE_SESSION_ID)
-  for (const id of opts.selfIds ?? []) {
-    if (id) selfSet.add(id)
+  const doneQuestion: Record<string, Question> = {
+    done: { type: "noul", q: DONE_Q, fallback: () => 0 },
   }
-
-  const openIds = localOpenSessionIds()
-  for (const id of presenceSessionIds()) openIds.add(id)
-  const filtered: CandidateRow[] = []
-  let already_open = 0
-  for (const c of candidates) {
-    if (!c.id) continue
-    if (selfSet.has(c.id) || openIds.has(c.id)) {
-      already_open++
-      continue
+  const evaluated = await mapConcurrent(enrichedWithEvidence, JEV_CONCURRENCY, async ({ row, evidence }): Promise<ChatRow> => {
+    if (evidence === null) return { ...row, done_p: null }
+    let doneP: number | null = null
+    try {
+      const ans = (await judgeDone(doneQuestion, evidence, { timeoutMs: 8000, maxState: 4000 }))?.done
+      if (ans?.source === "jev" && typeof ans.value === "number") doneP = ans.value
+    } catch {
+      doneP = null
     }
-    filtered.push(c)
-  }
-
-  const roster = listAgents(ledgerDb, { since_hours: hours, include_workers: false, limit: 200 }, now)
-  const bySession = new Map(roster.rows.map((r) => [r.session, r]))
-  const home = process.env.HOME || homedir()
-
-  const enriched = filtered.map((c) => {
-    const r = bySession.get(c.id)
-    const status: ChatStatus = r?.status ?? "unknown"
-    const open_question = r?.open_question ?? false
-    // OpenCode attaches in the session's own directory (a session move updates it); a ledger worktree can be stale.
-    const cwd = isDir(c.directory) ? c.directory : (activeWorktreePath(ledgerDb, c.id) ?? home)
-    const title = (c.title ?? "").replace(/[\r\n\t]+/g, " ").trim() || c.id
-    return {
-      row: { id: c.id, title, status, open_question, cwd } satisfies ChatRow,
-      time_updated: c.time_updated,
-    }
+    return { ...row, done_p: doneP }
   })
 
-  enriched.sort((a, b) => STATUS_RANK[a.row.status] - STATUS_RANK[b.row.status] || b.time_updated - a.time_updated)
-  const opened = enriched.map((e) => e.row)
+  const opened: ChatRow[] = []
+  const skipped_completed: ChatRow[] = []
+  for (const row of evaluated) {
+    if (!includeCompleted && row.done_p !== null && row.done_p >= DONE_THRESHOLD) {
+      skipped_completed.push(row)
+    } else {
+      opened.push(row)
+    }
+  }
 
   if (dryRun || opened.length === 0) {
-    return { rex_session: null, opened, already_open }
+    return { rex_session: null, opened, skipped_completed, already_open }
   }
 
   if (!Bun.which("rex")) {
@@ -226,5 +358,5 @@ export function openChats(ledgerDb: Database, opts: OpenChatsOpts = {}): OpenCha
     // Best effort only.
   }
 
-  return { rex_session: sid, opened, already_open }
+  return { rex_session: sid, opened, skipped_completed, already_open }
 }
