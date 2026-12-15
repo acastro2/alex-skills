@@ -203,12 +203,14 @@ class TestChangelogIcons(unittest.TestCase):
         by_id(data, "nov-20")["rank"] = 2
         by_id(data, "nov-05")["rank"] = 2  # same rank: newer date first
         # dec-01 has no rank: it comes after every ranked entry, even though it is the newest.
-        out = render_changelog.slack(data, "2026-10-01", "2026-12-31", "weekly", "https://changelog.acme.test")
+        out = render_changelog.slack(data, "2026-10-01", "2026-12-31", "weekly", "https://changelog.acme.test", style="sentence")
         self.assertEqual(
             out,
             "Hey all, this week we shipped title-Oct30, title-Nov20 and title-Nov05, plus 1 more. Full list:\n\n"
             "https://changelog.acme.test\n",
         )
+        list_out = render_changelog.slack(data, "2026-10-01", "2026-12-31", "daily", "https://changelog.acme.test")
+        self.assertTrue(list_out.startswith("Hey all, today we shipped:\n\n- [Title-Oct30]("))
 
     def test_given_ranks_when_rendered_then_try_first_panel_precedes_the_full_dated_log(self) -> None:
         data = self.ws.data()
@@ -257,7 +259,7 @@ class TestChangelogIcons(unittest.TestCase):
         self.assertNotIn("ICON-", html)
         self.assertNotIn("try-first", html)  # no ranks, no panel
         self.assertNotRegex(html, r"<a\b[^>]*>\s*Open\s*</a>")
-        out = render_changelog.slack(sample(), "2026-10-01", "2026-12-31", "weekly", "https://changelog.acme.test")
+        out = render_changelog.slack(sample(), "2026-10-01", "2026-12-31", "weekly", "https://changelog.acme.test", style="sentence")
         self.assertEqual(
             out,
             "Hey all, this week we shipped title-Dec01, title-Nov20 and title-Nov05, plus 1 more. Full list:\n\n"

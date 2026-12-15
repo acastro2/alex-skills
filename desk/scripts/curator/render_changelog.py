@@ -952,7 +952,7 @@ def slack(
     until: str | None = None,
     kind: str = "daily",
     page_url: str | None = None,
-    style: str = "sentence",
+    style: str = "list",
 ) -> str:
     """Build a short paste-ready Slack channel message in Alex's voice."""
     clean = _validate_data(data)
@@ -1054,8 +1054,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--slack-style",
         choices=("sentence", "list"),
-        default="sentence",
-        help="Slack message style: sentence or list (default: sentence)",
+        default="list",
+        help="Slack message style: list or sentence (default: list)",
     )
     parser.add_argument("--page-url", help="Shared changelog URL for Slack message")
     parser.add_argument("--out-slack", help="Path to write paste-ready Slack message")
