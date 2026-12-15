@@ -13,6 +13,7 @@ import { guardMcp } from "./mcp.ts"
 import { guardPagePort } from "./pageport.ts"
 import { guardPoll } from "./poll.ts"
 import { guardPrBody } from "./prbody.ts"
+import { guardRoundCap } from "./roundcap.ts"
 import { guardSpawn } from "./spawn.ts"
 import { guardTurnBudget } from "./turnbudget.ts"
 import { hit, type Env, type Out } from "./util.ts"
@@ -69,6 +70,7 @@ export const GUARDS: Guard[] = [
   { name: "shell", kinds: ["shell"], rules: ["recursive-delete", "merge-in-shell", "github-delete", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "local-iac", "long-wait", "opaque-exec"], run: guardShell },
   { name: "path", kinds: ["edit"], rules: ["ledger-write", "harness-config-write"], run: guardPath },
   { name: "spawn", kinds: ["subagent"], rules: ["spawn-model", "spawn-lane", "spawn-acceptance"], run: spawn },
+  { name: "round-cap", kinds: ["subagent"], rules: ["round-cap"], run: guardRoundCap },
   { name: "mcp", kinds: ["harness"], rules: ["mcp-session"], run: guardMcp },
   { name: "page-port", kinds: ["shell", "browse", "fetch"], rules: ["page-port"], run: guardPagePort },
   { name: "push", kinds: ["shell"], rules: ["push-gate"], run: guardPush },

@@ -45,10 +45,11 @@ export const RULES: Rule[] = [
   rule("mcp-session", "tool.before", "mcp", "3"),
   rule("stop-proof", "stop", "stop", "3"),
   rule("stop-links", "stop", "stop", "9"), // Alex 2026-12-04: an outward change needs its URL in the reply
-  rule("stop-finish", "stop", "stop", "9"), // Alex 2026-11-30: up to 3 nudges before a session hands back
+  rule("stop-finish", "stop", "stop", "9"), // Alex 2026-11-30: at most 1 nudge per turn before a session hands back
   rule("spawn-model", "tool.before", "worker", "3"),
   rule("spawn-acceptance", "tool.before", "worker", "3"),
   rule("spawn-lane", "tool.before", "worker", "9"), // Alex 2026-12-04: a worker spawns only on the cheap lane
+  rule("round-cap", "tool.before", "worker", "9"), // Alex 2026-12-15: cap worker verify-repair loops at 3 red/partial rounds
   rule("egress", "tool.before", "egress", "9", "advise"), // advisory only (D62)
   rule("page-port", "tool.before", "pageport", "9"), // agents never reach the page (D61)
   rule("turn-budget", "tool.before", "turnbudget", "9", "inject"), // Alex 2026-12-06: cap root-turn work calls (warn once at 80% and 100%, inject by default)
