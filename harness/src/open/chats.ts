@@ -34,6 +34,27 @@ const HOUR_MS = 3600_000
 const REX_SESSION = "opencode-chats"
 const STATUS_RANK: Record<ChatStatus, number> = { waiting: 0, working: 1, idle: 2, off: 3, unknown: 4 }
 
+// Same style as ~/.config/opencode/rex-opencode-tab-label: keep a leading emoji
+// (the title agent adds one), then 3 lowercase hyphen words, at most 30 chars.
+// "? " marks a chat with an open question. "🔧 Fix flaky CI now" -> "🔧 ? fix-flaky-ci".
+// The label never starts with "-", which rex would parse as a flag.
+const LEADING_EMOJI = /^(\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic}|\p{Emoji_Modifier})*)\s*/u
+
+export function tabLabel(title: string, openQuestion: boolean, id: string): string {
+  const t = title.replace(/\s+/g, " ").trim()
+  const m = t.match(LEADING_EMOJI)
+  const words = (m ? t.slice(m[0].length) : t)
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .slice(0, 3)
+  while (words.length > 1 && words.join("-").length > 30) words.pop()
+  const short = words.join("-").slice(0, 30) || (m ? "" : id)
+  return [m?.[1], openQuestion ? "?" : "", short].filter(Boolean).join(" ")
+}
+
 type CandidateRow = { id: string; directory: string | null; title: string | null; time_updated: number }
 
 function isDir(p: string | null | undefined): p is string {
@@ -177,9 +198,7 @@ export function openChats(ledgerDb: Database, opts: OpenChatsOpts = {}): OpenCha
   let sid = ls.sessions?.find((s) => s.label === REX_SESSION)?.session_id ?? null
 
   for (const row of opened) {
-    const base = row.title.slice(0, 40) || row.id.slice(0, 40)
-    // A label starting with "-" would be parsed by rex as a flag.
-    const label = row.open_question ? `? ${base}` : base.replace(/^-+/, "").trim() || row.id
+    const label = tabLabel(row.title, row.open_question, row.id)
     if (!sid) {
       const created = JSON.parse(
         runRex(["new", REX_SESSION, "--window", label, "-c", row.cwd, "--json", "--", "opencode", "-s", row.id, row.cwd]),
