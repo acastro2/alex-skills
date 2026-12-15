@@ -2,6 +2,18 @@
 
 Updated: 2026-12-14, HEAD `5fce88a` plus uncommitted lease work in worktree `den-session-lease` (not merged or applied live)
 
+## 2026-12-15: one-shot plan, phases 1-3 (`one-shot-plan`)
+
+- **Why:** only 45.7% of coding workers passed their first verify, and each extra round roughly tripled the time. Plan, baseline and sources: `docs/specs/one-shot-plan.md`.
+- **What changed:**
+  - `src/proof/verify.ts`: verify links `node_modules` and `.venv` from the worktree at any depth, and puts their bin dirs on `PATH`. A failure where every failing command is a missing tool or module gets the verdict `infra`. `infra` is never green.
+  - `src/policies/spawn.ts`: `spawn-acceptance` also needs numbered `AC-n:` lines. The template is in `coding/references/contract.md`.
+  - `src/policies/worker.ts`: `parseAcceptance` drops a ` -> expected` suffix.
+  - `src/policies/stop.ts`: `stop-finish` nudges once per human turn at most, and not at all while a tracked worker runs or a question is pending.
+  - `src/policies/roundcap.ts`: the new rule `round-cap` denies a follow-up to a worker that already has 3 `red` or `partial` bundles, unless the prompt has `OVERRIDE-ROUND-CAP: <reason>`.
+- **Check:** `cd harness && bun test tests/verify-infra.test.ts tests/smart-stop.test.ts`. After 7 days, rerun the baseline queries in the spec.
+- **Gotcha:** a fresh worktree needs `bun install --frozen-lockfile` in `harness/`, or 10 tests fail on missing modules. That is an `infra` failure, not a code bug.
+
 ## 2026-12-14: Den VM session leases (`den-session-lease`)
 
 - **What changed:** `harness/src/transfer.ts` adds a 900 s single-owner lease created on `activate` with a fresh random epoch in `transfer_leases` (`018_den_lease.sql`). CLI verbs `harness transfer lease-status <session>` (returns only `{state, epoch, expiresAt}` with `expiresAt` in Unix ms), `renew <session> <epoch>`, and `reclaim <session> <epoch>`. Renew extends a current unexpired unfrozen destination to `now + 900000`, rejects stale epochs and late renewal, and keeps the epoch. Reclaim works only for the exact current destination at its stored epoch after expiry and rotates the epoch atomically into a new 900 s lease. Expiry blocks prompts and tools through `transferFreeze` in `harness/src/policies/transfer.ts` and blocks normal transfer verbs (`prepare`, `release`, `cancel`) on the expired session. The `lease` job in `harness/src/jobs/lease.ts`, registered in `harness/src/jobs/jobs.ts` at `*/5 * * * *`, calls `renewDueLeases` from `harness-serve` (`startJobs`) and renews only current unexpired unfrozen destination leases; it marks overdue leases expired and never revives an expired owner. Prior freeze rules are preserved. Local sessions with no lease row stay independent.

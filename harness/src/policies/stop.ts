@@ -1,10 +1,11 @@
 // stop event: stop-proof (a done claim needs shown output) and stop-finish (smart stop).
+import type { Database } from "bun:sqlite"
 import { judge, type ChoiceQuestion, type Question } from "../judgment.ts"
 import { mode } from "../ledger/registry.ts"
 import { parse } from "../shell/parse.ts"
 import { turnOf, type Turn } from "../turn.ts"
 import { allow, hit, q1, type Env, type Out } from "./util.ts"
-import { hasRealWorkThisTurn, liveUnkeptProcesses, liveWorkers, ownLiveWork, wrappedThisTurn } from "./wrapup.ts"
+import { hasRealWorkThisTurn, LIVE_WORK_MS, liveUnkeptProcesses, ownLiveWork, wrappedThisTurn } from "./wrapup.ts"
 
 export { ownLiveWork }
 
@@ -81,9 +82,9 @@ function linksCheck(env: Env, reply: string): Check | null {
   return { id: "stop-links", message: LINKS_MSG }
 }
 
-// stop-finish: classify why a root session is stopping and send back a specific nudge up to
-// FINISH_NUDGES times a turn. A question-tool call, a done reply, or a true Alex-only blocker ends the turn.
-export const FINISH_NUDGES = 3
+// stop-finish: classify why a root session is stopping and send back a specific nudge at most
+// FINISH_NUDGES (1) time per turn. A question-tool call, a done reply, or a true Alex-only blocker ends the turn.
+export const FINISH_NUDGES = 1
 const FINISH_TIMEOUT_MS = 5000
 const FINISH_STATE_CHARS = 1500
 const FINISH_MAX_STATE_CHARS = 2500
@@ -224,13 +225,62 @@ const GOAL_GAP_Q: Question = {
   fallback: () => 0,
 }
 
-async function finishCheck(c: StopCtx): Promise<Check | null> {
-  const lastQ = q1<{ event: string; turn: number | null }>(
-    c.env.db,
-    "select event, turn from journal where session_id = ? and event in ('question.asked', 'question.answered') order by seq desc limit 1",
-    c.env.ev.session,
+function hasRunningWorker(db: Database, session: string, now: number): boolean {
+  return !!q1(
+    db,
+    `select 1 as x from workers
+     where parent_session_id = ? and worker_session_id is not null
+       and finished_at is null
+       and coalesce(last_active_event, '') not in ('stop', 'session.end')
+       and coalesce(last_active_at, last_activity, 0) > ?
+     limit 1`,
+    session,
+    now - LIVE_WORK_MS,
   )
-  if (lastQ?.event === "question.asked" && lastQ.turn === c.env.turn) return null
+}
+
+function hasPendingQuestionOrApproval(db: Database, session: string, turn: number): boolean {
+  const lastQ = q1<{ event: string; turn: number | null }>(
+    db,
+    "select event, turn from journal where session_id = ? and event in ('question.asked', 'question.answered') order by seq desc limit 1",
+    session,
+  )
+  if (lastQ?.event === "question.asked" && lastQ.turn === turn) return true
+  const turnStart =
+    q1<{ s: number | null }>(db, "select min(seq) as s from journal where session_id = ? and turn = ?", session, turn)?.s ?? 0
+  const lastApproval = q1<{ event: string }>(
+    db,
+    `select event from journal
+     where session_id = ? and seq >= ?
+       and event in ('grant.offer', 'grant', 'question.answered', 'command.approved', 'command.declined', 'elicit.declined', 'elicit.failed')
+     order by seq desc limit 1`,
+    session,
+    turnStart,
+  )
+  if (lastApproval?.event === "grant.offer") return true
+  return !!q1(
+    db,
+    "select 1 as x from requests where session_id = ? and state = 'open' and review_seq >= ? limit 1",
+    session,
+    turnStart,
+  )
+}
+
+function workstreamClosedOrBlocked(db: Database, session: string): boolean {
+  const row = q1<{ state: string | null }>(
+    db,
+    "select state from workstreams where owner_session_id = ? order by updated_at desc, id desc limit 1",
+    session,
+  )
+  const st = (row?.state ?? "").trim().toLowerCase()
+  return st === "done" || st === "blocked"
+}
+
+async function finishCheck(c: StopCtx): Promise<Check | null> {
+  if (hasPendingQuestionOrApproval(c.env.db, c.env.ev.session, c.env.turn)) {
+    c.data.finish_pending_input = true
+    return { id: "stop-finish", message: "Pending question or approval in this turn; allowing stop.", advise: true }
+  }
   const replyTail = c.reply.slice(-FINISH_STATE_CHARS)
   if (!replyTail.trim()) {
     c.data.finish_class = "done"
@@ -280,8 +330,18 @@ async function finishCheck(c: StopCtx): Promise<Check | null> {
     c.data.goal_gap_source = goalGap.source
   }
   const hasGoalGap = !!goalGap && goalGap.value >= GOAL_GAP_THRESHOLD && !/\bHARNESS-OK\b/.test(replyTail)
+  const runningWorker = hasRunningWorker(c.env.db, c.env.ev.session, c.env.ev.time)
+  const finishHit = (check: Check): Check => {
+    if (!runningWorker) return check
+    c.data.finish_live_worker = true
+    return { ...check, advise: true }
+  }
   if (cls === "done") {
-    if (hasGoalGap) return { id: "stop-finish", message: GOAL_GAP_MSG, data: { goal_gap_hit: true } }
+    if (hasGoalGap) return finishHit({ id: "stop-finish", message: GOAL_GAP_MSG, data: { goal_gap_hit: true } })
+    if (runningWorker) {
+      c.data.finish_live_worker = true
+      return null
+    }
     if (!hasRealWorkThisTurn(c.env.db, c.env.ev.session, c.env.turn, c.turn)) return null
     const nudged = q1(
       c.env.db,
@@ -298,14 +358,14 @@ async function finishCheck(c: StopCtx): Promise<Check | null> {
     c.data.self_do = selfDo.value
     c.data.self_do_source = selfDo.source
     if (!/\bHARNESS-OK\b/.test(replyTail) && selfDo.value >= SELF_DO_THRESHOLD) {
-      return { id: "stop-finish", message: SELF_DO_MSG }
+      return finishHit({ id: "stop-finish", message: SELF_DO_MSG })
     }
-    if (hasGoalGap) return { id: "stop-finish", message: GOAL_GAP_MSG, data: { goal_gap_hit: true } }
+    if (hasGoalGap) return finishHit({ id: "stop-finish", message: GOAL_GAP_MSG, data: { goal_gap_hit: true } })
     return null
   }
   if (cls === "wait_own") {
     // A tracked background worker messages back when idle (the parent must not poll it), so allow and log advise before goal_gap.
-    if (liveWorkers(c.env.db, c.env.ev.session, c.env.ev.time).length > 0) {
+    if (runningWorker) {
       c.data.finish_grounded = true
       c.data.finish_live_worker = true
       return { id: "stop-finish", message: SEND_BACK[cls], advise: true }
@@ -315,7 +375,7 @@ async function finishCheck(c: StopCtx): Promise<Check | null> {
     c.data.finish_grounded = grounded
     if (!grounded) return null
   }
-  return { id: "stop-finish", message: SEND_BACK[cls] }
+  return finishHit({ id: "stop-finish", message: SEND_BACK[cls] })
 }
 
 // What a stop check sees. `data` is the journal data of this stop.
@@ -354,7 +414,11 @@ const single = (
 export const STOP_CHECKS: StopCheck[] = [
   single("stop-proof", (c) => proofCheck(c.env, c.turn.edited, c.reply), (c) => !c.worker || c.ownWt.length > 0),
   single("stop-links", (c) => linksCheck(c.env, c.reply)),
-  single("stop-finish", (c) => finishCheck(c), (c) => !c.worker && !wrappedThisTurn(c.env.db, c.env.ev.session, c.env.turn)),
+  single(
+    "stop-finish",
+    (c) => finishCheck(c),
+    (c) => !c.worker && !wrappedThisTurn(c.env.db, c.env.ev.session, c.env.turn) && !workstreamClosedOrBlocked(c.env.db, c.env.ev.session),
+  ),
 ]
 
 // A rule sends back once per turn, except these, which may repeat up to their count.
@@ -399,7 +463,7 @@ export async function stopChecks(env: Env): Promise<Out> {
       sinceSeq,
     )
     const prev: string[] = last?.data_json ? (JSON.parse(last.data_json).checks ?? []) : []
-    todo = fired.filter((c) => !prev.includes(c.id) || REPEATS[c.id])
+    todo = fired.filter((c) => !prev.includes(c.id) || (REPEATS[c.id] ?? 1) > 1)
     if (!todo.length) return allow({ data: { ...data, repeated: fired.map((c) => c.id) }, reason: `already sent back for: ${fired.map((c) => c.id).join(", ")}` })
   }
 

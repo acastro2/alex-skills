@@ -39,6 +39,8 @@ export function parseAcceptance(prompt: string): string[] {
       out.push(tick[1].trim())
       return
     }
+    // "cmd -> expected result": the part after " -> " is the expected outcome, not shell (it parsed as a redirect).
+    c = c.split(/\s+->\s+/)[0].trim()
     c = c.replace(/\s+\([^()]*\)\s*$/, "").trim() // a trailing "(must print [])" note
     const prog = c.split(/\s+/)[0] ?? ""
     const looksLikeCommand = /^(?:\.{0,2}\/|~\/)/.test(prog) || (/^[a-z][\w.+-]*$/.test(prog) && Bun.which(prog) !== null) || ["cd", "test", "["].includes(prog)

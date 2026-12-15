@@ -153,14 +153,12 @@ test("classifies stop replies, sends specific nudges, catches self-doable needs_
   }
 })
 
-test("allows the 4th nudge in one turn (cap) and never nudges a worker session", async () => {
+test("allows the 2nd nudge in one turn (cap 1) and never nudges a worker session", async () => {
   await decide(ev({ event: "prompt", prompt: "go" }))
   const reply = "Now the template sync. First I'll check what the interrupted call left in the local clone."
-  for (let i = 0; i < 3; i++) {
-    const d = await stop(reply)
-    expect(d.outcome).toBe("deny")
-    expect(d.ruleId).toBe("stop-finish")
-  }
+  const d = await stop(reply)
+  expect(d.outcome).toBe("deny")
+  expect(d.ruleId).toBe("stop-finish")
   expect((await stop(reply)).outcome).toBe("allow")
   expect((await stop(reply, { session: "w1", parentSession: "s1" })).outcome).toBe("allow")
 })
@@ -439,13 +437,11 @@ test("resets stop-finish nudge budget after wake.delivered or question.answered 
   const now = Date.now()
   await decide(ev({ event: "prompt", session: s, prompt: "Ship it", time: now }))
 
-  // Burn all FINISH_NUDGES (3) on announced stops.
-  for (let i = 0; i < 3; i++) {
-    const d = await stop("Next I will run the deploy.", { session: s, time: now + 10 + i })
-    expect(d.outcome).toBe("deny")
-    expect(d.ruleId).toBe("stop-finish")
-  }
-  // 4th stop in the same phase is capped -> allow (advise).
+  // Burn the single FINISH_NUDGES (1) on an announced stop.
+  const first = await stop("Next I will run the deploy.", { session: s, time: now + 10 })
+  expect(first.outcome).toBe("deny")
+  expect(first.ruleId).toBe("stop-finish")
+  // 2nd stop in the same phase is capped -> allow (advise).
   const capped = await stop("Next I will run the deploy.", { session: s, time: now + 20 })
   expect(capped.outcome).toBe("allow")
 
@@ -460,10 +456,8 @@ test("resets stop-finish nudge budget after wake.delivered or question.answered 
   expect(afterWake.outcome).toBe("deny")
   expect(afterWake.ruleId).toBe("stop-finish")
 
-  // Burn the remaining 2 nudges after wake.
-  expect((await stop("Next I will run the deploy.", { session: s, time: now + 41 })).outcome).toBe("deny")
-  expect((await stop("Next I will run the deploy.", { session: s, time: now + 42 })).outcome).toBe("deny")
-  expect((await stop("Next I will run the deploy.", { session: s, time: now + 43 })).outcome).toBe("allow")
+  // The wake granted one nudge; the next stop is capped again.
+  expect((await stop("Next I will run the deploy.", { session: s, time: now + 41 })).outcome).toBe("allow")
 
   // question.answered in the same turn also resets the nudge budget.
   append(db, { session_id: s, turn: 1, time: now + 50, event: "question.answered" })

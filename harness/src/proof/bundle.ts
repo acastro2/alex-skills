@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 
-export type Verdict = "green" | "red" | "partial"
+export type Verdict = "green" | "red" | "partial" | "infra"
 
 export interface Rerun {
   command: string
