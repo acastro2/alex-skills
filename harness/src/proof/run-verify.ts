@@ -19,6 +19,7 @@ interface Worker {
   worktree_id: string | null
   base_sha: string | null
   acceptance: string | null
+  task_kind: string | null
 }
 
 // Short verdict summary for the parent: who, verdict, head, acceptance result, bundle, known gaps,
@@ -55,7 +56,7 @@ export const VERIFIER_NEXT =
   "Next: unless the change is L1 trivial (config value, rename, text), spawn the `verifier` agent with the contract's OBJECTIVE and ACCEPTANCE and the worktree path only (no worker summary). Accept on PASS; on FAIL send its repro to the worker."
 
 export async function runVerify(db: Database, workerId: string, cwdArg?: string): Promise<void> {
-  const w = db.query("select id, parent_session_id, worker_session_id, worktree_id, base_sha, acceptance from workers where id = ?").get(workerId) as Worker | null
+  const w = db.query("select id, parent_session_id, worker_session_id, worktree_id, base_sha, acceptance, task_kind from workers where id = ?").get(workerId) as Worker | null
   if (!w) throw new Error(`unknown worker: ${workerId}`)
   const parent = db.query("select tool, cwd from sessions where id = ?").get(w.parent_session_id) as { tool: string; cwd: string | null } | null
   const wt = w.worktree_id ? (db.query("select path from worktrees where id = ?").get(w.worktree_id) as { path: string } | null) : null
@@ -76,6 +77,7 @@ export async function runVerify(db: Database, workerId: string, cwdArg?: string)
       testGlobs: TEST_GLOBS,
       workerId: w.id,
       snapshot: true,
+      taskKind: w.task_kind,
     })
     text = summaryOf(w.id, b)
     outcome = b.verdict

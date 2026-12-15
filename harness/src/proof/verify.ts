@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs"
+import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, relative } from "node:path"
 import { append, upsertSession } from "../ledger/journal.ts"
@@ -9,6 +9,8 @@ import { parse } from "../shell/parse.ts"
 import { digestOf, type Bundle, type Rerun, type Verdict, type Verified } from "./bundle.ts"
 
 const TIMEOUT_MS = 10 * 60 * 1000
+const MUTANT_TIMEOUT_MS = 120 * 1000
+const MAX_MUTANTS = 4
 const TAIL_LINES = 40
 
 // Keep in sync with the `general` deny list in ~/.config/opencode/opencode.jsonc.
@@ -43,7 +45,11 @@ export interface VerifyOpts {
   knownGaps?: string
   // A dirty tree is verified as a snapshot commit of the working tree (workers do not commit). Off: a dirty tree is partial.
   snapshot?: boolean
+  taskKind?: string | null
 }
+
+const BUGFIX_KINDS = new Set(["bugfix", "bug-fix", "fix"])
+const isBugfixKind = (k?: string | null): boolean => !!k && BUGFIX_KINDS.has(k.trim().toLowerCase())
 
 export function git(cwd: string, ...args: string[]): { code: number; out: string; err: string } {
   const p = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" })
@@ -158,21 +164,206 @@ function repoVerify(root: string): string | null {
   return null
 }
 
-async function runCommand(command: string, cwd: string, env?: Record<string, string | undefined>): Promise<Rerun> {
+async function runCommand(
+  command: string,
+  cwd: string,
+  env?: Record<string, string | undefined>,
+  timeoutMs = TIMEOUT_MS,
+): Promise<Rerun> {
   const dir = mkdtempSync(join(tmpdir(), "harness-run-"))
   const file = join(dir, "out")
   // Output goes to a file, not a pipe: a child that outlives a timeout cannot hold the read open.
   const fd = openSync(file, "w")
   try {
-    const p = Bun.spawn(["sh", "-c", command], { cwd, env, stdin: "ignore", stdout: fd, stderr: fd, timeout: TIMEOUT_MS, killSignal: "SIGKILL" })
+    const p = Bun.spawn(["sh", "-c", command], { cwd, env, stdin: "ignore", stdout: fd, stderr: fd, timeout: timeoutMs, killSignal: "SIGKILL" })
     const code = await p.exited
     const timedOut = p.signalCode === "SIGKILL"
     closeSync(fd)
     const tail = lines(readFileSync(file, "utf8")).slice(-TAIL_LINES).join("\n")
-    return { command, exit: timedOut ? 124 : (code ?? 1), tail: timedOut ? `${tail}\n[timed out after 10 minutes]`.trim() : tail }
+    const minutes = Math.round(timeoutMs / 60000)
+    return { command, exit: timedOut ? 124 : (code ?? 1), tail: timedOut ? `${tail}\n[timed out after ${minutes} minutes]`.trim() : tail }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+}
+
+function localRewriter(o: VerifyOpts, wt: string): (c: string) => string {
+  const top = git(o.cwd, "rev-parse", "--show-toplevel").out.trim() || o.cwd
+  const homes = [...new Set([top, realOr(top)])].sort((a, b) => b.length - a.length)
+  return (c: string) => homes.reduce((s, h) => s.split(h).join(wt), c)
+}
+
+// Reruns the contract acceptance on the recorded base commit in its own clean worktree.
+async function baseReproducer(o: VerifyOpts, base: string): Promise<{ reruns: Rerun[]; reproducer: boolean }> {
+  const tmp = mkdtempSync(join(tmpdir(), "harness-base-"))
+  const bwt = join(tmp, "wt")
+  const reruns: Rerun[] = []
+  try {
+    gitOk(o.cwd, "worktree", "add", "--detach", bwt, base)
+    const binDirs = linkDeps(o.cwd, bwt)
+    const runEnv = binDirs.length ? { ...process.env, PATH: [...binDirs, process.env.PATH ?? ""].filter(Boolean).join(":") } : undefined
+    const local = localRewriter(o, bwt)
+    for (const c of o.commands) reruns.push({ ...(await runCommand(local(c), bwt, runEnv)), command: c })
+  } finally {
+    git(o.cwd, "worktree", "remove", "--force", bwt)
+    rmSync(tmp, { recursive: true, force: true })
+  }
+  const reproducer = reruns.some((r) => r.exit !== 0 && classifyInfra(r.tail) === null)
+  return { reruns, reproducer }
+}
+
+const SOURCE_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|kts|cs|c|h|cc|cpp|hpp|rb|php|swift|scala|tf)$/
+
+interface Mutant {
+  file: string
+  line: number
+  before: string
+  after: string
+}
+
+function replaceOnce(line: string, at: number, len: number, repl: string): string {
+  return line.slice(0, at) + repl + line.slice(at + len)
+}
+
+// Fixed operator order: the first operator group found on the line wins, so mutant choice is deterministic.
+function mutateLine(line: string): string | null {
+  let m = /!==|===/.exec(line)
+  if (m) return replaceOnce(line, m.index, 3, m[0] === "===" ? "!==" : "===")
+
+  for (let i = 0; i < line.length; i++) {
+    if (line.startsWith("==", i)) {
+      if (line[i - 1] === "=" || line[i - 1] === "!" || line[i + 2] === "=") continue
+      return replaceOnce(line, i, 2, "!=")
+    }
+    if (line.startsWith("!=", i)) {
+      if (line[i + 2] === "=") continue
+      return replaceOnce(line, i, 2, "==")
+    }
+  }
+
+  for (let i = 0; i < line.length; i++) {
+    if (line.startsWith(">=", i)) {
+      if (line[i - 1] === ">") continue
+      return replaceOnce(line, i, 2, ">")
+    }
+    if (line[i] === ">") {
+      const prev = line[i - 1] ?? ""
+      const next = line[i + 1] ?? ""
+      if (next === "=" || next === ">" || prev === "=" || prev === "-" || prev === ">") continue
+      return replaceOnce(line, i, 1, ">=")
+    }
+  }
+
+  for (let i = 0; i < line.length; i++) {
+    if (line.startsWith("<=", i)) {
+      if (line[i - 1] === "<") continue
+      return replaceOnce(line, i, 2, "<")
+    }
+    if (line[i] === "<") {
+      if (line.startsWith("<!--", i)) continue
+      const prev = line[i - 1] ?? ""
+      const next = line[i + 1] ?? ""
+      if (next === "=" || next === "<" || prev === "<" || prev === "-") continue
+      return replaceOnce(line, i, 1, "<=")
+    }
+  }
+
+  for (let i = 0; i < line.length; i++) {
+    if (line.startsWith("&&", i)) return replaceOnce(line, i, 2, "||")
+    if (line.startsWith("||", i)) return replaceOnce(line, i, 2, "&&")
+  }
+
+  m = /\b(true|false)\b/.exec(line)
+  if (m) return replaceOnce(line, m.index, m[0].length, m[0] === "true" ? "false" : "true")
+  m = /\b(True|False)\b/.exec(line)
+  if (m) return replaceOnce(line, m.index, m[0].length, m[0] === "True" ? "False" : "True")
+
+  for (let i = 0; i < line.length; i++) {
+    if (line.startsWith(" and ", i)) return replaceOnce(line, i, 5, " or ")
+    if (line.startsWith(" or ", i)) return replaceOnce(line, i, 4, " and ")
+  }
+  return null
+}
+
+function mutantCandidates(o: VerifyOpts, changed: string[], base: string, head: string): Mutant[] {
+  const globs = [...new Set([...TEST_GLOBS, ...(o.testGlobs ?? [])])]
+  const matchers = globs.map((g) => new Bun.Glob(g))
+  const files = changed.filter((f) => SOURCE_EXT.test(f) && !f.endsWith(".md") && !matchers.some((m) => m.match(f))).sort()
+  const out: Mutant[] = []
+  outer: for (const file of files) {
+    const d = git(o.cwd, "diff", "-U0", `${base}..${head}`, "--", file)
+    if (d.code !== 0) continue
+    let newLine = 0
+    for (const l of d.out.split("\n")) {
+      const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l)
+      if (h) {
+        newLine = Number(h[1])
+        continue
+      }
+      if (!newLine) continue
+      if (l.startsWith("+++")) continue
+      if (l.startsWith("+")) {
+        const before = l.slice(1)
+        const after = mutateLine(before)
+        if (after !== null) {
+          out.push({ file, line: newLine, before, after })
+          if (out.length >= MAX_MUTANTS) break outer
+        }
+        newLine++
+      } else if (l.startsWith(" ")) {
+        newLine++
+      }
+    }
+  }
+  return out
+}
+
+async function applyMutants(
+  wt: string,
+  commands: string[],
+  runEnv: Record<string, string | undefined> | undefined,
+  local: (c: string) => string,
+  candidates: Mutant[],
+): Promise<{ checked: number; killed: number; survived: number; skipped: number; score: number; survivors: Mutant[] }> {
+  let killed = 0
+  let survived = 0
+  let skipped = 0
+  const survivors: Mutant[] = []
+  for (const m of candidates) {
+    const abs = join(wt, m.file)
+    const original = readFileSync(abs)
+    let applied = false
+    try {
+      const arr = original.toString("utf8").split("\n")
+      const idx = m.line - 1
+      if (idx < 0 || idx >= arr.length) continue
+      const line = arr[idx]!
+      const cr = line.endsWith("\r") ? "\r" : ""
+      if (line.slice(0, line.length - cr.length) !== m.before) continue
+      arr[idx] = m.after + cr
+      writeFileSync(abs, arr.join("\n"))
+      applied = true
+      let allZero = true
+      let realFail = false
+      let infraFail = false
+      for (const c of commands) {
+        const r = await runCommand(local(c), wt, runEnv, MUTANT_TIMEOUT_MS)
+        if (r.exit === 0) continue
+        allZero = false
+        if (r.exit === 124 || classifyInfra(r.tail) === null) realFail = true
+        else infraFail = true
+      }
+      if (realFail) killed++
+      else if (allZero) {
+        survived++
+        survivors.push(m)
+      } else if (infraFail) skipped++
+    } finally {
+      if (applied) writeFileSync(abs, original)
+    }
+  }
+  const checked = killed + survived
+  return { checked, killed, survived, skipped, score: checked ? killed / checked : 1, survivors }
 }
 
 function store(
@@ -392,18 +583,41 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
     if (committed && !commands.includes(committed)) commands.push(committed)
     // A command that names the source folder (`cd <worktree> && bun test`) must run in this copy of the recorded sha,
     // not in the live folder, which may change while it runs (seen live 2026-11-28). Longest path first.
-    const top = git(o.cwd, "rev-parse", "--show-toplevel").out.trim() || o.cwd
-    const homes = [...new Set([top, realOr(top)])].sort((a, b) => b.length - a.length)
-    const local = (c: string) => homes.reduce((s, h) => s.split(h).join(wt), c)
+    const local = localRewriter(o, wt)
     for (const c of commands) reruns.push({ ...(await runCommand(local(c), wt, runEnv)), command: c })
+
+    const configChanged = base ? changedRunnerConfigs(o.cwd, base, head) : []
+    let verified = verdictOf(clean, reruns, o.commands, configChanged)
+
+    if (verified.verdict === "green" && isBugfixKind(o.taskKind) && base && o.commands.length > 0) {
+      const baseRun = await baseReproducer(o, base)
+      did.base_reruns = baseRun.reruns
+      did.reproducer = baseRun.reproducer
+      if (!baseRun.reproducer) {
+        const failed = baseRun.reruns.filter((r) => r.exit !== 0)
+        const tools = [...new Set(failed.map((r) => classifyInfra(r.tail)).filter((t): t is string => t !== null))]
+        const reason = failed.length ? `no reproducer: base run blocked by missing tool: ${tools.join(", ")}` : "no reproducer: acceptance passes on base"
+        verified = { ...verified, verdict: "partial", reason }
+      }
+    }
+
+    if (verified.verdict === "green" && base) {
+      const candidates = mutantCandidates(o, changed, base, head)
+      if (candidates.length) {
+        const mutation = await applyMutants(wt, commands, runEnv, local, candidates)
+        did.mutation = mutation
+        if (mutation.survived > 0) {
+          const s = mutation.survivors[0]!
+          verified = { ...verified, verdict: "partial", reason: `mutation survived: ${s.file}:${s.line} \`${s.before}\` -> \`${s.after}\`` }
+        }
+      }
+    }
+
+    return store(db, o, head, verified.verdict, did, verified)
   } finally {
     git(o.cwd, "worktree", "remove", "--force", wt)
     rmSync(tmp, { recursive: true, force: true })
   }
-
-  const configChanged = base ? changedRunnerConfigs(o.cwd, base, head) : []
-  const verified = verdictOf(clean, reruns, o.commands, configChanged)
-  return store(db, o, head, verified.verdict, did, verified)
 }
 
 const SKIP_DIRS = new Set([".git", "dist", "build", "target", ".next", ".turbo", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", "coverage"])
