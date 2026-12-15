@@ -38,10 +38,10 @@ export interface OpenChatsResult {
 const HOUR_MS = 3600_000
 const REX_SESSION = "opencode-chats"
 const STATUS_RANK: Record<ChatStatus, number> = { waiting: 0, working: 1, idle: 2, off: 3, unknown: 4 }
-const DONE_THRESHOLD = 0.80
+const DONE_THRESHOLD = 0.6 // Alex 2026-12-15: "done" is broad; 0.80 kept finished chats open
 const JEV_CONCURRENCY = 6
 const DONE_Q =
-  "Is this chat's work finished: the assistant's last message reports the asked work as done, shipped or answered, with no open question, no pending step, no next step it said it would do, and nothing waiting on Alex? wrapped_up_after_last_prompt=true means the agent formally closed the task. Out-of-scope follow-ups listed as Later or Open for another time are not pending work; a direct question or a step it says it will do next is."
+  "Did the assistant's last reply fully answer or deliver what the user's last message asked (last_user vs last_assistant)? Count it as done when the question is answered, the report or draft is delivered, or the work is reported done or shipped, even if the reply also lists follow-ups, Later or Open items, suggestions, optional offers, or overdue items. Count it as not done only when the reply is mid-work progress, says the agent will do a next step itself, asks Alex a question it needs answered to continue, or says a step now waits on Alex (a merge, an approval, a secret, a decision). wrapped_up_after_last_prompt=true means the agent formally closed the task."
 
 // Same style as ~/.config/opencode/rex-opencode-tab-label: keep a leading emoji
 // (the title agent adds one), then 3 lowercase hyphen words, at most 30 chars.
