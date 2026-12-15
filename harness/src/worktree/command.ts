@@ -769,6 +769,10 @@ const DEPLOY_MAX_PLAN_LINES = 40
 const DEPLOY_MAX_PREV_RUNS = 15
 const DEPLOY_MAX_COMPARE_COMMITS = 50
 const DEPLOY_MAX_PRS = 20
+const DEPLOY_EVIDENCE_MAX_PRS = 5
+const DEPLOY_MAX_BODY_CHARS = 1500
+const DEPLOY_MAX_DIFF_RESOURCES = 50
+const DEPLOY_MAX_STATE_CHARS = 29_999
 const CI_JUDGE_TIMEOUT_MS = 3000
 const CI_REFUSE_P = 0.8
 const CI_UNRELATED_P = 0.2
@@ -785,11 +789,21 @@ const CI_FACTORS: Record<string, GateFactor> = {
   prod: { label: "gates prod", question: noul("Does a failing or running check gate a production plan or deploy?") },
 }
 const DEPLOY_RISK_Q = noul(
-  "Does this deployment plan create, change or destroy something the PR or PRs (title/prs + changed files) do not explain, so approving risks prod?",
+  "Does this deployment plan create, change or destroy something the PR or PRs (title/prs, pr_details body and file_changes, removed_resources, added_resources, and changed files) do not explain, so approving risks prod? A planned destroy is explained when its resource address (last two parts, e.g. aws_iam_role_policy.foo) or enclosing module matches removed_resources, or when a PR body in pr_details names it.",
 )
 const DEPLOY_FACTORS: Record<string, GateFactor> = {
-  destroy: { label: "unexplained destroy/replace", question: noul("Does the plan destroy or replace something the PR does not mention?") },
-  scope: { label: "outside the PR", question: noul("Does the plan touch resources outside what the PR title and changed files describe?") },
+  destroy: {
+    label: "unexplained destroy/replace",
+    question: noul(
+      "Does the plan destroy or replace a resource whose address (last two parts) or module is NOT in removed_resources and NOT named as removed/replaced in pr_details body or PR title?",
+    ),
+  },
+  scope: {
+    label: "outside the PR",
+    question: noul(
+      "Does the plan touch resources outside what the PR title, pr_details (body and file_changes), removed_resources, added_resources, and changed files describe?",
+    ),
+  },
   data: { label: "prod data store", question: noul("Does the plan change a data store (database, bucket, queue, table) in production?") },
 }
 const REVIEW_RISK_Q = noul(
@@ -980,7 +994,11 @@ async function evalGateBand(
   const factorValues: Record<string, number> = {}
   const scored: Array<[string, number]> = []
   try {
-    const res = await runJudge(qs, state, { timeoutMs: CI_JUDGE_TIMEOUT_MS, failFast: true })
+    const res = await runJudge(qs, state, {
+      timeoutMs: CI_JUDGE_TIMEOUT_MS,
+      failFast: true,
+      ...(event === "deploy.gate" ? { maxState: DEPLOY_MAX_STATE_CHARS } : {}),
+    })
     const ans = res.matters
     if (ans?.source === "jev" || ans?.source === "fallback") jevSource = ans.source
     if (ans?.source === "jev" && typeof ans.value === "number" && Number.isFinite(ans.value)) p = ans.value
@@ -1410,7 +1428,142 @@ function collectMergedPrsInRange(
   }
 }
 
-async function checkDeployApproval(
+interface DeployPrDetail {
+  number: number
+  body: string
+  file_changes: Array<{ path: string; additions: number; deletions: number }>
+}
+
+function isIacDiffPath(p: string): boolean {
+  const s = p.trim().replace(/^"|"$/g, "").toLowerCase()
+  if (s.endsWith(".tftest.hcl")) return false
+  return s.endsWith(".tf") || s.endsWith(".tofu") || s.endsWith(".hcl")
+}
+
+function parseIacDiffResources(diffText: string): { removed: Set<string>; added: Set<string> } {
+  const removed = new Set<string>()
+  const added = new Set<string>()
+  let inIacFile = false
+  for (const raw of diffText.split(/\r?\n/)) {
+    if (raw.startsWith("diff --git ")) {
+      const m = /^diff --git (?:"a\/([^"]+)"|a\/(.+?)) (?:"b\/([^"]+)"|b\/(.+))$/.exec(raw)
+      const aPath = m ? (m[1] ?? m[2] ?? "") : ""
+      const bPath = m ? (m[3] ?? m[4] ?? "") : ""
+      inIacFile = isIacDiffPath(aPath) || isIacDiffPath(bPath)
+      continue
+    }
+    if (!inIacFile) continue
+    const m = /^([-+])\s*(resource|module|data)\s+"([^"]+)"(?:\s+"([^"]+)")?/.exec(raw)
+    if (!m) continue
+    const sign = m[1]!
+    const kind = m[2]!
+    const first = m[3]!
+    const second = m[4]
+    let addr: string | null = null
+    if (kind === "module") addr = `module.${first}`
+    else if (kind === "resource" && second) addr = `${first}.${second}`
+    else if (kind === "data" && second) addr = `data.${first}.${second}`
+    if (!addr) continue
+    const cleaned = cleanLine(addr)
+    if (!cleaned) continue
+    if (sign === "-") removed.add(cleaned)
+    else added.add(cleaned)
+  }
+  // Moved or edited in the same PR, not removed.
+  for (const addr of [...removed]) {
+    if (added.has(addr)) {
+      removed.delete(addr)
+      added.delete(addr)
+    }
+  }
+  return { removed, added }
+}
+
+function collectDeployPrEvidence(
+  repo: string,
+  prNums: number[],
+  run: Gh,
+): { removed_resources: string[]; added_resources: string[]; pr_details: DeployPrDetail[] } {
+  const removedSet = new Set<string>()
+  const addedSet = new Set<string>()
+  const prDetails: DeployPrDetail[] = []
+  for (const n of prNums.slice(0, DEPLOY_EVIDENCE_MAX_PRS)) {
+    const viewRes = safeRunGh(repo, ["pr", "view", String(n), "-R", repo, "--json", "title,body,files"], run)
+    if (viewRes.code === 0) {
+      try {
+        const v = JSON.parse(viewRes.stdout) as { body?: unknown; files?: unknown }
+        if (v && typeof v === "object" && !Array.isArray(v)) {
+          const body = typeof v.body === "string" ? cleanLine(v.body.replace(ANSI_RE, "")).slice(0, DEPLOY_MAX_BODY_CHARS) : ""
+          const file_changes: Array<{ path: string; additions: number; deletions: number }> = []
+          if (Array.isArray(v.files)) {
+            for (const f of v.files) {
+              if (file_changes.length >= CI_MAX_FILES) break
+              if (!f || typeof f !== "object") continue
+              const fo = f as { path?: unknown; additions?: unknown; deletions?: unknown }
+              const path = typeof fo.path === "string" ? cleanLine(fo.path) : ""
+              if (!path) continue
+              file_changes.push({
+                path,
+                additions: typeof fo.additions === "number" && Number.isFinite(fo.additions) ? fo.additions : 0,
+                deletions: typeof fo.deletions === "number" && Number.isFinite(fo.deletions) ? fo.deletions : 0,
+              })
+            }
+          }
+          prDetails.push({ number: n, body, file_changes })
+        }
+      } catch {
+        // Skip malformed view payload; never fail the gate.
+      }
+    }
+    const diffRes = safeRunGh(repo, ["pr", "diff", String(n), "-R", repo], run)
+    if (diffRes.code === 0 && diffRes.stdout) {
+      const { removed, added } = parseIacDiffResources(diffRes.stdout)
+      for (const addr of removed) {
+        if (removedSet.size >= DEPLOY_MAX_DIFF_RESOURCES) break
+        removedSet.add(addr)
+      }
+      for (const addr of added) {
+        if (addedSet.size >= DEPLOY_MAX_DIFF_RESOURCES) break
+        addedSet.add(addr)
+      }
+    }
+  }
+  return {
+    removed_resources: [...removedSet],
+    added_resources: [...addedSet],
+    pr_details: prDetails,
+  }
+}
+
+function serializeDeployState(
+  stateObj: Record<string, unknown>,
+  prDetails: DeployPrDetail[],
+  maxChars = DEPLOY_MAX_STATE_CHARS,
+): string {
+  const details = prDetails.map((d) => ({
+    number: d.number,
+    body: d.body,
+    file_changes: [...d.file_changes],
+  }))
+  const obj = { ...stateObj, pr_details: details }
+  let out = JSON.stringify(obj)
+  if (out.length <= maxChars) return out
+  while (out.length > maxChars && details.some((d) => d.body.length > 0)) {
+    for (const d of details) {
+      if (d.body.length > 0) d.body = d.body.slice(0, Math.floor(d.body.length / 2))
+    }
+    out = JSON.stringify(obj)
+  }
+  while (out.length > maxChars && details.some((d) => d.file_changes.length > 0)) {
+    for (const d of details) {
+      if (d.file_changes.length > 0) d.file_changes.length = Math.floor(d.file_changes.length / 2)
+    }
+    out = JSON.stringify(obj)
+  }
+  return out
+}
+
+export async function checkDeployApproval(
   db: Database,
   session: string,
   repo: string,
@@ -1585,20 +1738,27 @@ async function checkDeployApproval(
     recordGate(db, session, "deploy.gate", "unsure", { repo, run_id: runIdNum, pr: null, plan_summary: planSummary, plan_lines: planLines.length, p: null, no_pr: true })
     return { kind: "warn", envLabel, statusLines: [`🟡 PLAN: ${planSummary} (no PR found for ${sha7})`, "🟡 JEV: not asked (n/a)"] }
   }
-  const state = JSON.stringify({
-    title: prMeta?.title ?? "",
-    plan_summary: planSummary,
-    plan: planLines,
-    ...(prNum !== null ? { pr: prNum } : {}),
-    ...(deployRange ? { prs: deployRange.prs } : {}),
-    ...(deployRange?.truncated
-      ? { prs_truncated: true, prs_total_seen: deployRange.prsTotalSeen, commits_total: deployRange.commitsTotal }
-      : {}),
-    ...(prevAppliedSha ? { prev_applied_sha: prevAppliedSha } : {}),
-    ...(headBranch ? { head_branch: headBranch } : {}),
-    ...(headSha ? { head_sha: headSha } : {}),
-    files: prMeta?.files ?? [],
-  })
+  const evidencePrNums = deployRange ? deployRange.prs.map((p) => p.number) : [prNum]
+  const evidence = collectDeployPrEvidence(repo, evidencePrNums, run)
+  const state = serializeDeployState(
+    {
+      title: prMeta?.title ?? "",
+      plan_summary: planSummary,
+      plan: planLines,
+      ...(prNum !== null ? { pr: prNum } : {}),
+      ...(deployRange ? { prs: deployRange.prs } : {}),
+      ...(deployRange?.truncated
+        ? { prs_truncated: true, prs_total_seen: deployRange.prsTotalSeen, commits_total: deployRange.commitsTotal }
+        : {}),
+      ...(prevAppliedSha ? { prev_applied_sha: prevAppliedSha } : {}),
+      ...(headBranch ? { head_branch: headBranch } : {}),
+      ...(headSha ? { head_sha: headSha } : {}),
+      files: prMeta?.files ?? [],
+      removed_resources: evidence.removed_resources,
+      added_resources: evidence.added_resources,
+    },
+    evidence.pr_details,
+  )
   const gate = await evalGateBand(
     db,
     session,
