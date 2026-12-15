@@ -51,7 +51,21 @@ Each extra round roughly triples the time. The loop has three sources, in order 
 | 4. Budgets | Per-role caps from our own p75 run time (builder, verifier, scout), with a warning and a checkpoint before the cap. The orchestrator extends only on a named blocker plus progress. Builds on `worker-runtime` (#85). | p90 worker time −40%. No drop in ever-green rate. |
 | 5. Scoreboard | The weekly `gate-report` adds first-verify green, infra-red rate, rounds to green p50/p90, assignment to done p50/p90, cost per merged PR, and verifier FAILs by reason. | The report shows all baseline rows above, so each phase's effect is visible. |
 
-Order: 1 first. It is the cheapest, it removes a third of the reds, and phases 2 and 3 cannot be measured while false reds dominate. Phase 5's queries already exist in this spec and are used to check each phase. The report job ships with phase 1.
+Target correction for phase 3 (2026-12-15): the target is `stop-finish` send-backs ≤ 100 a day. `stop-proof` and `stop-links` are real gates and stay as they are; together they add about 85 a day.
+
+## Shipped together (phases 1-3, 2026-12-15)
+
+Alex chose to run phases 1 to 3 in parallel, as three lanes, each checked by its own verifier (all PASS).
+
+| Phase | Measured before apply |
+|---|---|
+| 1 Honest verify | Replay of 1,966 real red bundles (14 days): 601 become `infra`. 10 random `infra` samples are all missing tools. 10 random still-red samples are all real failures. `infra` is never green: every verdict comparison in `harness/src` was checked. |
+| 2 Frozen contract | `general` spawns with no `AC-n` line are denied. `parseAcceptance` now reads `cmd -> expected` as `cmd`: the old parse ran `->` as a shell redirect and caused a false red during this very change. |
+| 3 Stop as scheduler | Replay of 7 days of real stops: `stop-finish` 1,931 → 622 (−68%, about 89 a day). `stop-proof` and `stop-links` unchanged. New rule `round-cap` denies a 4th repair round. |
+
+Check again 7 days after apply with the baseline queries above, and record the result here.
+
+Order (original plan): 1 first. It is the cheapest, it removes a third of the reds, and phases 2 and 3 cannot be measured while false reds dominate. Phase 5's queries already exist in this spec and are used to check each phase. The report job ships with phase 1.
 
 ## Not in scope
 
