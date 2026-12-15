@@ -23,7 +23,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-const prompt = `OBJECTIVE: run check\nACCEPTANCE:\n\`bun test\`\n\n${CONTRACT_MARKER}`
+const prompt = `OBJECTIVE: run check\nAC-1: check passes\nACCEPTANCE:\n\`bun test\`\n\n${CONTRACT_MARKER}`
 
 const spawnEvent = (over: Partial<HarnessEvent>): HarnessEvent => ({
   v: 1,

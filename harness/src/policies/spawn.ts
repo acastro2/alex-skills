@@ -59,6 +59,14 @@ export function guardSpawn(env: Env): Out | null {
     const o = hit(env, "spawn-acceptance", "Add an ACCEPTANCE: block with the exact commands that prove the work.")
     if (o) return o
   }
+  if (!/^\s*-?\s*AC-\d+:/m.test(prompt)) {
+    const o = hit(
+      env,
+      "spawn-acceptance",
+      "Add numbered criteria (AC-1: ..., AC-2: ...) naming the rules, edge cases and exclusions. The verifier blocks only on these.",
+    )
+    if (o) return o
+  }
   if (mode(env.db, "spawn-acceptance") === "off" || prompt.includes(CONTRACT_MARKER)) return null
 
   if (env.ev.tool === "claude") {

@@ -173,6 +173,7 @@ describe("verify", () => {
     const prompt = [
       "OBJECTIVE: bump code and intended test",
       "TESTS-CHANGED: tests/intended.sh, ../escape.sh, tests/**",
+      "AC-1: code and intended test both bump",
       "ACCEPTANCE:",
       "`sh tests/intended.sh && sh tests/undeclared.sh`",
       "",

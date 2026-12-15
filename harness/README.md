@@ -85,7 +85,7 @@ flowchart LR
 | `stop-links` | `stop` | `stop` | `enforce` | Denies stop when an outward change (PR, push, ticket) lacks its URL | Makes every outward change one click to verify |
 | `stop-finish` | `stop` | `stop` | `enforce` | Nudges a session up to 3 times if work looks unfinished before handback | Cuts premature stops that require "continue" prompts |
 | `spawn-model` | `tool.before` | `worker` | `enforce` | Denies `subagent` and `subtask` spawns with no explicit `model` | Stops workers from inheriting expensive default models |
-| `spawn-acceptance` | `tool.before` | `worker` | `enforce` | Denies `general` subagent spawns without an `ACCEPTANCE:` block and appends worker rules | Gives every coding worker verifiable acceptance commands |
+| `spawn-acceptance` | `tool.before` | `worker` | `enforce` | Denies non-read-only `general` subagent spawns without `ACCEPTANCE:` or numbered `AC-n:` criteria and appends worker rules | Gives every coding worker numbered, verifiable acceptance criteria |
 | `spawn-lane` | `tool.before` | `worker` | `enforce` | Restricts `subagent` and `subtask` spawns from a worker to the cheap lane | Stops nested workers from escalating spend |
 | `egress` | `tool.before` | `egress` | `advise` | Logs outbound network calls in `egress.warning` rows without blocking | Gives visibility into external calls |
 | `page-port` | `tool.before` | `pageport` | `enforce` | Denies agent shell calls targeting the local dashboard port (`4317`/`4316`) | Keeps the human dashboard off-limits to agents |
