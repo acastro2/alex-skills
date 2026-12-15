@@ -12,6 +12,10 @@ Each vendored directory keeps the upstream `LICENSE.txt`. The upstream
 repositories also carry their own third-party notices; only the two
 skill-creator directories are copied here.
 
+Checked 2026-12-15 against `main`: `anthropics/skills` is at `c82f95b`, with no changes
+under `skills/skill-creator/` since the pinned Claude commit `34040c9`; `openai/skills` is
+at the pinned Codex commit `49f948f`.
+
 ## Why the entry file is named `CREATOR.md`
 
 Upstream names it `SKILL.md`. OpenCode discovers **any** file named exactly

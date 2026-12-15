@@ -84,6 +84,15 @@ POLICY: dict[str, Policy] = {
     # untangle-codebase is copied from caldoai/skills and refreshed from it: a local restyle is
     # undone by the next pull, so the style rules skip it.
     "untangle-codebase": Policy(upstream=frozenset({"SKILL.md"})),
+    # security-audit is copied 1:1 from cloudflare/security-audit-skill. Its skill text is
+    # upstream prose; containers/README.md lives in the upstream repository, not this skill.
+    "security-audit": Policy(
+        upstream=frozenset({"SKILL.md"}),
+        external_paths=frozenset({"containers/README.md"}),
+    ),
+    # impeccable is copied from pbakaus/impeccable with local security patches to
+    # scripts/live-browser.js. Its SKILL.md is upstream prose, so style rules skip it.
+    "impeccable": Policy(upstream=frozenset({"SKILL.md"})),
     # archeologist points at the m365 CLI reference, which lives in the m365 skill, and
     # ships its Jev gates as a reference loaded alone.
     "archeologist": Policy(
@@ -113,8 +122,10 @@ POLICY: dict[str, Policy] = {
     "unslop": Policy(
         standalone=frozenset(
             {
+                "references/cjk.md",
                 "references/effects.md",
                 "references/refs.md",
+                "references/rtl.md",
                 "references/signs.md",
                 "references/tokens.md",
                 "references/visuals.md",

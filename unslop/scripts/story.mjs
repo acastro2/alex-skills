@@ -1,8 +1,9 @@
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { dirname, extname, join, normalize, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { contentType, decodeStoryPath, resolveStoryFile } from "./story-path.mjs";
 
 const usage = "usage: node story.mjs <story.html> <out.mp4> [--wide], or node story.mjs <story.html> --play to watch it live in a browser window";
 const args = process.argv.slice(2);
@@ -11,6 +12,11 @@ const wide = args.includes("--wide");
 const play = args.includes("--play");
 if (!input || (!out && !play)) {
   console.error(usage);
+  process.exit(1);
+}
+const file = resolve(input);
+if (!statSync(file, { throwIfNoEntry: false })?.isFile()) {
+  console.error(`no story file at ${file}`);
   process.exit(1);
 }
 
@@ -36,7 +42,6 @@ if (!play) {
   }
 }
 
-const file = resolve(input);
 const root = dirname(file);
 const html = readFileSync(file, "utf8");
 // A meta tag is valid HTML whatever order its attributes are in and
@@ -177,7 +182,8 @@ const runtime = `
             const word = document.createElement("span");
             word.style.display = "inline-block";
             word.style.whiteSpace = "nowrap";
-            [...part].forEach((char) => {
+            // Arabic and other joining scripts break apart when split per letter, so animate them per word
+            (/[\\u0600-\\u06FF\\u0750-\\u077F\\uFB50-\\uFDFF\\uFE70-\\uFEFF]/.test(part) ? [part] : [...part]).forEach((char) => {
               const span = document.createElement("span");
               span.className = "ch";
               span.style.setProperty("--ci", index++);
@@ -232,7 +238,8 @@ const runtime = `
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(el);
     });
-    const stageWidth = window.parent.innerWidth;
+    // In --play the stage is scaled down to fit the window, so take its layout width, not the window's.
+    const stageWidth = window.parent.document.body.offsetWidth;
     const several = groups.size > 1;
     const pairs = [];
     groups.forEach((list) => {
@@ -377,19 +384,22 @@ const runtime = `
 })();
 `;
 
-const types = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".avif": "image/avif", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".mp4": "video/mp4" };
 const server = createServer((request, response) => {
-  const path = decodeURIComponent(new URL(request.url, "http://local").pathname);
+  const path = decodeStoryPath(request.url);
+  if (path === null) {
+    response.writeHead(400);
+    return response.end();
+  }
   if (path === "/__stage.html") {
     response.writeHead(200, { "content-type": "text/html" });
     return response.end(stage);
   }
-  const target = normalize(join(root, path.replace(/^\/__story\//, "/")));
-  if (!target.startsWith(root) || !existsSync(target)) {
+  const target = resolveStoryFile(root, path);
+  if (target === null) {
     response.writeHead(404);
     return response.end();
   }
-  response.writeHead(200, { "content-type": types[extname(target).toLowerCase()] ?? "application/octet-stream" });
+  response.writeHead(200, { "content-type": contentType(target) });
   response.end(readFileSync(target));
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
