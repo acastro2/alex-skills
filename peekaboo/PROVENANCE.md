@@ -6,10 +6,10 @@ Pinned snapshot, not live current-source guidance.
 |---|---|
 | Upstream | https://github.com/openclaw/Peekaboo |
 | Path | `skills/peekaboo/SKILL.md` |
-| Release | v4.9.8 |
-| Commit | `70dbc4183f390a5a72d5dc01d8a77eb672217070` |
-| Copied | 2026-11-13 |
-| CLI installed | peekaboo 4.9.8 (`brew install openclaw/tap/peekaboo`) |
+| Release | v4.9.12 |
+| Commit | `80110f0e0a1fadba580446983150d4e49a93e17f` |
+| Copied | 2026-12-15 |
+| CLI installed | peekaboo 4.9.8 last recorded on Mac 2026-11-13; update to v4.9.12 (`brew upgrade peekaboo`) |
 | Upstream license | MIT |
 
 `SKILL.md` is the upstream file plus two local edits:

@@ -36,14 +36,12 @@ Run these commands at most 3 times per question. After 3 attempts, use the best 
 Resolves a package/product name to a Context7-compatible library ID and returns matching libraries.
 
 ```bash
-npx --yes ctx7@latest library React "How to clean up useEffect with async operations"
-npx --yes ctx7@latest library "Next.js" "How to set up app router with middleware"
-npx --yes ctx7@latest library Prisma "How to define one-to-many relations with cascade delete"
+npx --yes ctx7@latest library react "How to clean up useEffect with async operations"
+npx --yes ctx7@latest library nextjs "How to set up app router with a proxy"
+npx --yes ctx7@latest library prisma "How to define one-to-many relations with cascade delete"
 ```
 
-Use the official library name with proper punctuation (e.g., "Next.js" not "nextjs", "Customer.io" not "customerio", "Three.js" not "threejs"). If results look wrong, try alternate spellings such as `next.js` before changing the query.
-
-Always pass a `query` argument. It is required and directly affects result ranking. Use the user's intent to form the query, which helps disambiguate when multiple libraries share a similar name.
+Always pass a `query` argument. It is required and directly affects result ranking. Use the user's intent to form the query, which helps disambiguate when multiple libraries share a similar name. Do not include any sensitive or confidential information such as API keys, passwords, credentials, personal data, or proprietary code in your query.
 
 ### Result fields
 
@@ -55,7 +53,7 @@ Each result includes:
 - **Code Snippets**: Number of available code examples
 - **Source Reputation**: Authority indicator (High, Medium, Low, or Unknown)
 - **Benchmark Score**: Quality indicator (100 is the highest score)
-- **Versions**: List of versions if available. Use one of those versions if the user provides a version in their query. The format is `/org/project/version`.
+- **Versions**: Indexed versions, if any. When the user's project or query names a version, pass it with `--tag` (for example `--tag 15.4.3`, or `--tag ^15.4.3` as written in `package.json`), even when it is not listed: Context7 serves the indexed version that covers it.
 
 ### Selection process
 
@@ -70,33 +68,38 @@ Each result includes:
 4. If no good matches exist, clearly state this and suggest query refinements
 5. For ambiguous queries, request clarification before proceeding with a best-guess match
 
-### Version-specific IDs
+### Versions
 
-If the user mentions a specific version, use a version-specific library ID:
+If the user's project or question names a version, pass it with `--tag`:
 
 ```bash
 # General (latest indexed)
 npx --yes ctx7@latest docs /vercel/next.js "How to set up app router"
 
 # Version-specific
-npx --yes ctx7@latest docs /vercel/next.js/v14.3.0-canary.87 "How to set up app router"
+npx --yes ctx7@latest docs /vercel/next.js "How to set up app router" --tag 16.2.9
 ```
 
-The available versions are listed in the `library` command output. Use the closest match to what the user specified.
+The available versions are listed in the `library` output. Pass the exact version the user specified, even when it is not listed: Context7 serves the indexed version that covers it.
+
+```bash
+# Output as JSON for scripting
+npx --yes ctx7@latest library react "How to use hooks for state management" --json | jq '.[0].id'
+```
 
 ## Step 2: Query Documentation
 
 Retrieves up-to-date documentation and code examples for the resolved library.
 
 ```bash
-npx --yes ctx7@latest docs /facebook/react "How to clean up useEffect with async operations"
-npx --yes ctx7@latest docs /vercel/next.js "How to add authentication middleware to app router"
+npx --yes ctx7@latest docs /reactjs/react.dev "How to clean up useEffect with async operations"
+npx --yes ctx7@latest docs /vercel/next.js "How to add an authentication proxy to app router"
 npx --yes ctx7@latest docs /prisma/prisma "How to define one-to-many relations with cascade delete"
 ```
 
 ### Writing good queries
 
-The query directly affects the quality of results. Be specific and include relevant details, but keep each query to one topic. If the question spans multiple distinct concepts, run a separate `docs` command per concept instead of combining them, unless the question is about how the concepts interact.
+The query directly affects the quality of results. Be specific and include relevant details, but keep each query to one topic. If the question spans multiple distinct concepts, run a separate `docs` command per concept instead of combining them, unless the question is about how the concepts interact. Do not include any sensitive or confidential information such as API keys, passwords, credentials, personal data, or proprietary code in your query.
 
 | Quality | Example |
 |---------|---------|
@@ -109,6 +112,45 @@ The query directly affects the quality of results. Be specific and include relev
 Describe what to look up in the library's documentation, rather than the task to complete. Vague one-word queries return generic results, and multi-topic queries dilute ranking and return shallow results for each topic.
 
 The output contains two types of content: **code snippets** (titled, with language-tagged blocks) and **info snippets** (prose explanations with breadcrumb context).
+
+```bash
+# Rank code examples in the language you write in first
+npx --yes ctx7@latest docs /websites/twilio "How to send an SMS" --language Ruby
+
+# Output as structured JSON
+npx --yes ctx7@latest docs /reactjs/react.dev "How to use hooks for state management" --json
+
+# Pipe to other tools: output is clean when not in a TTY (no spinners or colors)
+npx --yes ctx7@latest docs /reactjs/react.dev "How to use hooks for state management" | head -50
+npx --yes ctx7@latest docs /vercel/next.js "How to add a proxy for route protection" | grep -A5 "proxy"
+```
+
+## Search All Libraries
+
+Searches the documentation of all libraries in one step. Context7 picks the libraries, so no library ID is needed.
+
+```bash
+npx --yes ctx7@latest search "How to stream an OpenAI response from a Next.js route"
+npx --yes ctx7@latest search "How to validate a request body with a schema"
+```
+
+Do not include any sensitive or confidential information such as API keys, passwords, credentials, personal data, or proprietary code in your query.
+
+If the library, version, or language is known, add them to narrow the results:
+
+```bash
+# Search specific libraries: a name or a library ID, repeat for up to four
+npx --yes ctx7@latest search "How to stream a response" --library Next.js --library /openai/openai-node
+
+# Search a specific version
+npx --yes ctx7@latest search "How to cache a server function" --library Next.js --library-version 15.4.0
+
+# Prefer results in the language you write in
+npx --yes ctx7@latest search "How to send an SMS" --library Twilio --language Ruby
+
+# Output as structured JSON
+npx --yes ctx7@latest search "How to use hooks for state management" --library React --json
+```
 
 ## Authentication
 
@@ -137,3 +179,4 @@ Do not silently fall back to training data. Always tell the user why Context7 wa
 - Always run `npx --yes ctx7@latest library` first. `npx --yes ctx7@latest docs react "hooks"` will fail without a valid ID
 - Use descriptive queries, not single words: `"React useEffect cleanup function"` not `"hooks"`
 - One topic per query. Split `"routing and auth and caching"` into a separate `docs` command per concept, unless the question is about how they interact
+- `ctx7 search` needs no library ID; use it when the library is not known

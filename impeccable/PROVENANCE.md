@@ -5,10 +5,12 @@ Pinned snapshot of `pbakaus/impeccable`.
 | Field | Value |
 | --- | --- |
 | Upstream | https://github.com/pbakaus/impeccable |
-| Engine version | `0.1.27` (`scripts/VERSION`) |
+| Engine version | `0.1.53` (`scripts/VERSION`) |
+| Upstream tag | `engine-v0.1.53` (`34c5628`) |
+| Copied | 2026-12-15 |
 | Upstream license | Apache-2.0 |
 
-## Local security patches (applied 2026-12-10)
+## Local security patches (applied 2026-12-10, re-applied 2026-12-15)
 
 Re-apply these minimal local patches to `scripts/live-browser.js` on every upstream refresh until upstream fixes them:
 

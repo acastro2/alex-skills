@@ -12,12 +12,13 @@ repos:
         exclude: ^autoresearch/tests/test_screen_cmd\.sh$
       - id: end-of-file-fixer
         # upstream copies stay byte-identical; see README "Upstream provenance"
-        exclude: ^(skill-creator/vendor|archify|anatomy|mcp-builder)/
+        exclude: ^(skill-creator/vendor|archify|anatomy|mcp-builder|impeccable)/
       - id: mixed-line-ending
         args: [--fix=lf]
+        exclude: ^impeccable/
       - id: trailing-whitespace
         # upstream copies stay byte-identical; see README "Upstream provenance"
-        exclude: ^(skill-creator/vendor|archify|anatomy|mcp-builder)/
+        exclude: ^(skill-creator/vendor|archify|anatomy|mcp-builder|impeccable)/
         args: [--markdown-linebreak-ext=md]
 
   - repo: local
