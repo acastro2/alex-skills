@@ -340,3 +340,25 @@ sequenceDiagram
 - `runTransfer(args, input)` in `harness/src/transfer.ts` is the programmatic entry point. Enforcement runs through `decide()` in `harness/src/core.ts` via `transfer_freezes` and expired `transfer_leases` checks in `harness/src/policies/transfer.ts`, independent of the kill switch. The CLI validates argument counts, rejects malformed input, and bounds stdin to 256 KiB.
 
 Targeted tests: `cd harness && bun test tests/den-transfer.test.ts tests/den-lease.test.ts tests/ledger.test.ts`.
+
+## 17. Cloud history sync
+
+The harness syncs append-only journal rows and current state snapshots from every machine to one Cloudflare Durable Object in Alex's personal account. The local ledger stays the source of truth, so sync never blocks a tool call. No login or SSO is needed on machines: each machine uses one bearer token in `~/.config/harness/sync.json` (`0600`), mapped to a `machine_id` by a SHA-256 hash in Worker secret `SYNC_TOKENS`.
+
+```mermaid
+flowchart LR
+  L[(ledger.db)] -->|triggers copy rows| O[(sync_outbox)]
+  O --> J[harness serve sync job]
+  J -->|POST /v1/ledgers/:ledger/ingest| W[Worker harness-sync]
+  W --> D[(LedgerDO SQLite)]
+```
+
+- Local code: `harness/src/sync/protocol.ts`, `harness/src/sync/config.ts`, `harness/src/sync/client.ts`, migration `harness/src/ledger/migrations/020_sync.sql`, CLI `harness/src/cli.ts`, job in `harness/src/jobs/jobs.ts`.
+- Cloud code: `harness/cloud/src/index.ts`, `harness/cloud/src/ledger-do.ts`, `harness/cloud/src/auth.ts`, `harness/cloud/wrangler.jsonc`.
+- Commands: `harness sync`, `harness sync status`, `harness sync setup --endpoint URL [--ledger NAME] [--machine NAME]` (token on stdin).
+- The `sync` job runs every minute through `harness serve` and skips when no config exists. `prune` can delete local journal rows because the outbox keeps an unsynced copy.
+- Deploy only from `harness/cloud`: `wrangler deploy`; set secrets `SYNC_TOKENS` and `READ_TOKENS` with `wrangler secret put`.
+- Live Worker: `https://harness-sync.alexandre-castro.workers.dev`.
+- Spec: `docs/specs/harness-cloud-sync.md`. Test: `cd harness && bun test tests/sync.test.ts`.
+
+Do not store Cloudflare account tokens or the bearer token in the repo or command history. Rotate a machine token by removing its hash from `SYNC_TOKENS` and redeploying the secret.

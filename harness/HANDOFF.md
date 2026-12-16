@@ -1,5 +1,14 @@
 # HANDOFF: harness
 
+Updated: 2026-12-15, cloud history sync built in worktree `harness-cloud-sync` and deployed to Cloudflare
+
+## 2026-12-15: Cloud history sync (`harness-cloud-sync`)
+
+- **What changed:** local `sync_outbox` triggers in migration `020_sync.sql`, `harness/src/sync/*`, CLI `harness sync setup|status|push`, and the minute job `sync`. Worker and SQLite DO live in `harness/cloud/`; `SYNC_TOKENS` maps token hashes to one `machine_id`, `READ_TOKENS` guards status. Journal rows sync with per-machine hash-chain checks; state rows sync as JSON snapshots for sessions, rules, requests, applies, workstreams, workstream_steps, workers, bundles, and worktrees.
+- **State:** Deployed to `https://harness-sync.alexandre-castro.workers.dev` (Worker `harness-sync`, DO class `LedgerDO`). Live proof: temporary ledger pushed 2 journal rows and 1 state row to ledger `selftest`; read status showed `last_seq: 2`, 2 journal rows, 1 state row; wrong token returned 401. Branch committed locally, not merged to main yet. Mac config `~/.config/harness/sync.json` points to the Worker, so the new job will backfill the live ledger once the code is applied.
+- **Check:** `cd harness && bun test tests/sync.test.ts`; `cd harness/cloud && wrangler deploy --dry-run`.
+- **Gotcha:** `.dev.vars` and `.wrangler/` are gitignored. Never put synchronization tokens in the repo or command history. `harness sync setup` writes the config with mode `0600`.
+
 Updated: 2026-12-14, HEAD `5fce88a` plus uncommitted lease work in worktree `den-session-lease` (not merged or applied live)
 
 ## 2026-12-15: one-shot plan, phases 1-3 (`one-shot-plan`)

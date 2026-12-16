@@ -9,6 +9,8 @@ import { runGateReport } from "./gate-report.ts"
 import { leaseRenewTick } from "./lease.ts"
 import { runMiner } from "./miner.ts"
 import { sweepTick } from "./sweep.ts"
+import { loadSyncConfig } from "../sync/config.ts"
+import { syncOnce } from "../sync/client.ts"
 
 export interface JobDef {
   name: string
@@ -109,6 +111,15 @@ export function builtinJobs(db: Database): JobDef[] {
       run: async () => {
         const r = leaseRenewTick(db, Date.now())
         return `ok: renewed ${r.renewed.length} lease(s), expired ${r.expired.length}`
+      },
+    },
+    {
+      name: "sync",
+      schedule: "* * * * *",
+      run: async () => {
+        if (!loadSyncConfig()) return "skipped: sync not configured"
+        const r = await syncOnce(db)
+        return `ok: pushed ${r.journal} journal, ${r.state} state in ${r.batches} batch(es); ${r.remaining} pending`
       },
     },
     { name: "correction-miner", schedule: "0 9 * * 1", run: () => runMiner(db) }, // D57
