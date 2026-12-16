@@ -1,15 +1,15 @@
 # HANDOFF: harness
 
-Updated: 2026-12-16, added `self_eval` report to `harness_query` on branch `self-eval-report`
+Updated: 2026-12-16, added `self_eval` report to `harness_query` and applied it live
 
-## 2026-12-16: `self_eval` report in `harness_query` (`self-eval-report`)
+## 2026-12-16: Self-evaluation report (`self_eval`)
 
-- **Why:** the harness needed one fixed report to measure root-session completion rate, turns to completion, and USD cost without raw SQL.
-- **What changed:** Added `selfEval()` in `harness/src/eval/self.ts` and wired `"self_eval"` into `REPORTS` and `query()` in `harness/src/mcp/query.ts` plus the `harness_query` tool schema in `harness/src/mcp/agent.ts`. Documented the report in `harness/README.md`.
-- **Cohort and invariants:** Includes root sessions (`parent_session_id IS NULL`) with `started_at` in `[since, until)`, excluding `/tmp` and `/tmp/...` cwds, sessions missing either `prompt` or `tool.before`, and sessions whose first non-empty prompt matches `isMachineSessionFirstPrompt` (`harness/src/jobs/gate-report.ts`). Completion checks `session.wrapup`; turns and cost read the latest `session.wrapup` first, falling back to `max(turn)`/`prompt` count for turns and `readSessionTreeCost()` (`harness/src/cost/usage.ts`) when `tool='opencode'` for cost. Median and p90 for turns and cost include completed sessions only. All text fields (`tool`, `repo`, `cwd`) are scrubbed via `scrub()`.
-- **State:** Branch `self-eval-report` in worktree `/home/ubuntu/.worktrees/skills/self-eval-report`; committed, not merged or applied live.
+- **Why:** Alex wants to see how well the harness finishes work. The report gives completion rate, turns to completion, and cost.
+- **What changed:** `harness_query(report="self_eval")` now returns totals, per-day rows, per-tool rows, and session rows. It does not use raw SQL. Code is in `harness/src/eval/self.ts`, wired in `harness/src/mcp/query.ts` and `harness/src/mcp/agent.ts`. `harness/README.md` documents the fields.
+- **How it counts:** A session is a top-level session started in the window, outside `/tmp`, with a prompt and at least one tool call. Spawned subagent sessions are skipped. A session is complete when it has a `session.wrapup` row. Turns and cost come from the latest wrap-up. OpenCode sessions with no wrap-up cost use `readSessionTreeCost()` from `harness/src/cost/usage.ts`. Median and p90 turns and cost cover completed sessions only.
+- **State:** Merged in PR #98. Applied live as `15257698` (apply `01MA02J9QB5GRMBFY0VFW1GR3T`). Query with `harness_query(report="self_eval", days=7)`. Live sample: 93 sessions, 54 completed (58%), median 7.5 turns, median cost $33.74.
 - **Check:** `cd harness && bun test tests/wrap-up.test.ts tests/cost.test.ts` and `cd harness && bun /tmp/opencode/self-eval-check.ts`.
-- **Do not:** touch `~/.local/state/harness/ledger.db` during checks; always set a temp `HARNESS_STATE_DIR` and `HARNESS_OPENCODE_DB`.
+- **Do not:** touch `~/.local/state/harness/ledger.db` during checks. Always set a temp `HARNESS_STATE_DIR` and `HARNESS_OPENCODE_DB`.
 
 ## 2026-12-16: R2 primary journal batches (`harness-sync-r2-journal`)
 
