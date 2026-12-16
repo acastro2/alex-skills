@@ -172,9 +172,28 @@ The stdio MCP server exposes 18 tools.
 On every `list_tools` and `call_tool` request, `liveTools()` resolves `~/.local/state/harness/current/harness/src/mcp/agent.ts` so long-lived sessions run newly applied code without restarting; a 5-second poller sends `tools/list_changed` when `current` moves.
 `harness_request` and `harness_apply` spawn a fresh `bun` process (`viaFresh`) so they never run with stale in-memory imports.
 
-`harness_query(report="self_eval")` (`harness/src/eval/self.ts`, wired in `harness/src/mcp/query.ts` and `harness/src/mcp/agent.ts`) measures completion rate, turns to completion, and USD cost over `[now - days * 86400000, now)` (`days` 1 to 90, default 14; `limit` 1 to 200, default 50).
-The cohort keeps only root sessions (`parent_session_id IS NULL`) whose `cwd` is not `/tmp` or `/tmp/...`, that have at least one `prompt` row and one `tool.before` row, and whose first non-empty prompt is not a machine/subagent prompt (`isMachineSessionFirstPrompt` in `harness/src/jobs/gate-report.ts`).
-Completion requires at least one `session.wrapup` row. Turns and cost read the latest `session.wrapup` first, then fall back to `max(turn)` or `prompt` count for turns and `readSessionTreeCost()` (`harness/src/cost/usage.ts`) when `tool='opencode'` for cost. `totals.turns` and `totals.cost_usd.median`/`p90` include completed sessions only. Verify with `cd harness && bun /tmp/opencode/self-eval-check.ts`.
+### Self-evaluation report
+
+`harness_query(report="self_eval")` shows how well the harness finishes work.
+It reports completion rate, turns to completion, and cost.
+Use `days` to set the window (1 to 90, default 14) and `limit` for session rows (1 to 200, default 50).
+
+```mermaid
+flowchart LR
+  S[Top-level session in window] -->|has wrap_up| D[Completed]
+  S -->|no wrap_up| I[Incomplete]
+  S --> T[skip if /tmp, no tools, or spawned subagent]
+```
+
+What counts:
+- A session must be a top-level session started in the window. It must have at least one prompt and one tool call. Sessions in `/tmp` and spawned subagent sessions are skipped.
+- A session is complete when it called `wrap_up`.
+- Turns and cost come from the latest wrap-up. If an OpenCode session has no wrap-up cost, the report uses its current OpenCode session tree cost.
+- `by_day` and `by_tool` group the same numbers by day and by tool. Median and p90 turns and cost cover completed sessions only.
+- `totals.cost_usd.known_sessions` says how many sessions had a known cost.
+
+Implementation: `harness/src/eval/self.ts`, wired in `harness/src/mcp/query.ts` and `harness/src/mcp/agent.ts`.
+Verify with `cd harness && bun /tmp/opencode/self-eval-check.ts`.
 
 | Tool | Purpose |
 | --- | --- |
