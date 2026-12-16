@@ -1,6 +1,19 @@
 # HANDOFF: harness
 
-Updated: 2026-12-15, cloud history sync built in worktree `harness-cloud-sync` and deployed to Cloudflare
+Updated: 2026-12-16, cloud history sync merged and live; read CLI and R2 archive added
+
+## 2026-12-16: History read CLI and R2 archive
+
+- **What changed:** `harness history [--limit N] [--machine ID] [--event NAME] [--before MS] [--json]` reads remote journal history with a read token (`HARNESS_READ_TOKEN` or `~/.config/harness/read-token`, `0600`). Worker route `GET /v1/ledgers/:ledger/history` requires `READ_TOKENS`. DO keeps the journal under `ARCHIVE_MAX_ROWS` (default 500000), archives up to 5,000 oldest rows per ingest to R2 bucket `harness-sync-archive` as JSONL (`journal/<stream_id>/<first>-<last>.jsonl`), then deletes them; status shows `archived_rows`, `last_archive_key`, and `archive_error`.
+- **State:** Implemented on branch `harness-sync-history-archive`; not merged yet. Code: `harness/src/sync/history.ts`, `harness/cloud/src/archive.ts`, updated `harness/cloud/src/ledger-do.ts`, `harness/cloud/src/index.ts`, `harness/src/cli.ts`, `harness/cloud/wrangler.jsonc`. Tests: `harness/tests/sync.test.ts` (7 pass).
+- **Check:** `cd harness && bun test tests/sync.test.ts`; `cd harness/cloud && wrangler deploy --dry-run`.
+
+Updated: 2026-12-15, cloud history sync merged as `13149f5` and live
+
+## 2026-12-16: Cloud history sync live
+
+- **What changed:** Worker `harness-sync` and SQLite DO `LedgerDO` are live at `https://harness-sync.alexandre-castro.workers.dev`; Mac ledger backfilled 54,386 journal rows and 366 state rows in 114 batches. Mac `harness serve` runs the `sync` job every minute. PR: https://github.com/acastro2/alex-skills/pull/94.
+- **Gotcha:** Read token is rotated with `wrangler secret put READ_TOKENS`; write token stays in `~/.config/harness/sync.json` (`0600`).
 
 ## 2026-12-15: Cloud history sync (`harness-cloud-sync`)
 

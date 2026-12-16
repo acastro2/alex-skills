@@ -11,8 +11,9 @@ import { command } from "./ledger/authority.ts"
 import { upsertSession } from "./ledger/journal.ts"
 import { openChats } from "./open/chats.ts"
 import { MAX_TRANSFER_INPUT_BYTES, runTransfer } from "./transfer.ts"
-import { loadSyncConfig, newMachineId, saveSyncConfig, syncConfigPath, validateEndpoint, validateLedger } from "./sync/config.ts"
+import { loadReadToken, loadSyncConfig, newMachineId, saveSyncConfig, syncConfigPath, validateEndpoint, validateLedger } from "./sync/config.ts"
 import { syncOnce, syncStatus } from "./sync/client.ts"
+import { fetchHistory, formatHistory, parseHistoryArgs } from "./sync/history.ts"
 
 const CLI_SESSION = "harness-cli"
 const NO_TTY = "approve needs a terminal: run it yourself, not through an agent"
@@ -193,7 +194,18 @@ async function openCmd(db: Database, opts: { hours: number; dryRun: boolean }): 
 }
 
 const USAGE =
-  "usage: harness requests | approve <sha8> | open [--hours N] [--dry-run] | transfer <prepare|stage|release|activate|cancel|lease-status|renew|reclaim> ... | sync [setup|status]\n"
+  "usage: harness requests | approve <sha8> | open [--hours N] [--dry-run] | transfer <prepare|stage|release|activate|cancel|lease-status|renew|reclaim> ... | sync [setup|status] | history [--limit N] [--machine ID] [--event NAME] [--before MS] [--json]\n"
+
+async function historyCommand(rest: string[]): Promise<number> {
+  const opts = parseHistoryArgs(rest)
+  const cfg = loadSyncConfig()
+  if (!cfg) throw new Error("sync is not configured: run `harness sync setup` first")
+  const token = loadReadToken()
+  const res = await fetchHistory(cfg, token, opts)
+  if (opts.json) process.stdout.write(JSON.stringify(res) + "\n")
+  else process.stdout.write(formatHistory(res.rows))
+  return 0
+}
 
 function parseSyncSetup(args: string[]): { endpoint: string; ledger: string; machine_name: string } {
   let endpoint = ""
@@ -287,8 +299,8 @@ function readStdinBounded(limit: number): string {
 
 export function main(argv: string[]): number | Promise<number> {
   const [verb, ...rest] = argv
-  if (verb === "sync") {
-    return syncCommand(rest).catch((e) => {
+  if (verb === "sync" || verb === "history") {
+    return (verb === "sync" ? syncCommand(rest) : historyCommand(rest)).catch((e) => {
       process.stderr.write((e instanceof Error ? e.message : String(e)) + "\n")
       return 1
     })

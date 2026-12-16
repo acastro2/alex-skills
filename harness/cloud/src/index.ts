@@ -12,7 +12,7 @@ export default {
     const url = new URL(request.url)
     if (url.pathname === "/health") return json({ ok: true })
 
-    const m = /^\/v1\/ledgers\/([a-z0-9_-]{1,64})\/(ingest|status)$/.exec(url.pathname)
+    const m = /^\/v1\/ledgers\/([a-z0-9_-]{1,64})\/(ingest|status|history)$/.exec(url.pathname)
     if (!m) return json({ error: "not found" }, 404)
     const [, ledger, action] = m
     const stub = env.LEDGER.get(env.LEDGER.idFromName(ledger))
@@ -37,7 +37,20 @@ export default {
 
     if (request.method !== "GET") return json({ error: "method not allowed" }, 405)
     if (!(await authorizeRead(request, env.READ_TOKENS))) return json({ error: "unauthorized" }, 401)
-    const out = await stub.status()
+    if (action === "status") {
+      const out = await stub.status()
+      return json(out.body, out.status)
+    }
+    const limitRaw = url.searchParams.get("limit")
+    const beforeRaw = url.searchParams.get("before")
+    if (limitRaw !== null && !/^\d+$/.test(limitRaw)) return json({ error: "limit must be 1 to 200" }, 400)
+    if (beforeRaw !== null && !/^\d+$/.test(beforeRaw)) return json({ error: "before must be a Unix ms timestamp" }, 400)
+    const out = await stub.history({
+      ...(limitRaw !== null ? { limit: Number(limitRaw) } : {}),
+      ...(url.searchParams.get("machine_id") ? { machine_id: url.searchParams.get("machine_id")! } : {}),
+      ...(url.searchParams.get("event") ? { event: url.searchParams.get("event")! } : {}),
+      ...(beforeRaw !== null ? { before: Number(beforeRaw) } : {}),
+    })
     return json(out.body, out.status)
   },
 }

@@ -1,13 +1,23 @@
 import { DurableObject } from "cloudflare:workers"
 import { validateBatch, type SyncBatch } from "../../src/sync/protocol.ts"
+import { archiveGroups, type ArchiveRow } from "./archive.ts"
 
 export interface Env {
   LEDGER: DurableObjectNamespace
   SYNC_TOKENS?: string
   READ_TOKENS?: string
+  ARCHIVE?: R2Bucket
+  ARCHIVE_MAX_ROWS?: string
 }
 
 class ConflictError extends Error {}
+
+export interface HistoryFilters {
+  limit?: number
+  machine_id?: string
+  event?: string
+  before?: number
+}
 
 export class LedgerDO extends DurableObject<Env> {
   private sql: SqlStorage
@@ -65,7 +75,57 @@ export class LedgerDO extends DurableObject<Env> {
         PRIMARY KEY (machine_id, table_name, row_key)
       );
       CREATE INDEX IF NOT EXISTS state_rows_table ON state_rows(table_name, deleted);
+      CREATE TABLE IF NOT EXISTS meta (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
     `)
+  }
+
+  private metaMap(): Map<string, string> {
+    const rows = this.sql.exec("SELECT key, value FROM meta").toArray() as Array<{ key: string; value: string }>
+    return new Map(rows.map((r) => [r.key, r.value]))
+  }
+
+  private setMeta(key: string, value: string): void {
+    this.sql.exec(
+      "INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      key,
+      value,
+    )
+  }
+
+  // Keep the hot journal under ARCHIVE_MAX_ROWS. Old rows go to R2 as JSONL before deletion.
+  // The object key is deterministic per stream and seq range, so a retry overwrites the same object.
+  private async maybeArchive(): Promise<void> {
+    const max = Number(this.env.ARCHIVE_MAX_ROWS ?? "500000")
+    if (!this.env.ARCHIVE || !Number.isFinite(max) || max <= 0) return
+    const total = Number((this.sql.exec("SELECT count(*) AS n FROM journal").toArray()[0] as { n: number }).n)
+    if (total <= max) return
+    const take = Math.max(1, Math.min(5000, total - max))
+    const rows = this.sql
+      .exec(
+        `SELECT machine_id, stream_id, local_seq, session_id, turn, time, event, rule_id, outcome, reason,
+           prompt_text, args_hash, output_hash, data_json, prev_hash, row_hash, received_at
+         FROM journal ORDER BY time ASC, local_seq ASC LIMIT ?`,
+        take,
+      )
+      .toArray() as unknown as ArchiveRow[]
+    if (!rows.length) return
+    const groups = archiveGroups(rows)
+    for (const g of groups) {
+      await this.env.ARCHIVE.put(g.key, g.jsonl, { httpMetadata: { contentType: "application/x-ndjson" } })
+    }
+    const archivedBefore = Number(this.metaMap().get("archived_rows") ?? "0")
+    const lastKey = groups[groups.length - 1]!.key
+    this.ctx.storage.transactionSync(() => {
+      for (const r of rows) {
+        this.sql.exec("DELETE FROM journal WHERE machine_id = ? AND row_hash = ?", r.machine_id, r.row_hash)
+      }
+      this.setMeta("archived_rows", String(archivedBefore + rows.length))
+      this.setMeta("last_archive_key", lastKey)
+      this.setMeta("archive_error", "")
+    })
   }
 
   async ingest(machineId: string, raw: unknown): Promise<{ status: number; body: unknown }> {
@@ -183,6 +243,13 @@ export class LedgerDO extends DurableObject<Env> {
           state_ignored: stateIgnored,
         }
       })
+      try {
+        await this.maybeArchive()
+      } catch (e) {
+        try {
+          this.setMeta("archive_error", e instanceof Error ? e.message : String(e))
+        } catch {}
+      }
       return { status: 200, body: result }
     } catch (e) {
       if (e instanceof ConflictError) return { status: 409, body: { error: e.message } }
@@ -196,9 +263,49 @@ export class LedgerDO extends DurableObject<Env> {
       .toArray()
     const journal = this.sql.exec("SELECT count(*) AS n FROM journal").toArray()[0] as { n: number }
     const state = this.sql.exec("SELECT count(*) AS n FROM state_rows WHERE deleted = 0").toArray()[0] as { n: number }
+    const m = this.metaMap()
+    const archiveError = m.get("archive_error")
     return {
       status: 200,
-      body: { ok: true, streams, journal_rows: Number(journal.n), state_rows: Number(state.n) },
+      body: {
+        ok: true,
+        streams,
+        journal_rows: Number(journal.n),
+        state_rows: Number(state.n),
+        archived_rows: Number(m.get("archived_rows") ?? "0"),
+        ...(m.get("last_archive_key") ? { last_archive_key: m.get("last_archive_key") } : {}),
+        ...(archiveError ? { archive_error: archiveError } : {}),
+      },
     }
+  }
+
+  async history(filters: HistoryFilters): Promise<{ status: number; body: unknown }> {
+    const limit = filters.limit ?? 50
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) return { status: 400, body: { error: "limit must be 1 to 200" } }
+    const where: string[] = []
+    const params: Array<string | number> = []
+    if (filters.machine_id) {
+      if (filters.machine_id.length > 128) return { status: 400, body: { error: "machine_id is too long" } }
+      where.push("machine_id = ?")
+      params.push(filters.machine_id)
+    }
+    if (filters.event) {
+      if (filters.event.length > 200) return { status: 400, body: { error: "event is too long" } }
+      where.push("event = ?")
+      params.push(filters.event)
+    }
+    if (filters.before !== undefined) {
+      if (!Number.isSafeInteger(filters.before) || filters.before <= 0) return { status: 400, body: { error: "before must be a Unix ms timestamp" } }
+      where.push("time < ?")
+      params.push(filters.before)
+    }
+    const sql = `SELECT machine_id, stream_id, local_seq, session_id, turn, time, event, rule_id, outcome, reason,
+      prompt_text, data_json, row_hash
+      FROM journal ${where.length ? "WHERE " + where.join(" AND ") : ""}
+      ORDER BY time DESC, local_seq DESC LIMIT ?`
+    params.push(limit)
+    const rows = this.sql.exec(sql, ...params).toArray()
+    const last = rows[rows.length - 1] as { time?: number } | undefined
+    return { status: 200, body: { ok: true, rows, next_before: last?.time ?? null } }
   }
 }

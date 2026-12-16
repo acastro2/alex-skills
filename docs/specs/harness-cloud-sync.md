@@ -43,12 +43,21 @@ flowchart LR
 }
 ```
 
-- `GET /v1/ledgers/<ledger>/status` requires a read token and returns streams, journal row count, and live state row count.
+- `GET /v1/ledgers/<ledger>/status` requires a read token and returns streams, journal row count, live state row count, and archive counters.
+- `GET /v1/ledgers/<ledger>/history?limit=50&machine_id=&event=&before=` requires a read token and returns recent journal rows newest first (`limit` 1 to 200).
 - The Worker checks the bearer token against SHA-256 hashes in `SYNC_TOKENS` (JSON object `{ "<sha256>": "<machine_id>" }`) and read hashes in `READ_TOKENS` (JSON array or object keys). Tokens never leave the machine except in the Authorization header. The server uses the token's `machine_id` and ignores a claimed id.
 - `validateBatch()` rejects unknown tables, bad hashes, oversized strings, or wrong row shapes. `tokens`, `page_auth`, `processes`, `watches`, `jobs`, and `snapshots` never sync.
 - The DO keeps `machine_id` in every key, so two machines never share rows. State rows are stored as JSON in `state_rows` with an `op_seq` guard and a delete tombstone; older ops cannot overwrite newer ones.
 - Each machine has its own hash chain per stream. The DO rejects a gap or fork with HTTP `409`, and the client leaves the outbox rows pending for retry.
 - Batches contain at most 500 outbox rows or about 900 KB. A push retries on network errors and 5xx without dropping rows. A successful ack deletes outbox rows up to `ack_seq`.
+
+## Read history
+
+`harness history` reads remote history with a separate read token. It gets the endpoint and ledger from `sync.json`, and reads the token from `HARNESS_READ_TOKEN` or `~/.config/harness/read-token` (`0600`). It supports `--limit N` (1 to 200, default 50), `--machine ID`, `--event NAME`, `--before MS`, and `--json`. Code: `harness/src/sync/history.ts`, Worker route `history`, DO method `history()`.
+
+## Archive to R2
+
+The DO keeps the hot journal under `ARCHIVE_MAX_ROWS` (default `500000`). When the count goes above it, each ingest archives up to 5,000 oldest rows to R2 bucket `harness-sync-archive` as JSONL objects (`journal/<stream_id>/<first_seq>-<last_seq>.jsonl`), then deletes those rows from the DO. The object key is deterministic per stream and seq range, so a retry overwrites the same object. The DO deletes only after `ARCHIVE.put` succeeds. `meta.archived_rows`, `meta.last_archive_key`, and `meta.archive_error` are shown by `status`. State snapshots stay in the DO.
 
 ## Operations
 
@@ -65,13 +74,14 @@ Run and check:
 ```bash
 harness/bin/harness sync
 harness/bin/harness sync status
+harness/bin/harness history --limit 20
 ```
 
 The `sync` job runs every minute through `harness serve` and skips when no config exists. It runs asynchronously; a failed push records `last_error` and does not block other jobs.
 
 ## Retention and limits
 
-Cloudflare SQLite-backed DO storage has a 10 GB limit per object (1 GB on Free). The current plan keeps the hot ledger in one DO and may prune or archive older rows to R2/D1 later as history grows. The DO is named by `ledger_id` (`default` now), so adding a per-year or per-machine ledger later does not change the client protocol.
+Cloudflare SQLite-backed DO storage has a 10 GB limit per object (1 GB on Free). The hot ledger stays in one DO; oldest journal rows roll to R2 at `ARCHIVE_MAX_ROWS`, and state snapshots stay in the DO. The DO is named by `ledger_id` (`default` now), so adding a per-year or per-machine ledger later does not change the client protocol.
 
 ## Verification
 
@@ -80,4 +90,4 @@ cd harness && bun test tests/sync.test.ts
 wrangler deploy --dry-run
 ```
 
-Live proof on 2026-12-15: deployed `https://harness-sync.alexandre-castro.workers.dev`, pushed 2 journal rows and 1 state row from a temporary local ledger to ledger `selftest`, read the DO status with a read token (2 journal rows, 1 state row, last_seq 2), and confirmed an invalid token returns HTTP 401.
+Live proof on 2026-12-16: deployed `https://harness-sync.alexandre-castro.workers.dev`, backfilled the Mac ledger (54,386 journal rows and 366 state rows in 114 batches), and read remote status showing 54,406 journal rows, 368 state rows, and last_seq 54406. Invalid tokens return HTTP 401.
