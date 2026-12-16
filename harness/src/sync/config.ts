@@ -77,3 +77,16 @@ export function saveSyncConfig(cfg: SyncConfig, path = syncConfigPath()): void {
 export function newMachineId(): string {
   return "m_" + randomUUID().replace(/-/g, "").slice(0, 20)
 }
+
+export function readTokenPath(): string {
+  return process.env.HARNESS_READ_TOKEN_FILE ?? join(homedir(), ".config", "harness", "read-token")
+}
+
+export function loadReadToken(path = readTokenPath()): string {
+  const fromEnv = process.env.HARNESS_READ_TOKEN?.trim()
+  if (fromEnv) return fromEnv
+  if (!existsSync(path)) throw new Error(`read token not found: set HARNESS_READ_TOKEN or write ${path} with mode 0600`)
+  const token = readFileSync(path, "utf8").trim()
+  if (!token) throw new Error(`read token file is empty: ${path}`)
+  return token
+}

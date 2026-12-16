@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
-import { mkdtempSync, rmSync, statSync } from "node:fs"
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openLedger } from "../src/ledger/db.ts"
 import { append, prune, upsertSession } from "../src/ledger/journal.ts"
-import { loadSyncConfig, saveSyncConfig, syncConfigPath } from "../src/sync/config.ts"
+import { loadReadToken, loadSyncConfig, saveSyncConfig, syncConfigPath } from "../src/sync/config.ts"
 import { syncOnce, syncStatus } from "../src/sync/client.ts"
 import { validateBatch } from "../src/sync/protocol.ts"
 import { authorizeMachine, authorizeRead, parseReadTokens, parseSyncTokens, sha256Hex } from "../cloud/src/auth.ts"
+import { archiveGroups } from "../cloud/src/archive.ts"
+import { fetchHistory, formatHistory, parseHistoryArgs } from "../src/sync/history.ts"
 
 let dir: string
 let db: Database
@@ -185,4 +187,103 @@ test("bearer auth maps hashes to one machine and rejects bad tokens and bad batc
   expect(validateBatch({ ...good, journal: [{ ...good.journal[0], row_hash: "bad" }] })).toContain("row_hash")
   expect(validateBatch({ ...good, state: [{ outbox_seq: 2, table: "sessions", key: "s1", op: "upsert", row: null }] })).toContain("row object")
   expect(db.query("select value from sync_state where key = 'stream_id'").get()).toBeNull()
+})
+
+test("history CLI parses filters, fetches with a read token, and formats rows", async () => {
+  expect(parseHistoryArgs(["--limit", "5", "--machine", "m1", "--event", "prompt", "--before", "123", "--json"])).toEqual({
+    limit: 5,
+    machine_id: "m1",
+    event: "prompt",
+    before: 123,
+    json: true,
+  })
+  expect(() => parseHistoryArgs(["--limit", "0"])).toThrow("--limit")
+  expect(() => parseHistoryArgs(["--nope"])).toThrow("unknown argument")
+
+  let seenUrl = ""
+  let seenAuth: string | null = null
+  const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    seenUrl = String(input)
+    seenAuth = new Headers(init?.headers).get("authorization")
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        rows: [
+          {
+            machine_id: "m1",
+            stream_id: "s1",
+            local_seq: 2,
+            session_id: "sess1",
+            turn: null,
+            time: 1000,
+            event: "prompt",
+            rule_id: null,
+            outcome: null,
+            reason: null,
+            prompt_text: "hello\nworld",
+            data_json: null,
+            row_hash: "b".repeat(64),
+          },
+        ],
+        next_before: 1000,
+      }),
+      { status: 200 },
+    )
+  }) as typeof fetch
+  const res = await fetchHistory({ endpoint: "https://sync.example", ledger: "default" }, "read-token", { limit: 5, event: "prompt" }, fakeFetch)
+  expect(seenUrl).toContain("/v1/ledgers/default/history?")
+  expect(seenUrl).toContain("limit=5")
+  expect(seenUrl).toContain("event=prompt")
+  expect(seenAuth).toBe("Bearer read-token")
+  expect(res.rows).toHaveLength(1)
+  expect(formatHistory(res.rows)).toContain("m1  prompt  hello world")
+
+  const tokenPath = join(dir, "read-token")
+  writeFileSync(tokenPath, "file-token\n")
+  const oldEnv = process.env.HARNESS_READ_TOKEN
+  delete process.env.HARNESS_READ_TOKEN
+  try {
+    expect(loadReadToken(tokenPath)).toBe("file-token")
+    process.env.HARNESS_READ_TOKEN = "env-token"
+    expect(loadReadToken(tokenPath)).toBe("env-token")
+  } finally {
+    if (oldEnv === undefined) delete process.env.HARNESS_READ_TOKEN
+    else process.env.HARNESS_READ_TOKEN = oldEnv
+  }
+  expect(() => loadReadToken(join(dir, "missing-token"))).toThrow("read token")
+})
+
+test("archiveGroups groups journal rows by stream into deterministic JSONL objects", () => {
+  const base = {
+    session_id: null,
+    turn: null,
+    rule_id: null,
+    outcome: null,
+    reason: null,
+    prompt_text: null,
+    args_hash: null,
+    output_hash: null,
+    data_json: null,
+    prev_hash: "a".repeat(64),
+    received_at: 1,
+  }
+  const row = (machine_id: string, stream_id: string, local_seq: number, row_hash: string, time: number) => ({
+    ...base,
+    machine_id,
+    stream_id,
+    local_seq,
+    time,
+    event: "prompt",
+    row_hash,
+  })
+  const groups = archiveGroups([
+    row("m1", "s1", 2, "b".repeat(64), 20),
+    row("m1", "s1", 1, "a".repeat(64), 10),
+    row("m2", "s2", 7, "c".repeat(64), 30),
+  ])
+  expect(groups.map((g) => ({ stream: g.stream_id, key: g.key, first: g.first_seq, last: g.last_seq, rows: g.rows.length }))).toEqual([
+    { stream: "s1", key: "journal/s1/1-2.jsonl", first: 1, last: 2, rows: 2 },
+    { stream: "s2", key: "journal/s2/7-7.jsonl", first: 7, last: 7, rows: 1 },
+  ])
+  expect(groups[0]!.jsonl.split("\n").filter(Boolean).map((l) => JSON.parse(l).local_seq)).toEqual([1, 2])
 })

@@ -355,9 +355,11 @@ flowchart LR
 
 - Local code: `harness/src/sync/protocol.ts`, `harness/src/sync/config.ts`, `harness/src/sync/client.ts`, migration `harness/src/ledger/migrations/020_sync.sql`, CLI `harness/src/cli.ts`, job in `harness/src/jobs/jobs.ts`.
 - Cloud code: `harness/cloud/src/index.ts`, `harness/cloud/src/ledger-do.ts`, `harness/cloud/src/auth.ts`, `harness/cloud/wrangler.jsonc`.
-- Commands: `harness sync`, `harness sync status`, `harness sync setup --endpoint URL [--ledger NAME] [--machine NAME]` (token on stdin).
+- Commands: `harness sync`, `harness sync status`, `harness sync setup --endpoint URL [--ledger NAME] [--machine NAME]` (token on stdin), `harness history [--limit N] [--machine ID] [--event NAME] [--before MS] [--json]`.
+- `harness history` uses a read token from `HARNESS_READ_TOKEN` or `~/.config/harness/read-token` (`0600`); it never uses the machine write token.
 - The `sync` job runs every minute through `harness serve` and skips when no config exists. `prune` can delete local journal rows because the outbox keeps an unsynced copy.
-- Deploy only from `harness/cloud`: `wrangler deploy`; set secrets `SYNC_TOKENS` and `READ_TOKENS` with `wrangler secret put`.
+- Old journal rows archive to R2 bucket `harness-sync-archive` when the DO passes `ARCHIVE_MAX_ROWS` (default `500000`); state snapshots stay in the DO.
+- Deploy only from `harness/cloud`: `wrangler deploy`; set secrets `SYNC_TOKENS` and `READ_TOKENS` with `wrangler secret put`. Create the archive bucket with `wrangler r2 bucket create harness-sync-archive`.
 - Live Worker: `https://harness-sync.alexandre-castro.workers.dev`.
 - Spec: `docs/specs/harness-cloud-sync.md`. Test: `cd harness && bun test tests/sync.test.ts`.
 
