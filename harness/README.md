@@ -358,7 +358,7 @@ flowchart LR
 - Commands: `harness sync`, `harness sync status`, `harness sync setup --endpoint URL [--ledger NAME] [--machine NAME]` (token on stdin), `harness history [--limit N] [--machine ID] [--event NAME] [--before MS] [--json]`.
 - `harness history` uses a read token from `HARNESS_READ_TOKEN` or `~/.config/harness/read-token` (`0600`); it never uses the machine write token.
 - The `sync` job runs every minute through `harness serve` and skips when no config exists. `prune` can delete local journal rows because the outbox keeps an unsynced copy.
-- Old journal rows archive to R2 bucket `harness-sync-archive` when the DO passes `ARCHIVE_MAX_ROWS` (default `500000`); state snapshots stay in the DO.
+- New journal batches are stored in R2 bucket `harness-sync-archive` as JSONL; the DO stores one manifest row per batch, stream cursors, and state rows. This keeps free-tier DO row writes low. Legacy DO journal rows stay readable and archive when they pass `ARCHIVE_MAX_ROWS` (default `500000`).
 - Deploy only from `harness/cloud`: `wrangler deploy`; set secrets `SYNC_TOKENS` and `READ_TOKENS` with `wrangler secret put`. Create the archive bucket with `wrangler r2 bucket create harness-sync-archive`.
 - Live Worker: `https://harness-sync.alexandre-castro.workers.dev`.
 - Spec: `docs/specs/harness-cloud-sync.md`. Test: `cd harness && bun test tests/sync.test.ts`.

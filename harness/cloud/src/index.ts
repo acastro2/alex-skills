@@ -31,26 +31,34 @@ export default {
       }
       const err = validateBatch(body)
       if (err) return json({ error: err }, 400)
-      const out = await stub.ingest(machineId, body)
-      return json(out.body, out.status)
+      try {
+        const out = await stub.ingest(machineId, body)
+        return json(out.body, out.status)
+      } catch (e) {
+        return json({ error: e instanceof Error ? e.message : String(e) }, 503)
+      }
     }
 
     if (request.method !== "GET") return json({ error: "method not allowed" }, 405)
     if (!(await authorizeRead(request, env.READ_TOKENS))) return json({ error: "unauthorized" }, 401)
-    if (action === "status") {
-      const out = await stub.status()
+    try {
+      if (action === "status") {
+        const out = await stub.status()
+        return json(out.body, out.status)
+      }
+      const limitRaw = url.searchParams.get("limit")
+      const beforeRaw = url.searchParams.get("before")
+      if (limitRaw !== null && !/^\d+$/.test(limitRaw)) return json({ error: "limit must be 1 to 200" }, 400)
+      if (beforeRaw !== null && !/^\d+$/.test(beforeRaw)) return json({ error: "before must be a Unix ms timestamp" }, 400)
+      const out = await stub.history({
+        ...(limitRaw !== null ? { limit: Number(limitRaw) } : {}),
+        ...(url.searchParams.get("machine_id") ? { machine_id: url.searchParams.get("machine_id")! } : {}),
+        ...(url.searchParams.get("event") ? { event: url.searchParams.get("event")! } : {}),
+        ...(beforeRaw !== null ? { before: Number(beforeRaw) } : {}),
+      })
       return json(out.body, out.status)
+    } catch (e) {
+      return json({ error: e instanceof Error ? e.message : String(e) }, 503)
     }
-    const limitRaw = url.searchParams.get("limit")
-    const beforeRaw = url.searchParams.get("before")
-    if (limitRaw !== null && !/^\d+$/.test(limitRaw)) return json({ error: "limit must be 1 to 200" }, 400)
-    if (beforeRaw !== null && !/^\d+$/.test(beforeRaw)) return json({ error: "before must be a Unix ms timestamp" }, 400)
-    const out = await stub.history({
-      ...(limitRaw !== null ? { limit: Number(limitRaw) } : {}),
-      ...(url.searchParams.get("machine_id") ? { machine_id: url.searchParams.get("machine_id")! } : {}),
-      ...(url.searchParams.get("event") ? { event: url.searchParams.get("event")! } : {}),
-      ...(beforeRaw !== null ? { before: Number(beforeRaw) } : {}),
-    })
-    return json(out.body, out.status)
   },
 }
