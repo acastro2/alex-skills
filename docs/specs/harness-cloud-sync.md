@@ -55,9 +55,13 @@ flowchart LR
 
 `harness history` reads remote history with a separate read token. It gets the endpoint and ledger from `sync.json`, and reads the token from `HARNESS_READ_TOKEN` or `~/.config/harness/read-token` (`0600`). It supports `--limit N` (1 to 200, default 50), `--machine ID`, `--event NAME`, `--before MS`, and `--json`. Code: `harness/src/sync/history.ts`, Worker route `history`, DO method `history()`.
 
-## Archive to R2
+## R2 journal storage
 
-The DO keeps the hot journal under `ARCHIVE_MAX_ROWS` (default `500000`). When the count goes above it, each ingest archives up to 5,000 oldest rows to R2 bucket `harness-sync-archive` as JSONL objects (`journal/<stream_id>/<first_seq>-<last_seq>.jsonl`), then deletes those rows from the DO. The object key is deterministic per stream and seq range, so a retry overwrites the same object. The DO deletes only after `ARCHIVE.put` succeeds. `meta.archived_rows`, `meta.last_archive_key`, and `meta.archive_error` are shown by `status`. State snapshots stay in the DO.
+New journal batches are stored in R2 bucket `harness-sync-archive` as JSONL objects (`journal/<stream_id>/<first_seq>-<last_seq>.jsonl`). The DO stores one `journal_batches` manifest row per batch, the per-machine stream cursor, and current state rows. This keeps DO row writes small (one manifest row + one stream row per batch instead of one row per event), so the Free plan daily 100k row-write limit is not hit by history backfills. R2 has its own free quota (10 GB storage, 1M Class A writes/month, 10M Class B reads/month).
+
+The DO checks chain continuity and validates the batch before writing the object. The object key is deterministic per stream and seq range, so a retry overwrites the same object. A retry of an existing manifest batch returns duplicates. Legacy journal rows already in DO SQLite remain readable; `history()` merges them with R2 batches.
+
+Legacy DO `journal` rows still archive to R2 when they pass `ARCHIVE_MAX_ROWS` (default `500000`), inserting a manifest row before deleting from the DO. `meta.archived_rows`, `meta.last_archive_key`, and `meta.archive_error` are shown by `status`.
 
 ## Operations
 
@@ -81,7 +85,7 @@ The `sync` job runs every minute through `harness serve` and skips when no confi
 
 ## Retention and limits
 
-Cloudflare SQLite-backed DO storage has a 10 GB limit per object (1 GB on Free). The hot ledger stays in one DO; oldest journal rows roll to R2 at `ARCHIVE_MAX_ROWS`, and state snapshots stay in the DO. The DO is named by `ledger_id` (`default` now), so adding a per-year or per-machine ledger later does not change the client protocol.
+Free plan limits: DO SQLite 100,000 rows written/day (resets 00:00 UTC), 5M rows read/day, 5 GB stored total. New journal history in R2 avoids the DO row-write cost per event; the DO only writes manifest, stream, and state rows. Keep `ARCHIVE_MAX_ROWS` for legacy DO journal rows. The DO is named by `ledger_id` (`default` now), so adding a per-year or per-machine ledger later does not change the client protocol.
 
 ## Verification
 

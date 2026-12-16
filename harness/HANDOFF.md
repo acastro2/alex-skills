@@ -1,6 +1,13 @@
 # HANDOFF: harness
 
-Updated: 2026-12-16, cloud history sync merged and live; read CLI and R2 archive added
+Updated: 2026-12-16, journal batches moved to R2 for free-tier Durable Object limits
+
+## 2026-12-16: R2 primary journal batches (`harness-sync-r2-journal`)
+
+- **Why:** the 54k-row backfill wrote too many DO rows on the Workers Free plan (100k rows written/day), causing `Exceeded allowed rows written in Durable Objects free tier`.
+- **What changed:** DO ingest writes each journal batch to R2 bucket `harness-sync-archive` as JSONL (`journal/<stream>/<first>-<last>.jsonl`) and inserts one `journal_batches` manifest row plus updates one `streams` row. State rows stay in DO. `history()` merges legacy DO `journal` rows with R2 batch objects. DO init now skips existing DDL and tolerates read-only state when DDL is blocked; Worker returns JSON 503 instead of a 1101 page. Legacy DO journal rows still archive via `ARCHIVE_MAX_ROWS`.
+- **State:** Branch `harness-sync-r2-journal`; not merged or deployed yet. Check with `cd harness && bun test tests/sync.test.ts`; local wrangler dev proof expected.
+- **Gotcha:** existing pending outbox rows cannot write DO manifest/stream/state rows until the Free daily row-write counter resets at 00:00 UTC. Reads work immediately after deploy.
 
 ## 2026-12-16: History read CLI and R2 archive
 
