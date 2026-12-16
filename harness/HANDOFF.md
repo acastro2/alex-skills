@@ -1,6 +1,15 @@
 # HANDOFF: harness
 
-Updated: 2026-12-16, journal batches moved to R2 for free-tier Durable Object limits
+Updated: 2026-12-16, added `self_eval` report to `harness_query` on branch `self-eval-report`
+
+## 2026-12-16: `self_eval` report in `harness_query` (`self-eval-report`)
+
+- **Why:** the harness needed one fixed report to measure root-session completion rate, turns to completion, and USD cost without raw SQL.
+- **What changed:** Added `selfEval()` in `harness/src/eval/self.ts` and wired `"self_eval"` into `REPORTS` and `query()` in `harness/src/mcp/query.ts` plus the `harness_query` tool schema in `harness/src/mcp/agent.ts`. Documented the report in `harness/README.md`.
+- **Cohort and invariants:** Includes root sessions (`parent_session_id IS NULL`) with `started_at` in `[since, until)`, excluding `/tmp` and `/tmp/...` cwds, sessions missing either `prompt` or `tool.before`, and sessions whose first non-empty prompt matches `isMachineSessionFirstPrompt` (`harness/src/jobs/gate-report.ts`). Completion checks `session.wrapup`; turns and cost read the latest `session.wrapup` first, falling back to `max(turn)`/`prompt` count for turns and `readSessionTreeCost()` (`harness/src/cost/usage.ts`) when `tool='opencode'` for cost. Median and p90 for turns and cost include completed sessions only. All text fields (`tool`, `repo`, `cwd`) are scrubbed via `scrub()`.
+- **State:** Branch `self-eval-report` in worktree `/home/ubuntu/.worktrees/skills/self-eval-report`; committed, not merged or applied live.
+- **Check:** `cd harness && bun test tests/wrap-up.test.ts tests/cost.test.ts` and `cd harness && bun /tmp/opencode/self-eval-check.ts`.
+- **Do not:** touch `~/.local/state/harness/ledger.db` during checks; always set a temp `HARNESS_STATE_DIR` and `HARNESS_OPENCODE_DB`.
 
 ## 2026-12-16: R2 primary journal batches (`harness-sync-r2-journal`)
 

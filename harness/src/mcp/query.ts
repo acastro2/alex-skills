@@ -2,9 +2,10 @@
 // a sqlite3 session can reopen it writable or run `.shell`. These reports are SELECTs with bound parameters,
 // never raw SQL, never the tokens table, and every text column goes through scrub().
 import type { Database } from "bun:sqlite"
+import { selfEval } from "../eval/self.ts"
 import { scrub } from "../ledger/journal.ts"
 
-export const REPORTS = ["verdicts", "rule_hits", "session", "shipped"] as const
+export const REPORTS = ["verdicts", "rule_hits", "session", "shipped", "self_eval"] as const
 export type Report = (typeof REPORTS)[number]
 
 const DAY = 86_400_000
@@ -84,6 +85,10 @@ export function query(db: Database, a: QueryArgs, now = Date.now()): Record<stri
         return deep({ seq: r.seq, time: r.time, session: r.session_id, tool: r.tool, repo: r.repo, cwd: r.cwd, summary: d.summary, shipped: d.shipped ?? [], proof: d.proof, open: d.open ?? [], later: d.later ?? [], ...(d.cost ? { cost: d.cost } : {}) })
       }),
     }
+  }
+
+  if (report === "self_eval") {
+    return selfEval(db, { days, limit }, now)
   }
 
   // session: the newest journal rows of one session, oldest first.
