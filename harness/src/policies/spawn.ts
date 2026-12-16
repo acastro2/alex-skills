@@ -1,4 +1,7 @@
 // tool.before on subagent calls: the spawn rules and the worker contract (D17, Phase 3 "Spawn").
+import { existsSync, readFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
 import { mode } from "../ledger/registry.ts"
 import { nonRoot } from "./root.ts"
 import { hit, type Env, type Out } from "./util.ts"
@@ -37,18 +40,71 @@ const isWorker = (env: Env): boolean => nonRoot(env.db, env.ev) !== null
 
 export const isGeneral = (agent: unknown) => agent === "general" || agent === "general-purpose"
 
+const SAFE_AGENT = /^[A-Za-z0-9_-]+$/
+
+function parseFrontmatterModel(raw: string): string | null {
+  const m = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw)
+  if (!m) return null
+  const line = /^model:[ \t]*(.*)$/m.exec(m[1]!)
+  if (!line) return null
+  const v = line[1]!.trim()
+  if (!v) return null
+  const dq = /^"([^"]*)"(?:\s*(?:#.*)?)?$/.exec(v)
+  if (dq) return dq[1]!.trim() || null
+  const sq = /^'([^']*)'(?:\s*(?:#.*)?)?$/.exec(v)
+  if (sq) return sq[1]!.trim() || null
+  const unquoted = v.replace(/\s+#.*$/, "").trim()
+  if (!unquoted || unquoted === "null" || unquoted === "~") return null
+  return unquoted
+}
+
+export function resolvePinnedModel(agent: unknown): string | null {
+  if (typeof agent !== "string" || !SAFE_AGENT.test(agent)) return null
+  const home = process.env.HOME || homedir()
+  if (!home) return null
+  const configDir = join(home, ".config", "opencode")
+
+  for (const file of ["opencode.jsonc", "opencode.json"]) {
+    const p = join(configDir, file)
+    if (!existsSync(p)) continue
+    try {
+      const parsed = Bun.JSONC.parse(readFileSync(p, "utf8"))
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const agents = (parsed as Record<string, unknown>).agents
+        if (agents && typeof agents === "object" && !Array.isArray(agents) && Object.hasOwn(agents, agent)) {
+          const entry = (agents as Record<string, unknown>)[agent]
+          const pin = entry && typeof entry === "object" && !Array.isArray(entry) ? (entry as Record<string, unknown>).model : null
+          if (typeof pin === "string" && pin.trim()) return pin.trim()
+        }
+      }
+      break
+    } catch {
+      // Malformed config: ignore and fall back to next source.
+    }
+  }
+
+  try {
+    const md = join(configDir, "agents", `${agent}.md`)
+    if (existsSync(md)) return parseFrontmatterModel(readFileSync(md, "utf8"))
+  } catch {
+    // Unreadable agent file: treat as no pin.
+  }
+  return null
+}
+
 export function guardSpawn(env: Env): Out | null {
   const i = env.ev.input ?? {}
   // A follow-up to a running worker (sessionID set) steers it; it is not a new spawn.
   if (typeof i.sessionID === "string" && i.sessionID) return null
   const prompt = String(i.prompt ?? "")
-  const model = i.model
+  const rawModel = typeof i.model === "string" ? i.model.trim() : ""
+  const model = rawModel || (!isGeneral(i.agent) ? resolvePinnedModel(i.agent) : null)
 
-  if (typeof model !== "string" || !model.trim()) {
+  if (!model) {
     const o = hit(env, "spawn-model", "Set `model`, see AGENTS.md Execution.")
     if (o) return o
   }
-  if (typeof model === "string" && !CHEAP_LANE.test(model.trim()) && isWorker(env)) {
+  if (model && !CHEAP_LANE.test(model) && isWorker(env)) {
     const o = hit(env, "spawn-lane", LANE_MSG)
     if (o) return o
   }
