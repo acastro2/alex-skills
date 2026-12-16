@@ -172,13 +172,17 @@ The stdio MCP server exposes 18 tools.
 On every `list_tools` and `call_tool` request, `liveTools()` resolves `~/.local/state/harness/current/harness/src/mcp/agent.ts` so long-lived sessions run newly applied code without restarting; a 5-second poller sends `tools/list_changed` when `current` moves.
 `harness_request` and `harness_apply` spawn a fresh `bun` process (`viaFresh`) so they never run with stale in-memory imports.
 
+`harness_query(report="self_eval")` (`harness/src/eval/self.ts`, wired in `harness/src/mcp/query.ts` and `harness/src/mcp/agent.ts`) measures completion rate, turns to completion, and USD cost over `[now - days * 86400000, now)` (`days` 1 to 90, default 14; `limit` 1 to 200, default 50).
+The cohort keeps only root sessions (`parent_session_id IS NULL`) whose `cwd` is not `/tmp` or `/tmp/...`, that have at least one `prompt` row and one `tool.before` row, and whose first non-empty prompt is not a machine/subagent prompt (`isMachineSessionFirstPrompt` in `harness/src/jobs/gate-report.ts`).
+Completion requires at least one `session.wrapup` row. Turns and cost read the latest `session.wrapup` first, then fall back to `max(turn)` or `prompt` count for turns and `readSessionTreeCost()` (`harness/src/cost/usage.ts`) when `tool='opencode'` for cost. `totals.turns` and `totals.cost_usd.median`/`p90` include completed sessions only. Verify with `cd harness && bun /tmp/opencode/self-eval-check.ts`.
+
 | Tool | Purpose |
 | --- | --- |
 | `worktree_new` | Creates a git worktree at `~/.worktrees/<repo>/<name>` from `origin/HEAD` and records it |
 | `workstream_update` | Updates title, one-line objective, state, and ordered steps in the live handoff |
 | `keep_process` | Marks a PID to survive (`keep=true`) or die with (`keep=false`) session end |
 | `harness_status` | Returns kill switch, all 33 rule modes, open grants, live sessions, `chainOk`, and `integrity` |
-| `harness_query` | Fixed read-only reports (`verdicts`, `rule_hits`, `session`, `shipped`), text scrubbed |
+| `harness_query` | Fixed read-only reports (`verdicts`, `rule_hits`, `session`, `shipped`, `self_eval`), text scrubbed |
 | `wrapups` | Read-only alias over `harness_query(report='shipped')` with optional `target_session` filter |
 | `verify` | Runs acceptance commands against a clean diff and records a signed proof `bundle` |
 | `harness_request` | Builds and journals a review for a 40-char harness commit SHA |
