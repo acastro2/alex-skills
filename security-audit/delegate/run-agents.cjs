@@ -85,7 +85,8 @@ function opencodeMajor() {
 function opencodeArgs(opts, prompt, work, major) {
   if (major < 2) return ["run", "--agent", AGENT, "-m", opts.model, "--variant", effortOf(opts), "--format", "json", "--dir", work, prompt];
   const model = opts.model.includes("#") ? opts.model : `${opts.model}#${effortOf(opts)}`;
-  return ["run", "--standalone", "--format", "json", "--agent", AGENT, "-m", model, prompt];
+  // Scripted audit workers must not become root sessions in the user's session lists.
+  return ["run", "--standalone", "--archived", "--format", "json", "--agent", AGENT, "-m", model, prompt];
 }
 
 function parseArgs(argv) {

@@ -69,7 +69,7 @@ test("a reply is the text of the last message, only after a stop", () => {
 test("opencode 2.x: --standalone and the effort as the model variant, no --variant or --dir", () => {
   const opts = parseArgs(base);
   assert.deepEqual(opencodeArgs(opts, "P", "/w", 1), ["run", "--agent", AGENT, "-m", "m/x", "--variant", "high", "--format", "json", "--dir", "/w", "P"]);
-  assert.deepEqual(opencodeArgs(opts, "P", "/w", 2), ["run", "--standalone", "--format", "json", "--agent", AGENT, "-m", "m/x#high", "P"]);
+  assert.deepEqual(opencodeArgs(opts, "P", "/w", 2), ["run", "--standalone", "--archived", "--format", "json", "--agent", AGENT, "-m", "m/x#high", "P"]);
   assert.deepEqual(opencodeArgs(parseArgs([...base.slice(0, -1), "m/x#medium"]), "P", "/w", 2).slice(-2), ["m/x#medium", "P"]);
 });
 
