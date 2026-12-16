@@ -1,0 +1,9 @@
+{
+  "name": "harness-sync",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-10",
+  "durable_objects": {
+    "bindings": [{ "name": "LEDGER", "class_name": "LedgerDO" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LedgerDO"] }]
+}

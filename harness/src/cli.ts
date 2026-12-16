@@ -3,7 +3,7 @@
 // An agent's shell has no terminal, and the shell guard (harness-self) denies these verbs for agents.
 import type { Database } from "bun:sqlite"
 import { closeSync, existsSync, openSync, readSync, statSync, writeSync } from "node:fs"
-import { homedir } from "node:os"
+import { homedir, hostname } from "node:os"
 import { join } from "node:path"
 import { isatty } from "node:tty"
 import { openLedger, openLedgerReadonly } from "./ledger/db.ts"
@@ -11,6 +11,8 @@ import { command } from "./ledger/authority.ts"
 import { upsertSession } from "./ledger/journal.ts"
 import { openChats } from "./open/chats.ts"
 import { MAX_TRANSFER_INPUT_BYTES, runTransfer } from "./transfer.ts"
+import { loadSyncConfig, newMachineId, saveSyncConfig, syncConfigPath, validateEndpoint, validateLedger } from "./sync/config.ts"
+import { syncOnce, syncStatus } from "./sync/client.ts"
 
 const CLI_SESSION = "harness-cli"
 const NO_TTY = "approve needs a terminal: run it yourself, not through an agent"
@@ -190,7 +192,77 @@ async function openCmd(db: Database, opts: { hours: number; dryRun: boolean }): 
   return [...lines, summary].join("\n") + "\n"
 }
 
-const USAGE = "usage: harness requests | approve <sha8> | open [--hours N] [--dry-run] | transfer <prepare|stage|release|activate|cancel|lease-status|renew|reclaim> ...\n"
+const USAGE =
+  "usage: harness requests | approve <sha8> | open [--hours N] [--dry-run] | transfer <prepare|stage|release|activate|cancel|lease-status|renew|reclaim> ... | sync [setup|status]\n"
+
+function parseSyncSetup(args: string[]): { endpoint: string; ledger: string; machine_name: string } {
+  let endpoint = ""
+  let ledger = "default"
+  let machine = hostname()
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!
+    const val = () => {
+      const v = args[++i]
+      if (v === undefined) throw new Error(`${a} needs a value`)
+      return v
+    }
+    if (a === "--endpoint" || a.startsWith("--endpoint=")) endpoint = a === "--endpoint" ? val() : a.slice("--endpoint=".length)
+    else if (a === "--ledger" || a.startsWith("--ledger=")) ledger = a === "--ledger" ? val() : a.slice("--ledger=".length)
+    else if (a === "--machine" || a.startsWith("--machine=")) machine = a === "--machine" ? val() : a.slice("--machine=".length)
+    else throw new Error(`harness sync setup: unknown argument: ${a}`)
+  }
+  if (!endpoint) throw new Error("harness sync setup needs --endpoint URL")
+  if (!machine.trim()) throw new Error("--machine must not be empty")
+  return { endpoint: validateEndpoint(endpoint), ledger: validateLedger(ledger), machine_name: machine.trim() }
+}
+
+async function syncCommand(rest: string[]): Promise<number> {
+  const sub = rest[0] ?? "push"
+  if (sub === "setup") {
+    const opts = parseSyncSetup(rest.slice(1))
+    const token = readStdinBounded(8192).trim()
+    if (!token) throw new Error("harness sync setup: pipe the machine token on stdin")
+    let machineId = newMachineId()
+    try {
+      const old = loadSyncConfig()
+      if (old?.machine_name === opts.machine_name) machineId = old.machine_id
+    } catch {}
+    saveSyncConfig({ endpoint: opts.endpoint, ledger: opts.ledger, machine_id: machineId, machine_name: opts.machine_name, token })
+    process.stdout.write(`configured sync: ${opts.endpoint} ledger=${opts.ledger} machine=${opts.machine_name} (${machineId})\nconfig: ${syncConfigPath()}\n`)
+    return 0
+  }
+  if (sub === "status") {
+    const db = openLedgerReadonly()
+    try {
+      const s = syncStatus(db)
+      const lines = [
+        `sync: ${s.configured ? "configured" : "not configured"}`,
+        ...(s.endpoint ? [`endpoint: ${s.endpoint}`] : []),
+        ...(s.ledger ? [`ledger: ${s.ledger}`] : []),
+        ...(s.machine_id ? [`machine_id: ${s.machine_id}`] : []),
+        `stream_id: ${s.stream_id ?? "(new stream on first push)"}`,
+        `pending: ${s.pending_journal} journal, ${s.pending_state} state`,
+        `last_success_at: ${s.last_success_at ? new Date(Number(s.last_success_at)).toISOString() : "never"}`,
+        `last_error: ${s.last_error || "none"}`,
+      ]
+      process.stdout.write(lines.join("\n") + "\n")
+    } finally {
+      db.close()
+    }
+    return 0
+  }
+  if (sub !== "push") {
+    throw new Error("usage: harness sync [push|status] | harness sync setup --endpoint URL [--ledger NAME] [--machine NAME]")
+  }
+  const db = openLedger()
+  try {
+    const r = await syncOnce(db)
+    process.stdout.write(`sync: pushed ${r.journal} journal, ${r.state} state in ${r.batches} batch(es); ${r.remaining} pending\n`)
+    return 0
+  } finally {
+    db.close()
+  }
+}
 
 function readStdinBounded(limit: number): string {
   const chunks: Buffer[] = []
@@ -215,6 +287,12 @@ function readStdinBounded(limit: number): string {
 
 export function main(argv: string[]): number | Promise<number> {
   const [verb, ...rest] = argv
+  if (verb === "sync") {
+    return syncCommand(rest).catch((e) => {
+      process.stderr.write((e instanceof Error ? e.message : String(e)) + "\n")
+      return 1
+    })
+  }
   if (verb === "transfer") {
     try {
       const needsInput =
