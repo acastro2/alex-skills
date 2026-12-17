@@ -5,7 +5,7 @@ import type { Database } from "bun:sqlite"
 import { selfEval } from "../eval/self.ts"
 import { scrub } from "../ledger/journal.ts"
 
-export const REPORTS = ["verdicts", "rule_hits", "session", "shipped", "self_eval"] as const
+export const REPORTS = ["verdicts", "rule_hits", "session", "shipped", "self_eval", "status"] as const
 export type Report = (typeof REPORTS)[number]
 
 const DAY = 86_400_000
@@ -89,6 +89,45 @@ export function query(db: Database, a: QueryArgs, now = Date.now()): Record<stri
 
   if (report === "self_eval") {
     return selfEval(db, { days, limit }, now)
+  }
+
+  if (report === "status") {
+    type StatusRow = { seq: number; time: number; session_id: string | null; data_json: string | null }
+    const mapRow = (r: StatusRow) => {
+      const d = r.data_json ? (JSON.parse(r.data_json) as Record<string, unknown>) : {}
+      return deep({
+        seq: r.seq,
+        time: new Date(r.time).toISOString(),
+        session: r.session_id,
+        summary: d.summary ?? null,
+        data: d,
+      })
+    }
+    if (a.target_session) {
+      const statusLimit = Math.min(Math.max(Math.floor(a.limit ?? 1), 1), MAX_ROWS)
+      const rows = db
+        .query(
+          `select seq, time, session_id, data_json from journal
+            where event = 'session.status' and session_id = ?
+            order by seq desc limit ?`,
+        )
+        .all(a.target_session, statusLimit) as StatusRow[]
+      return { report, target_session: a.target_session, rows: rows.map(mapRow) }
+    }
+    const rows = db
+      .query(
+        `select j.seq, j.time, j.session_id, j.data_json
+           from journal j
+           join (
+             select session_id, max(seq) as max_seq
+               from journal
+              where event = 'session.status' and time >= ? and session_id is not null
+              group by session_id
+           ) latest on j.seq = latest.max_seq
+          order by j.seq desc limit ?`,
+      )
+      .all(since, limit) as StatusRow[]
+    return { report, days, rows: rows.map(mapRow) }
   }
 
   // session: the newest journal rows of one session, oldest first.
