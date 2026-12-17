@@ -17,6 +17,7 @@ import { keepProcess, workstreamUpdate, worktreeNew } from "../worktree/lifecycl
 import { approveCommand } from "../worktree/command.ts"
 import type { Gh, Git } from "../worktree/merge.ts"
 import { wrapUp } from "../policies/wrapup.ts"
+import { statusReport } from "../policies/status.ts"
 import { assertCanManageProcess } from "../policies/processes.ts"
 import { sendAgentMessage } from "../policies/agentmsg.ts"
 import type { Deliver } from "../waker/deliver.ts"
@@ -208,7 +209,7 @@ export const TOOLS: Tool[] = [
   {
     name: "harness_query",
     description:
-      "Read the ledger through fixed reports; never raw SQL, never grant tokens, text scrubbed. verdicts: worker verify verdicts per model and effort. rule_hits: guard hits per rule and outcome. session: the newest journal rows of one session. shipped: every wrap_up (summary, shipped items with links, proof, open, later), newest first. self_eval: completion rate, turns to completion, and cost for root non-tmp sessions with prompt + tool use.",
+      "Read the ledger through fixed reports; never raw SQL, never grant tokens, text scrubbed. verdicts: worker verify verdicts per model and effort. rule_hits: guard hits per rule and outcome. session: the newest journal rows of one session. shipped: every wrap_up (summary, shipped items with links, proof, open, later), newest first. self_eval: completion rate, turns to completion, and cost for root non-tmp sessions with prompt + tool use. status: newest status_report rows (for target_session, or newest per session in the window).",
     inputSchema: schema(
       {
         report: { type: "string", enum: [...REPORTS] },
@@ -486,6 +487,72 @@ export const TOOLS: Tool[] = [
     ),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     run: async (a, c) => wrapUp(c.db, c.session, a),
+  },
+  {
+    name: "status_report",
+    description:
+      "Call on demand when Alex asks for status or runs /status-report, and freely on your own at milestones or before a long wait. Lists done, in progress, live subagents, next, blocked, and why work is not running in parallel, and stores the report so other agents can read it. Refuses once when 2+ independent next steps have no lanes running (start parallel lanes in their own worktrees first, or pass not_parallel_reason). Other agents read the latest report with harness_query report=status target_session=<id>. Start your reply with the returned overview verbatim.",
+    inputSchema: schema(
+      {
+        summary: { type: "string", maxLength: 300, description: "Short summary of current status (<= 300 chars)." },
+        done: {
+          type: "array",
+          description: "Completed items.",
+          items: {
+            type: "object",
+            properties: {
+              what: { type: "string" },
+              link: { type: "string" },
+            },
+            required: ["what"],
+            additionalProperties: false,
+          },
+        },
+        in_progress: {
+          type: "array",
+          description: "Work currently in progress.",
+          items: { type: "string" },
+        },
+        next: {
+          type: "array",
+          description: "Next steps; include blocked_by when waiting on something.",
+          items: {
+            type: "object",
+            properties: {
+              what: { type: "string" },
+              blocked_by: { type: "string" },
+            },
+            required: ["what"],
+            additionalProperties: false,
+          },
+        },
+        blocked: {
+          type: "array",
+          description: "Blocked items with owner.",
+          items: {
+            type: "object",
+            properties: {
+              what: { type: "string" },
+              owner: { type: "string" },
+            },
+            required: ["what", "owner"],
+            additionalProperties: false,
+          },
+        },
+        not_parallel_reason: {
+          type: "string",
+          description: "Why 2+ independent next steps cannot run in parallel lanes.",
+        },
+        note_for_agents: {
+          type: "string",
+          maxLength: 1500,
+          description: "Optional note for other agents (<= 1500 chars).",
+        },
+      },
+      ["summary"],
+    ),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    run: (a, c) => statusReport(c.db, c.session, a),
   },
   {
     name: "agents",
