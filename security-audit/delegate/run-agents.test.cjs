@@ -76,25 +76,29 @@ test("opencode 2.x: child session args use --session and the effort as the model
   assert.deepEqual(parseModelSpec("m/x"), { providerID: "m", id: "x" });
 });
 
-test("opencode 2.x: session permissions use local: resources, deny everything, then allow the named read/write dirs and search tools", () => {
+test("opencode 2.x: session permissions use plain path resources, deny everything, then allow the named read/write dirs and search tools", () => {
   const opts = parseArgs([...base, "--read", "/ctx", "--deny", "/ctx/vendor", "--write", "/out/scratch"]);
   const rules = opencodePermissions(opts);
   assert.deepEqual(rules[0], { action: "*", resource: "*", effect: "deny" });
+  assert.ok(!rules.some((r) => String(r.resource).startsWith("local:")));
   const allows = rules.filter((r) => r.effect === "allow");
   const denied = rules.filter((r) => r.effect === "deny");
   for (const dir of ["/repo", "/p", "/ctx", "/out/scratch"]) {
-    assert.ok(allows.some((r) => r.action === "read" && r.resource === `local:${dir}/*`), `read allow ${dir}`);
-    assert.ok(allows.some((r) => r.action === "external_directory" && r.resource === `local:${dir}/*`), `external allow ${dir}`);
+    assert.ok(allows.some((r) => r.action === "read" && r.resource === `${dir}/*`), `read allow ${dir}`);
+    assert.ok(allows.some((r) => r.action === "external_directory" && r.resource === `${dir}/*`), `external allow ${dir}`);
   }
-  assert.ok(allows.some((r) => r.action === "edit" && r.resource === "local:/out/scratch/*"));
-  assert.ok(allows.some((r) => r.action === "read" && r.resource === "local:/out/scratch/*"));
+  assert.ok(allows.some((r) => r.action === "edit" && r.resource === "/out/scratch/*"));
+  assert.ok(allows.some((r) => r.action === "read" && r.resource === "/out/scratch/*"));
   assert.ok(!allows.some((r) => ["shell", "subagent", "skill", "webfetch", "websearch", "question"].includes(r.action)));
-  assert.ok(denied.some((r) => r.action === "read" && r.resource === "local:/ctx/vendor/*"));
-  assert.ok(denied.some((r) => r.action === "edit" && r.resource === "local:/ctx/vendor/*"));
-  const vendorDeny = rules.findIndex((r) => r.action === "external_directory" && r.resource === "local:/ctx/vendor/*" && r.effect === "deny");
-  const ctxAllow = rules.findIndex((r) => r.action === "external_directory" && r.resource === "local:/ctx/*" && r.effect === "allow");
+  assert.ok(denied.some((r) => r.action === "read" && r.resource === "/ctx/vendor/*"));
+  assert.ok(denied.some((r) => r.action === "edit" && r.resource === "/ctx/vendor/*"));
+  const vendorDeny = rules.findIndex((r) => r.action === "external_directory" && r.resource === "/ctx/vendor/*" && r.effect === "deny");
+  const ctxAllow = rules.findIndex((r) => r.action === "external_directory" && r.resource === "/ctx/*" && r.effect === "allow");
   assert.ok(vendorDeny > ctxAllow);
   for (const action of ["glob", "grep", "list"]) assert.ok(allows.some((r) => r.action === action && r.resource === "*"));
+  const rel = opencodePermissions({ repo: "repo", packets: "p", read: [], write: [], deny: [] });
+  assert.ok(rel.some((r) => r.action === "read" && r.resource === "repo/*"));
+  assert.ok(rel.some((r) => r.action === "read" && r.resource === `${path.resolve("repo")}/*`));
 });
 
 test("opencode 2.x: a text after the last step is the reply when the run exits 0", () => {

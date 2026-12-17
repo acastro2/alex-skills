@@ -120,38 +120,31 @@ function opencodeArgs(opts, prompt, work, major, sessionId) {
  * external_directory on --deny directories, then allow the search/list tools.
  */
 function opencodePermissions(opts) {
-  // OpenCode 2.x file permissions match `${environment.id}:${absolute}` resources, e.g. `local:/repo/src/a.js`.
-  const local = (dir) => (String(dir).startsWith("local:") ? dir : `local:${path.resolve(dir)}`);
+  // Local OpenCode 2.x file permissions match plain slash-normalized paths: the caller's path form and, when it
+  // differs, the resolved absolute form.
+  const slash = (p) => String(p).replace(/\\/g, "/");
+  const forms = (dir) => {
+    const requested = slash(dir);
+    const absolute = slash(path.resolve(requested));
+    return requested === absolute ? [requested] : [requested, absolute];
+  };
   const dirs = [opts.repo, opts.packets, ...opts.read].filter(Boolean);
   const rules = [{ action: "*", resource: "*", effect: "deny" }];
-  for (const dir of dirs) {
-    rules.push(
-      { action: "read", resource: local(dir), effect: "allow" },
-      { action: "read", resource: `${local(dir)}/*`, effect: "allow" },
-      { action: "external_directory", resource: local(dir), effect: "allow" },
-      { action: "external_directory", resource: `${local(dir)}/*`, effect: "allow" },
-    );
-  }
-  for (const dir of opts.write) {
-    rules.push(
-      { action: "read", resource: local(dir), effect: "allow" },
-      { action: "read", resource: `${local(dir)}/*`, effect: "allow" },
-      { action: "edit", resource: local(dir), effect: "allow" },
-      { action: "edit", resource: `${local(dir)}/*`, effect: "allow" },
-      { action: "external_directory", resource: local(dir), effect: "allow" },
-      { action: "external_directory", resource: `${local(dir)}/*`, effect: "allow" },
-    );
-  }
-  for (const dir of opts.deny) {
-    rules.push(
-      { action: "read", resource: local(dir), effect: "deny" },
-      { action: "read", resource: `${local(dir)}/*`, effect: "deny" },
-      { action: "edit", resource: local(dir), effect: "deny" },
-      { action: "edit", resource: `${local(dir)}/*`, effect: "deny" },
-      { action: "external_directory", resource: local(dir), effect: "deny" },
-      { action: "external_directory", resource: `${local(dir)}/*`, effect: "deny" },
-    );
-  }
+  const add = (action, effect, dir, withEdit) => {
+    for (const form of forms(dir)) {
+      rules.push({ action: "read", resource: form, effect });
+      rules.push({ action: "read", resource: `${form}/*`, effect });
+      if (withEdit) {
+        rules.push({ action: "edit", resource: form, effect });
+        rules.push({ action: "edit", resource: `${form}/*`, effect });
+      }
+      rules.push({ action: "external_directory", resource: form, effect });
+      rules.push({ action: "external_directory", resource: `${form}/*`, effect });
+    }
+  };
+  for (const dir of dirs) add("read", "allow", dir, false);
+  for (const dir of opts.write) add("edit", "allow", dir, true);
+  for (const dir of opts.deny) add("deny", "deny", dir, true);
   for (const action of ["glob", "grep", "list"]) rules.push({ action, resource: "*", effect: "allow" });
   return rules;
 }
