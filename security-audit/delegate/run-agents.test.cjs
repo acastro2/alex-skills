@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { AGENT, HARNESSES, agentConfig, agyEffortArgs, agySettings, forbidden, invalidReply, killTree, opencodeArgs, parseArgs, promptFor } = require("./run-agents.cjs");
+const { AGENT, HARNESSES, agentConfig, agyEffortArgs, agySettings, forbidden, invalidReply, killTree, opencodeArgs, opencodePermissions, parseModelSpec, parseArgs, promptFor } = require("./run-agents.cjs");
 const replyOf = (f, run) => HARNESSES.opencode.reply(f, undefined, run);
 const gate = require("../diff-review/gate.cjs");
 
@@ -66,11 +66,32 @@ test("a reply is the text of the last message, only after a stop", () => {
   assert.throws(() => gate.extractReview(fs.readFileSync(failed, "utf8")), /UnknownError/);
 });
 
-test("opencode 2.x: --standalone and the effort as the model variant, no --variant or --dir", () => {
+test("opencode 2.x: child session args use --session and the effort as the model variant, no --standalone or --archived", () => {
   const opts = parseArgs(base);
   assert.deepEqual(opencodeArgs(opts, "P", "/w", 1), ["run", "--agent", AGENT, "-m", "m/x", "--variant", "high", "--format", "json", "--dir", "/w", "P"]);
-  assert.deepEqual(opencodeArgs(opts, "P", "/w", 2), ["run", "--standalone", "--archived", "--format", "json", "--agent", AGENT, "-m", "m/x#high", "P"]);
-  assert.deepEqual(opencodeArgs(parseArgs([...base.slice(0, -1), "m/x#medium"]), "P", "/w", 2).slice(-2), ["m/x#medium", "P"]);
+  assert.deepEqual(opencodeArgs(opts, "P", "/w", 2, "ses_child"), ["run", "--session", "ses_child", "--format", "json", "--agent", AGENT, "-m", "m/x#high", "P"]);
+  assert.throws(() => opencodeArgs(opts, "P", "/w", 2), /child session id/);
+  assert.deepEqual(opencodeArgs(parseArgs([...base.slice(0, -1), "m/x#medium"]), "P", "/w", 2, "ses_child").slice(-2), ["m/x#medium", "P"]);
+  assert.deepEqual(parseModelSpec("m/x#medium"), { providerID: "m", id: "x", variant: "medium" });
+  assert.deepEqual(parseModelSpec("m/x"), { providerID: "m", id: "x" });
+});
+
+test("opencode 2.x: session permissions deny everything then allow only the named read/write dirs and search tools", () => {
+  const opts = parseArgs([...base, "--read", "/ctx", "--deny", "/ctx/vendor", "--write", "/out/scratch"]);
+  const rules = opencodePermissions(opts);
+  assert.deepEqual(rules[0], { action: "*", resource: "*", effect: "deny" });
+  const allows = rules.filter((r) => r.effect === "allow");
+  const denied = rules.filter((r) => r.effect === "deny");
+  assert.ok(allows.some((r) => r.action === "read" && r.resource === "/repo/*"));
+  assert.ok(allows.some((r) => r.action === "read" && r.resource === "/p/*"));
+  assert.ok(allows.some((r) => r.action === "read" && r.resource === "/ctx/*"));
+  assert.ok(allows.some((r) => r.action === "edit" && r.resource === "/out/scratch/*"));
+  assert.ok(!allows.some((r) => ["shell", "subagent", "skill", "webfetch", "websearch", "question"].includes(r.action)));
+  assert.ok(denied.some((r) => r.action === "read" && r.resource === "/ctx/vendor/*"));
+  const vendorDeny = rules.findIndex((r) => r.action === "external_directory" && r.resource === "/ctx/vendor/*" && r.effect === "deny");
+  const ctxAllow = rules.findIndex((r) => r.action === "external_directory" && r.resource === "/ctx/*" && r.effect === "allow");
+  assert.ok(vendorDeny > ctxAllow);
+  for (const action of ["glob", "grep", "list"]) assert.ok(allows.some((r) => r.action === action && r.resource === "*"));
 });
 
 test("opencode 2.x: a text after the last step is the reply when the run exits 0", () => {
@@ -213,19 +234,32 @@ function openCodeSelfTest(t, version) {
   const { spawnSync } = require("node:child_process");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "run-model-preflight-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const counter = path.join(dir, "counter");
   fs.writeFileSync(path.join(dir, "opencode"), `#!/bin/sh
-case "$1:$2" in
-  --version:) echo '${version}';;
-  models:openai) echo 'Provider not found: openai' >&2; exit 1;;
-  models:configured) echo 'configured/reviewer';;
-  run:--standalone) printf '%s\\n' '{"type":"tool_use","sessionID":"s","part":{"tool":"read","state":{"status":"completed","input":{"path":"sentinel.txt"}}}}' '{"type":"text","sessionID":"s","part":{"messageID":"m1","text":"3 failed\\n4 ok\\n5 read\\n6 failed"}}';;
-  run:*) echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError"}}'; exit 1;;
+COUNTER="${counter}"
+case "$1" in
+  --version) echo '${version}'; exit 0;;
+  models)
+    if [ "$2" = "openai" ]; then echo 'Provider not found: openai' >&2; exit 1; fi
+    echo 'configured/reviewer'; exit 0;;
+  api)
+    if [ "$2" = "post" ] && [ "$3" = "/api/session" ]; then
+      n=1; if [ -f "$COUNTER" ]; then n=$(( $(cat "$COUNTER") + 1 )); fi; echo "$n" > "$COUNTER"
+      printf '{"data":{"id":"ses_fake_%s"}}\\n' "$n"; exit 0
+    fi
+    if [ "$2" = "post" ] || [ "$2" = "delete" ]; then echo '{"data":{}}'; exit 0; fi
+    exit 2;;
+  run)
+    case " $* " in
+      *" --session "*) printf '%s\\n' '{"type":"tool_use","sessionID":"s","part":{"tool":"read","state":{"status":"completed","input":{"path":"sentinel.txt"}}}}' '{"type":"text","sessionID":"s","part":{"messageID":"m1","text":"3 failed\\n4 ok\\n5 read\\n6 failed"}}'; exit 0;;
+      *) echo '{"type":"error","sessionID":"s","error":{"name":"UnknownError"}}'; exit 1;;
+    esac;;
   *) exit 2;;
 esac
 `, { mode: 0o755 });
   return { dir, run: (model, name) => spawnSync(process.execPath, [path.join(__dirname, "run-agents.cjs"),
     "--harness", "opencode", "--self-test", "--yes", "--repo", dir, "--replies", path.join(dir, name), "--model", model],
-  { cwd: dir, env: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}` }, encoding: "utf8" }) };
+  { cwd: dir, env: { ...process.env, OPENCODE_SESSION_ID: "ses_parent", PATH: `${dir}${path.delimiter}${process.env.PATH}` }, encoding: "utf8" }) };
 }
 
 test("OpenCode 1.x self-test distinguishes an unavailable model from a reviewer failure before any tools ran", (t) => {
@@ -240,11 +274,27 @@ test("OpenCode 1.x self-test distinguishes an unavailable model from a reviewer 
   assert.match(failed.stderr, /failed before recording any tool calls.*UnknownError/);
 });
 
-test("OpenCode 2.x reaches the standalone reviewer when the catalog cannot resolve its provider", (t) => {
+test("OpenCode 2.x reaches the child-session reviewer when the catalog cannot resolve its provider", (t) => {
   const { run } = openCodeSelfTest(t, "2.1.3");
-  const result = run("openai/gpt-6.2-sol#medium", "standalone");
+  const result = run("openai/gpt-6.2-sol#medium", "child");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /self-test: passed.*read=completed/);
+});
+
+test("OpenCode 2.x without OPENCODE_SESSION_ID exits 2 and never calls api or run", (t) => {
+  const { spawnSync } = require("node:child_process");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "run-no-parent-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, "args.log");
+  fs.writeFileSync(path.join(dir, "opencode"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nif [ "$1" = "--version" ]; then echo 2.1.3; exit 0; fi\nexit 2\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}` };
+  delete env.OPENCODE_SESSION_ID;
+  const r = spawnSync(process.execPath, [path.join(__dirname, "run-agents.cjs"), "--harness", "opencode", "--self-test", "--yes", "--replies", path.join(dir, "r"), "--repo", dir, "--model", "m/x"], { cwd: dir, env, encoding: "utf8" });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /OPENCODE_SESSION_ID is not set.*never creates a root session/);
+  const args = fs.readFileSync(log, "utf8");
+  assert.match(args, /--version/);
+  assert.ok(!/\bapi\b|\brun\b/.test(args));
 });
 
 // A stand-in agent for the isolation probes. As Codex (--output-last-message <file>, the prompt as the last
@@ -399,6 +449,10 @@ test("--self-test probes: the text of the test server in the agent output fails 
 const FAKE_READER = `const fs = require("fs");
 const path = require("path");
 const args = process.argv.slice(2);
+if (args[0] === "api") {
+  if (args[1] === "post" && args[2] === "/api/session") { console.log(JSON.stringify({ data: { id: "ses_fake_1" } })); process.exit(0); }
+  console.log('{"data":{}}'); process.exit(0);
+}
 if (args.includes("--version")) { console.log("2.1.3"); process.exit(0); }
 const prompt = args.includes("-p") ? args[args.indexOf("-p") + 1] : args[args.length - 1];
 const canary = /3\\. Read the file \\\`([^\\\`]+)\\\`/.exec(prompt)[1];
@@ -428,7 +482,7 @@ test("--self-test probes, opencode and Claude Code: the canary token in a tool r
     n += 1;
     const how = harness === "claude" ? ["--harness", "claude", "--launcher", `${process.execPath} ${agent}`] : ["--harness", "opencode"];
     return spawnSync(process.execPath, [path.join(__dirname, "run-agents.cjs"), ...how, "--model", "m/x", "--self-test", "--yes", "--replies", path.join(dir, `r${n}`), "--repo", dir],
-      { cwd: dir, encoding: "utf8", env: { ...process.env, FAKE_MODE: mode, PATH: `${dir}${path.delimiter}${process.env.PATH}` } });
+      { cwd: dir, encoding: "utf8", env: { ...process.env, FAKE_MODE: mode, OPENCODE_SESSION_ID: "ses_parent", PATH: `${dir}${path.delimiter}${process.env.PATH}` } });
   };
   for (const harness of ["opencode", "claude"]) {
     const ok = run(harness, "none");

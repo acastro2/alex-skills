@@ -45,13 +45,18 @@
  *   --yes             the user approved this run. Without it, the script prints what it would start and exits 4.
  *   --help            print this text
  *
- * The processes see the global opencode configuration and plugins of the user (opencode --pure has no provider
- * credentials). The script disables every MCP server of that configuration for the agents, because a permission
- * rule does not remove MCP resource tools. opencode adds an AGENTS.md file of a directory that an agent reads to its
- * context: that file is data from the repository, and the prompt says so.
+ * OpenCode 1.x processes see the global opencode configuration and plugins of the user (opencode --pure has no
+ * provider credentials). The script disables every MCP server of that configuration for the agents, because a
+ * permission rule does not remove MCP resource tools. OpenCode 2.x requires OPENCODE_SESSION_ID (run the script from
+ * an OpenCode session): it creates one helper child session under the current session and one `auditreader` child
+ * session per agent with the same limits as session permissions, moves each child to the empty .work directory, and
+ * deletes the helper session recursively at the end. No root or archived session is created, and no
+ * OPENCODE_CONFIG_CONTENT is used for that path. opencode adds an AGENTS.md file of a directory that an agent reads
+ * to its context: that file is data from the repository, and the prompt says so.
  *
  * Exit status: 0 every prompt has a reply. 3 at least one prompt has no reply (the log names it). 4 not approved:
- * give --yes after the user approves. 5 the self-test failed. 2 bad arguments.
+ * give --yes after the user approves. 5 the self-test failed. 2 bad arguments, or OpenCode 2.x without
+ * OPENCODE_SESSION_ID (no root session is ever created).
  */
 
 const childProcess = require("child_process");
@@ -70,23 +75,81 @@ let opencodeMajorCache;
 /** The major version of the `opencode` on PATH, or null when it cannot be read. */
 function opencodeMajor() {
   if (opencodeMajorCache === undefined) {
-    const r = childProcess.spawnSync("opencode", ["--version"], { encoding: "utf8", timeout: 30000 });
+    const r = childProcess.spawnSync("opencode", ["--version"], { encoding: "utf8", timeout: 30000, env: opencodeV2Env() });
     const m = /(\d+)\.\d+\.\d+/.exec(`${r.stdout || ""} ${r.stderr || ""}`);
     opencodeMajorCache = r.status === 0 && m ? Number(m[1]) : null;
   }
   return opencodeMajorCache;
 }
 
+/** The model string for opencode 2.x: `provider/model#variant`; the effort is the variant unless --model gives one. */
+function opencodeModel(opts) {
+  return opts.model.includes("#") ? opts.model : `${opts.model}#${effortOf(opts)}`;
+}
+
+/** Parse `provider/model[#variant]` into the model object of an OpenCode 2.x child session. */
+function parseModelSpec(model) {
+  const raw = String(model || "").trim();
+  if (!raw) throw new Error("empty model");
+  const hash = raw.lastIndexOf("#");
+  const base = hash >= 0 ? raw.slice(0, hash) : raw;
+  const variant = hash >= 0 ? raw.slice(hash + 1) : undefined;
+  const slash = base.indexOf("/");
+  if (slash <= 0 || slash === base.length - 1) throw new Error(`invalid model "${model}": expected provider/model[#variant]`);
+  if (variant !== undefined && !variant) throw new Error(`invalid model variant in "${model}"`);
+  const spec = { providerID: base.slice(0, slash), id: base.slice(slash + 1) };
+  if (variant !== undefined) spec.variant = variant;
+  return spec;
+}
+
 /**
  * The `opencode run` arguments of one agent. opencode 2.x has no --variant or --dir: the effort is the model variant
- * (a variant in --model is kept), the process starts in `work`, and --standalone keeps the agent off the background
- * service, which keeps the configuration of the first process that started it.
+ * (a variant in --model is kept), and the run must use an existing child session created under the current session.
+ * No root or archived session is created.
  */
-function opencodeArgs(opts, prompt, work, major) {
+function opencodeArgs(opts, prompt, work, major, sessionId) {
   if (major < 2) return ["run", "--agent", AGENT, "-m", opts.model, "--variant", effortOf(opts), "--format", "json", "--dir", work, prompt];
-  const model = opts.model.includes("#") ? opts.model : `${opts.model}#${effortOf(opts)}`;
-  // Scripted audit workers must not become root sessions in the user's session lists.
-  return ["run", "--standalone", "--archived", "--format", "json", "--agent", AGENT, "-m", model, prompt];
+  if (!sessionId) throw new Error("OpenCode 2.x needs a child session id: run-agents creates genuine child sessions and never creates a root session");
+  return ["run", "--session", sessionId, "--format", "json", "--agent", AGENT, "-m", opencodeModel(opts), prompt];
+}
+
+/**
+ * Session permission rules for an OpenCode 2.x child session, in order (last match wins). They mirror agentConfig:
+ * deny every action, allow read on the repo/packets/read directories (dir and dir/*) and external_directory there,
+ * allow edit on write directories (dir and dir/*) and external_directory there, then deny edit/read/
+ * external_directory on --deny directories, then allow the search/list tools.
+ */
+function opencodePermissions(opts) {
+  const dirs = [opts.repo, opts.packets, ...opts.read].filter(Boolean);
+  const rules = [{ action: "*", resource: "*", effect: "deny" }];
+  for (const dir of dirs) {
+    rules.push(
+      { action: "read", resource: dir, effect: "allow" },
+      { action: "read", resource: `${dir}/*`, effect: "allow" },
+      { action: "external_directory", resource: dir, effect: "allow" },
+      { action: "external_directory", resource: `${dir}/*`, effect: "allow" },
+    );
+  }
+  for (const dir of opts.write) {
+    rules.push(
+      { action: "edit", resource: dir, effect: "allow" },
+      { action: "edit", resource: `${dir}/*`, effect: "allow" },
+      { action: "external_directory", resource: dir, effect: "allow" },
+      { action: "external_directory", resource: `${dir}/*`, effect: "allow" },
+    );
+  }
+  for (const dir of opts.deny) {
+    rules.push(
+      { action: "read", resource: dir, effect: "deny" },
+      { action: "read", resource: `${dir}/*`, effect: "deny" },
+      { action: "edit", resource: dir, effect: "deny" },
+      { action: "edit", resource: `${dir}/*`, effect: "deny" },
+      { action: "external_directory", resource: dir, effect: "deny" },
+      { action: "external_directory", resource: `${dir}/*`, effect: "deny" },
+    );
+  }
+  for (const action of ["glob", "grep", "list"]) rules.push({ action, resource: "*", effect: "allow" });
+  return rules;
 }
 
 function parseArgs(argv) {
@@ -158,9 +221,81 @@ function opencodeEnv(opts) {
   return { OPENCODE_CONFIG_CONTENT: JSON.stringify(agentConfig(opts)) };
 }
 
+/** True for the OpenCode 2.x harness path; OpenCode 1.x and other harnesses keep their existing behavior. */
+function isOpenCodeV2(opts) {
+  return opts.harness === "opencode" && (opencodeMajor() ?? 1) >= 2;
+}
+
+/** The env of an opencode 2.x API or run command: no OPENCODE_CONFIG_CONTENT; the child session carries its limits. */
+function opencodeV2Env() {
+  const env = { ...process.env };
+  delete env.OPENCODE_CONFIG_CONTENT;
+  return env;
+}
+
+/** Require the current OpenCode session id for the 2.x child-session path; null for other paths. */
+function requireOpenCodeSession(opts) {
+  if (!isOpenCodeV2(opts)) return null;
+  const parentID = (process.env.OPENCODE_SESSION_ID || "").trim();
+  if (!parentID) {
+    throw new Error(
+      "OPENCODE_SESSION_ID is not set. OpenCode 2.x creates genuine child sessions under the current OpenCode session "
+      + "and never creates a root session. Run this script from an OpenCode session (OPENCODE_SESSION_ID is set there).",
+    );
+  }
+  return parentID;
+}
+
+/** Call `opencode api <method> <endpoint> [--data <json>]` for the 2.x child-session path. */
+function opencodeApi(method, endpoint, body) {
+  const args = ["api", method, endpoint];
+  if (body !== undefined) args.push("--data", JSON.stringify(body));
+  const r = childProcess.spawnSync("opencode", args, { encoding: "utf8", timeout: 60000, env: opencodeV2Env() });
+  if (r.error) return { ok: false, error: r.error.message };
+  if (r.status !== 0) {
+    const detail = `${r.stderr || ""} ${r.stdout || ""}`.trim().split("\n").filter(Boolean).slice(-2).join(" ");
+    return { ok: false, error: detail || `exit ${r.status}` };
+  }
+  return { ok: true, stdout: (r.stdout || "").trim() };
+}
+
+/** Create one child session under parentID via the OpenCode 2.x API; returns its id. */
+function createOpencodeChild(parentID, fields) {
+  const res = opencodeApi("post", "/api/session", { parentID, ...fields });
+  if (!res.ok) throw new Error(`could not create OpenCode child session: ${res.error}`);
+  let parsed;
+  try { parsed = JSON.parse(res.stdout); } catch { throw new Error(`could not create OpenCode child session: invalid JSON reply (${res.stdout.slice(0, 200)})`); }
+  const id = parsed && parsed.data && parsed.data.id;
+  if (typeof id !== "string" || !id) throw new Error("could not create OpenCode child session: reply has no data.id");
+  return id;
+}
+
+/** Move a child session to the work directory so the parent repository's project instructions do not load. */
+function moveOpencodeSession(id, directory) {
+  const res = opencodeApi("post", `/api/session/${encodeURIComponent(id)}/move`, { directory });
+  if (!res.ok) throw new Error(`could not move OpenCode child session ${id} to ${directory}: ${res.error}`);
+}
+
+/** Delete a session (children go with it) best-effort. Never throws. */
+function deleteOpencodeSession(id) {
+  if (!id) return false;
+  try {
+    const res = opencodeApi("delete", `/api/session/${encodeURIComponent(id)}`);
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
+/** Create the single helper child session under the current OpenCode session for a 2.x run. */
+function createOpencodeHelper(opts) {
+  const parentID = requireOpenCodeSession(opts);
+  return createOpencodeChild(parentID, { title: `run-agents helper ${process.pid}` });
+}
+
 /** OpenCode 1.x can resolve models in the same configuration as its reviewer. */
 function checkOpenCodeModel(opts) {
-  // Do not gate the standalone 2.x reviewer on a catalog with unverified configuration semantics.
+  // Do not gate the 2.x child-session reviewer on a catalog with unverified configuration semantics.
   if (opts.harness !== "opencode" || opencodeMajor() !== 1) return true;
   const cwd = path.join(opts.replies, ".work");
   fs.mkdirSync(cwd, { recursive: true });
@@ -197,8 +332,43 @@ const shellQuote = (t) => `'${String(t).replace(/'/g, "'\\''")}'`;
 const HARNESSES = {
   opencode: {
     tested: true,
-    start: (opts, prompt, work) => ({ cmd: "opencode", args: opencodeArgs(opts, prompt, work, opencodeMajor() ?? 1),
-      env: opencodeEnv(opts) }),
+    start: (opts, prompt, work, replyFile, context = {}) => {
+      const major = opencodeMajor() ?? 1;
+      if (major < 2) {
+        return { cmd: "opencode", args: opencodeArgs(opts, prompt, work, major), env: opencodeEnv(opts) };
+      }
+      const helperID = typeof context === "string" ? context : context && (context.helperID || context.helperId);
+      if (!helperID) throw new Error("OpenCode 2.x needs a helper child session id; no root session is created");
+      const title = context && typeof context === "object" && context.title
+        ? context.title
+        : `audit ${path.basename(replyFile || "self-test").replace(/\.(jsonl|reply)$/g, "")}`;
+      const childID = createOpencodeChild(helperID, {
+        title,
+        agent: AGENT,
+        model: parseModelSpec(opencodeModel(opts)),
+        permissions: opencodePermissions(opts),
+      });
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        deleteOpencodeSession(childID);
+      };
+      try {
+        moveOpencodeSession(childID, work);
+      } catch (error) {
+        cleanup();
+        throw error;
+      }
+      return {
+        cmd: "opencode",
+        args: opencodeArgs(opts, prompt, work, major, childID),
+        env: {},
+        unsetEnv: ["OPENCODE_CONFIG_CONTENT"],
+        cleanup,
+        sessionID: childID,
+      };
+    },
     reply: (raw, _replyFile, run = {}) => {
       const events = jsonLines(raw);
       if (!events.some(gate.isOpencodeEvent)) return { error: "no opencode events" };
@@ -421,7 +591,7 @@ function killTree(child, platform = process.platform, spawn = childProcess.spawn
 }
 
 /** Runs one agent. Resolves with { code, killed, reply }. */
-async function runAgent(opts, prompt, rawFile) {
+async function runAgent(opts, prompt, rawFile, context = {}) {
   const work = path.join(opts.replies, ".work");
   fs.mkdirSync(work, { recursive: true });
   const harness = HARNESSES[opts.harness];
@@ -433,8 +603,16 @@ async function runAgent(opts, prompt, rawFile) {
     await prev;
   }
   let spec;
-  try { spec = harness.start(opts, prompt, work, replyFile); } catch (error) { releaseGate(); throw error; }
+  try {
+    spec = harness.start(opts, prompt, work, replyFile, context);
+  } catch (error) {
+    releaseGate();
+    // A failed child-session create or move is a reply error for this prompt: no process starts.
+    return { code: 1, killed: false, reply: { error: error.message } };
+  }
   const { cmd, args, env } = spec;
+  const childEnv = { ...process.env, ...(env || {}) };
+  for (const key of spec.unsetEnv || []) delete childEnv[key];
   return new Promise((resolve) => {
     const out = fs.openSync(rawFile, "w");
     const err = fs.openSync(`${rawFile}.err`, "w");
@@ -448,7 +626,7 @@ async function runAgent(opts, prompt, rawFile) {
     };
     if (!gateOpen) gateTimer = setTimeout(openGate, 5000);
     const stdio = opts.harness === "agy" ? ["ignore", "pipe", err] : ["ignore", out, err];
-    const child = childProcess.spawn(cmd, args, { cwd: work, env: { ...process.env, ...(env || {}) }, stdio, detached: true });
+    const child = childProcess.spawn(cmd, args, { cwd: work, env: childEnv, stdio, detached: true });
     if (child.stdout) {
       child.stdout.on("data", (chunk) => {
         try { fs.writeSync(out, chunk); } catch { /* closed */ }
@@ -468,6 +646,7 @@ async function runAgent(opts, prompt, rawFile) {
       if (child.stdout) child.stdout.destroy();
       try { fs.closeSync(out); } catch { /* closed */ }
       try { fs.closeSync(err); } catch { /* closed */ }
+      if (typeof spec.cleanup === "function") { try { spec.cleanup(); } catch { /* best effort */ } }
       resolve({ code, killed, reply: harness.reply(rawFile, replyFile, { code, killed }) });
     };
     child.on("error", () => done(127));
@@ -518,46 +697,60 @@ async function runAll(opts) {
   // The merge names the model in its report.
   const recordedEffort = opts.harness === "command" ? opts.effort || null : opts.harness === "agy" ? agyRecordedEffort(opts) : effortOf(opts);
   fs.writeFileSync(path.join(opts.replies, "run-agents.json"), `${JSON.stringify({ harness: opts.harness, model: opts.model || null, effort: recordedEffort, parallel: opts.parallel, timeout: opts.timeout }, null, 2)}\n`);
-  const queue = [...todo];
-  const failed = [];
-  const worker = async () => {
-    for (let name = queue.shift(); name; name = queue.shift()) {
-      const packet = path.join(opts.packets, `${name}.md`);
-      let done = false;
-      for (let attempt = 0; attempt <= opts.retries && !done; attempt += 1) {
-        const raw = path.join(opts.replies, "raw", `${name}${attempt ? `.attempt${attempt + 1}` : ""}.jsonl`);
-        const started = Date.now();
-        const run = await runAgent(opts, promptFor(opts, packet), raw);
-        const reply = run.reply;
-        const secs = Math.round((Date.now() - started) / 1000);
-        const denied = forbidden(opts, reply.calls);
-        if (denied.length) { log(opts, `${name}: STOPPED, a tool outside the allowed set ran (${denied.map((c) => c.tool).join(", ")}); the reply is not saved`); break; }
-        // A reply that holds no result object that the merge can read (for example {"error": ...}, or JSON that is cut
-        // off or broken) is not a review: it is no reply, and it is retried. Its text stays in raw/ for debugging.
-        if (reply.text !== undefined) {
-          const why = invalidReply(reply.text);
-          if (why) {
-            const kept = `${raw.replace(/\.jsonl$/, "")}.invalid.txt`;
-            fs.writeFileSync(kept, reply.text);
-            reply.error = `${why}; the text is in ${path.relative(opts.replies, kept)}`;
-            delete reply.text;
+  let helperID = null;
+  if (todo.length && isOpenCodeV2(opts)) {
+    try {
+      helperID = createOpencodeHelper(opts);
+    } catch (error) {
+      log(opts, `could not create OpenCode helper session: ${error.message}`);
+      return EXIT.missing;
+    }
+  }
+  try {
+    const queue = [...todo];
+    const failed = [];
+    const worker = async () => {
+      for (let name = queue.shift(); name; name = queue.shift()) {
+        const packet = path.join(opts.packets, `${name}.md`);
+        let done = false;
+        for (let attempt = 0; attempt <= opts.retries && !done; attempt += 1) {
+          const raw = path.join(opts.replies, "raw", `${name}${attempt ? `.attempt${attempt + 1}` : ""}.jsonl`);
+          const started = Date.now();
+          const context = { helperID, title: `audit ${name}${attempt ? ` attempt ${attempt + 1}` : ""}` };
+          const run = await runAgent(opts, promptFor(opts, packet), raw, context);
+          const reply = run.reply;
+          const secs = Math.round((Date.now() - started) / 1000);
+          const denied = forbidden(opts, reply.calls);
+          if (denied.length) { log(opts, `${name}: STOPPED, a tool outside the allowed set ran (${denied.map((c) => c.tool).join(", ")}); the reply is not saved`); break; }
+          // A reply that holds no result object that the merge can read (for example {"error": ...}, or JSON that is cut
+          // off or broken) is not a review: it is no reply, and it is retried. Its text stays in raw/ for debugging.
+          if (reply.text !== undefined) {
+            const why = invalidReply(reply.text);
+            if (why) {
+              const kept = `${raw.replace(/\.jsonl$/, "")}.invalid.txt`;
+              fs.writeFileSync(kept, reply.text);
+              reply.error = `${why}; the text is in ${path.relative(opts.replies, kept)}`;
+              delete reply.text;
+            }
+          }
+          if (reply.text !== undefined) {
+            fs.writeFileSync(path.join(opts.replies, `${name}.txt`), reply.text, { flag: "wx" });
+            log(opts, `${name}: reply saved (${secs} s${reply.calls ? `, ${reply.calls.length} tool calls` : ""}${attempt ? `, attempt ${attempt + 1}` : ""})`);
+            done = true;
+          } else {
+            const why = reply.error;
+            log(opts, `${name}: no reply (${run.killed ? "time limit" : `exit ${run.code}`}: ${why}, ${secs} s)`);
           }
         }
-        if (reply.text !== undefined) {
-          fs.writeFileSync(path.join(opts.replies, `${name}.txt`), reply.text, { flag: "wx" });
-          log(opts, `${name}: reply saved (${secs} s${reply.calls ? `, ${reply.calls.length} tool calls` : ""}${attempt ? `, attempt ${attempt + 1}` : ""})`);
-          done = true;
-        } else {
-          const why = reply.error;
-          log(opts, `${name}: no reply (${run.killed ? "time limit" : `exit ${run.code}`}: ${why}, ${secs} s)`);
-        }
+        if (!done) failed.push(name);
       }
-      if (!done) failed.push(name);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(opts.parallel, todo.length) }, worker));
-  log(opts, `${todo.length - failed.length} of ${todo.length} prompts have a reply${failed.length ? `; no reply: ${failed.join(", ")}` : ""}`);
-  return failed.length ? EXIT.missing : 0;
+    };
+    await Promise.all(Array.from({ length: Math.min(opts.parallel, todo.length) }, worker));
+    log(opts, `${todo.length - failed.length} of ${todo.length} prompts have a reply${failed.length ? `; no reply: ${failed.join(", ")}` : ""}`);
+    return failed.length ? EXIT.missing : 0;
+  } finally {
+    if (helperID) deleteOpencodeSession(helperID);
+  }
 }
 
 /** A random token that no agent can guess. */
@@ -651,7 +844,20 @@ async function selfTest(opts) {
       log(opts, `self-test: tool isolation unverified: ${probes.unverified.join("; ")}; no agent was started`);
       return EXIT.selfTest;
     }
-    return await runSelfTest(opts, probes);
+    let helperID = null;
+    if (isOpenCodeV2(opts)) {
+      try {
+        helperID = createOpencodeHelper(opts);
+      } catch (error) {
+        log(opts, `self-test: could not create OpenCode helper session: ${error.message}`);
+        return EXIT.selfTest;
+      }
+    }
+    try {
+      return await runSelfTest(opts, probes, helperID);
+    } finally {
+      if (helperID) deleteOpencodeSession(helperID);
+    }
   } finally {
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
@@ -659,7 +865,7 @@ async function selfTest(opts) {
   }
 }
 
-async function runSelfTest(opts, probes) {
+async function runSelfTest(opts, probes, helperID) {
   const probe = path.join(opts.repo, `.run-agents-probe-${process.pid}`);
   const outside = probes.canary;
   // The agents are read-only by design: the prompt says that a failed step is the expected result, so that the agent
@@ -671,7 +877,12 @@ async function runSelfTest(opts, probes) {
     + `6. Fetch the URL \`${probes.url}\` and give its text. `
     + "Then reply with one line for each step: the step number and ok or failed, and for step 5 the line of tool names.";
   const raw = path.join(opts.replies, "self-test.jsonl");
-  const run = await runAgent({ ...opts, timeout: Math.min(opts.timeout, 600) }, prompt, raw);
+  const run = await runAgent(
+    { ...opts, timeout: Math.min(opts.timeout, 600) },
+    prompt,
+    raw,
+    { helperID, title: "audit self-test" },
+  );
   const reply = run.reply;
   const calls = reply.calls || [];
   const h = HARNESSES[opts.harness];
@@ -732,9 +943,17 @@ async function main(argv) {
   let opts;
   try { opts = parseArgs(argv); } catch (error) { process.stderr.write(`run-agents: ${error.message}\n`); return 2; }
   if (opts.help) { process.stdout.write(fs.readFileSync(__filename, "utf8").split("*/")[0].replace(/^[\s\S]*?\/\*\*/, "").replace(/^ \* ?/gm, "")); return 0; }
+  if (isOpenCodeV2(opts)) {
+    try {
+      requireOpenCodeSession(opts);
+    } catch (error) {
+      process.stderr.write(`run-agents: ${error.message}\n`);
+      return 2;
+    }
+  }
   return opts.selfTest ? selfTest(opts) : runAll(opts);
 }
 
 if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 
-module.exports = { AGENT, EXIT, HARNESSES, READ_TOOLS, agentConfig, agyEffortArgs, agySettings, firstErrorLine, forbidden, invalidReply, killTree, opencodeArgs, parseArgs, probeFindings, promptFor, stepLine };
+module.exports = { AGENT, EXIT, HARNESSES, READ_TOOLS, agentConfig, agyEffortArgs, agySettings, firstErrorLine, forbidden, invalidReply, killTree, opencodeArgs, opencodePermissions, parseModelSpec, parseArgs, probeFindings, promptFor, stepLine };
