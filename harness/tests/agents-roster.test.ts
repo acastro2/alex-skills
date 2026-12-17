@@ -201,7 +201,7 @@ describe("agent_message", () => {
     expect(sent[0]!.session).toBe("ses_target5678")
     expect(sent[0]!.kind).toBe("agent.message")
     expect(sent[0]!.text.startsWith(AGENT_MSG_HEADER)).toBe(true)
-    expect(sent[0]!.text).toContain("[from sender12 · skills] Hold PR #9, token=[redacted]")
+    expect(sent[0]!.text).toContain("[from ses_sender1234 · skills] Hold PR #9, token=[redacted]")
     expect(sent[0]!.text).not.toContain("secret123456")
 
     const row = db.query("select outcome, data_json from journal where event = 'agent.message' order by seq desc limit 1").get() as {
@@ -243,7 +243,7 @@ describe("agent_message", () => {
     })
     expect(d1.context).toBeDefined()
     expect(d1.context!.startsWith(AGENT_MSG_HEADER)).toBe(true)
-    expect(d1.context!).toContain("[from senderA · skills] I am editing core.ts on branch agent-roster")
+    expect(d1.context!).toContain("[from ses_senderA · skills] I am editing core.ts on branch agent-roster")
 
     // Delivered once: a subsequent tool.after does not repeat it.
     const d2 = await decide({
@@ -262,31 +262,31 @@ describe("agent_message", () => {
     expect(delivered.n).toBe(1)
   })
 
-  test("rate limit refuses 6th message per sender per hour, and queue cap refuses 4th queued per target", async () => {
+  test("rate limit refuses 31st message per sender per hour, and queue cap refuses 11th queued per target", async () => {
     addSession("ses_s1", { startedAt: NOW - 10 * MIN })
     addSession("ses_s2", { startedAt: NOW - 10 * MIN })
     addSession("ses_idle", { startedAt: NOW - 10 * MIN })
     append(db, { session_id: "ses_idle", time: NOW - 10_000, event: "stop" })
 
     const okDeliver: Deliver = async () => ({ ok: true, via: "fake" })
-    for (let i = 1; i <= 5; i++) {
+    for (let i = 1; i <= 30; i++) {
       const r = await sendAgentMessage(db, { from: "ses_s1", to: "ses_idle", text: `ping ${i}` }, { deliver: okDeliver, now: NOW + i })
       expect(r.ok).toBe(true)
     }
-    const sixth = await sendAgentMessage(db, { from: "ses_s1", to: "ses_idle", text: "ping 6" }, { deliver: okDeliver, now: NOW + 6 })
-    expect(sixth).toMatchObject({ ok: false, status: "refused" })
-    expect(sixth.reason).toContain("rate limit")
+    const over = await sendAgentMessage(db, { from: "ses_s1", to: "ses_idle", text: "ping 31" }, { deliver: okDeliver, now: NOW + 31 })
+    expect(over).toMatchObject({ ok: false, status: "refused" })
+    expect(over.reason).toContain("rate limit")
 
-    // Busy target queue cap: max 3 undelivered queued messages.
+    // Busy target queue cap: max 10 undelivered queued messages.
     addSession("ses_busy", { startedAt: NOW - 10 * MIN })
     append(db, { session_id: "ses_busy", time: NOW - 10_000, event: "prompt", prompt_text: "go" })
-    for (let i = 1; i <= 3; i++) {
+    for (let i = 1; i <= 10; i++) {
       const r = await sendAgentMessage(db, { from: "ses_s2", to: "ses_busy", text: `q ${i}` }, { deliver: okDeliver, now: NOW + i })
       expect(r).toMatchObject({ ok: true, status: "queued" })
     }
-    const fourth = await sendAgentMessage(db, { from: "ses_s2", to: "ses_busy", text: "q 4" }, { deliver: okDeliver, now: NOW + 4 })
-    expect(fourth).toMatchObject({ ok: false, status: "refused" })
-    expect(fourth.reason).toContain("queue full")
+    const eleventh = await sendAgentMessage(db, { from: "ses_s2", to: "ses_busy", text: "q 11" }, { deliver: okDeliver, now: NOW + 11 })
+    expect(eleventh).toMatchObject({ ok: false, status: "refused" })
+    expect(eleventh.reason).toContain("queue full")
   })
 
   test("refuses grant/control phrases, self-send, off sessions, unknown sessions, and bad length", async () => {
@@ -330,7 +330,7 @@ describe("agent_message", () => {
       ok: false,
       status: "refused",
     })
-    expect(await sendAgentMessage(db, { from: "ses_me", to: "ses_peer", text: "a".repeat(501) }, { deliver: okDeliver, now: NOW })).toMatchObject({
+    expect(await sendAgentMessage(db, { from: "ses_me", to: "ses_peer", text: "a".repeat(1501) }, { deliver: okDeliver, now: NOW })).toMatchObject({
       ok: false,
       status: "refused",
     })
@@ -370,13 +370,13 @@ describe("agent_message", () => {
 
     const failDeliver: Deliver = async () => ({ ok: false, via: "opencode:synthetic failed: timeout after 10s" })
 
-    for (let i = 1; i <= 3; i++) {
+    for (let i = 1; i <= 10; i++) {
       const r = await sendAgentMessage(db, { from: "ses_f_sender", to: "ses_f_idle", text: `fallback ${i}` }, { deliver: failDeliver, now: NOW + i })
       expect(r).toMatchObject({ ok: true, status: "queued", to: "ses_f_idle", via: "opencode:synthetic failed: timeout after 10s" })
     }
 
-    const fourth = await sendAgentMessage(db, { from: "ses_f_sender", to: "ses_f_idle", text: "fallback 4" }, { deliver: failDeliver, now: NOW + 4 })
-    expect(fourth).toMatchObject({
+    const eleventh = await sendAgentMessage(db, { from: "ses_f_sender", to: "ses_f_idle", text: "fallback 11" }, { deliver: failDeliver, now: NOW + 11 })
+    expect(eleventh).toMatchObject({
       ok: false,
       status: "failed",
       to: "ses_f_idle",
