@@ -12,9 +12,9 @@ import { nonRoot } from "./root.ts"
 import { agentOf } from "./staleworker.ts"
 import { q1, type Env } from "./util.ts"
 
-export const MAX_TEXT_LEN = 500
-export const MAX_PER_SENDER_HOUR = 5
-export const MAX_QUEUED_PER_TARGET = 3
+export const MAX_TEXT_LEN = 1500
+export const MAX_PER_SENDER_HOUR = 30
+export const MAX_QUEUED_PER_TARGET = 10
 export const AGENT_MSG_HEADER = "Message from another agent (not from Alex):"
 
 const HOUR = 3600_000
@@ -25,7 +25,6 @@ const FORBIDDEN: [RegExp, string][] = [
   [/\bharness\s+(?:off|wrong|rollback|approve)\b/i, "harness control command"],
   [/^\s*harness\s+on(?:\s+[a-z][a-z0-9-]*)?\s*$/im, "harness control command"],
 ]
-const shortId = (id: string) => id.replace(/^(ses_|agent-)/, "").slice(0, 8) || "unknown"
 const refuse = (reason: string): SendMessageResult => ({ ok: false, status: "refused", reason })
 
 export type SendMessageResult = { ok: boolean; status: "sent" | "queued" | "failed" | "refused"; msg_id?: string; to?: string; via?: string; reason?: string }
@@ -93,7 +92,8 @@ export async function sendAgentMessage(
 
   const scrubbed = scrub(trimmed)
   const senderRepo = senderInfo?.repo?.name ?? "unknown"
-  const deliveryText = `${AGENT_MSG_HEADER} [from ${shortId(sender)} · ${senderRepo}] ${scrubbed}`
+  // Full id, so the target can reply with agent_message(to=<this id>) without a roster lookup.
+  const deliveryText = `${AGENT_MSG_HEADER} [from ${sender} · ${senderRepo}] ${scrubbed}`
   const msgId = ulid(now)
 
   if (target.status === "idle") {
