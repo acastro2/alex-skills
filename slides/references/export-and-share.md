@@ -18,11 +18,13 @@ Use the `bt` CLI or the Builder Hub artifact MCP tools:
 
 ```bash
 # Create a new presentation artifact
-bt artifact create --file deck.html --content-type text/html --filename deck.html --retention persistent
+bt artifact upload deck.html --kind presentation --retention persistent
 
 # Update an existing artifact in place to keep the same URL and grants
-bt artifact update <artifact-id> --file deck.html --content-type text/html --filename deck.html
+bt artifact upload deck.html --artifact-id <artifact-id> --kind presentation
 ```
+
+Note: Builder Hub's `Notes` drawer and `Speaker view` currently extract speaker notes from `.pptx` files only, not HTML presentations. If the presenter needs live speaker notes inside Builder Hub today, either supply a Markdown cheat sheet or export a `.pptx` copy with native speaker notes.
 
 Or call `artifact___create` or `artifact___update` through MCP with `content_type: "text/html"`.
 
