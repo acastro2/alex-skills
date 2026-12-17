@@ -76,20 +76,23 @@ test("opencode 2.x: child session args use --session and the effort as the model
   assert.deepEqual(parseModelSpec("m/x"), { providerID: "m", id: "x" });
 });
 
-test("opencode 2.x: session permissions deny everything then allow only the named read/write dirs and search tools", () => {
+test("opencode 2.x: session permissions use local: resources, deny everything, then allow the named read/write dirs and search tools", () => {
   const opts = parseArgs([...base, "--read", "/ctx", "--deny", "/ctx/vendor", "--write", "/out/scratch"]);
   const rules = opencodePermissions(opts);
   assert.deepEqual(rules[0], { action: "*", resource: "*", effect: "deny" });
   const allows = rules.filter((r) => r.effect === "allow");
   const denied = rules.filter((r) => r.effect === "deny");
-  assert.ok(allows.some((r) => r.action === "read" && r.resource === "/repo/*"));
-  assert.ok(allows.some((r) => r.action === "read" && r.resource === "/p/*"));
-  assert.ok(allows.some((r) => r.action === "read" && r.resource === "/ctx/*"));
-  assert.ok(allows.some((r) => r.action === "edit" && r.resource === "/out/scratch/*"));
+  for (const dir of ["/repo", "/p", "/ctx", "/out/scratch"]) {
+    assert.ok(allows.some((r) => r.action === "read" && r.resource === `local:${dir}/*`), `read allow ${dir}`);
+    assert.ok(allows.some((r) => r.action === "external_directory" && r.resource === `local:${dir}/*`), `external allow ${dir}`);
+  }
+  assert.ok(allows.some((r) => r.action === "edit" && r.resource === "local:/out/scratch/*"));
+  assert.ok(allows.some((r) => r.action === "read" && r.resource === "local:/out/scratch/*"));
   assert.ok(!allows.some((r) => ["shell", "subagent", "skill", "webfetch", "websearch", "question"].includes(r.action)));
-  assert.ok(denied.some((r) => r.action === "read" && r.resource === "/ctx/vendor/*"));
-  const vendorDeny = rules.findIndex((r) => r.action === "external_directory" && r.resource === "/ctx/vendor/*" && r.effect === "deny");
-  const ctxAllow = rules.findIndex((r) => r.action === "external_directory" && r.resource === "/ctx/*" && r.effect === "allow");
+  assert.ok(denied.some((r) => r.action === "read" && r.resource === "local:/ctx/vendor/*"));
+  assert.ok(denied.some((r) => r.action === "edit" && r.resource === "local:/ctx/vendor/*"));
+  const vendorDeny = rules.findIndex((r) => r.action === "external_directory" && r.resource === "local:/ctx/vendor/*" && r.effect === "deny");
+  const ctxAllow = rules.findIndex((r) => r.action === "external_directory" && r.resource === "local:/ctx/*" && r.effect === "allow");
   assert.ok(vendorDeny > ctxAllow);
   for (const action of ["glob", "grep", "list"]) assert.ok(allows.some((r) => r.action === action && r.resource === "*"));
 });
@@ -243,6 +246,7 @@ case "$1" in
     if [ "$2" = "openai" ]; then echo 'Provider not found: openai' >&2; exit 1; fi
     echo 'configured/reviewer'; exit 0;;
   api)
+    if [ "$2" = "get" ] && [ "$3" = "/api/agent/auditreader" ]; then echo '{"data":{"id":"auditreader"}}'; exit 0; fi
     if [ "$2" = "post" ] && [ "$3" = "/api/session" ]; then
       n=1; if [ -f "$COUNTER" ]; then n=$(( $(cat "$COUNTER") + 1 )); fi; echo "$n" > "$COUNTER"
       printf '{"data":{"id":"ses_fake_%s"}}\\n' "$n"; exit 0
@@ -279,6 +283,26 @@ test("OpenCode 2.x reaches the child-session reviewer when the catalog cannot re
   const result = run("openai/gpt-6.2-sol#medium", "child");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /self-test: passed.*read=completed/);
+});
+
+test("OpenCode 2.x preflight fails with a clear auditreader error and creates no session when the agent is missing", (t) => {
+  const { spawnSync } = require("node:child_process");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "run-no-auditreader-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, "args.log");
+  fs.writeFileSync(path.join(dir, "opencode"), `#!/bin/sh
+printf '%s\\n' "$*" >> "${log}"
+if [ "$1" = "--version" ]; then echo 2.1.3; exit 0; fi
+if [ "$1" = "api" ] && [ "$2" = "get" ] && [ "$3" = "/api/agent/auditreader" ]; then echo '{"_tag":"AgentNotFoundError","message":"Agent not found: auditreader"}' >&2; exit 1; fi
+exit 2
+`, { mode: 0o755 });
+  const r = spawnSync(process.execPath, [path.join(__dirname, "run-agents.cjs"), "--harness", "opencode", "--self-test", "--yes", "--replies", path.join(dir, "r"), "--repo", dir, "--model", "m/x"],
+    { cwd: dir, env: { ...process.env, OPENCODE_SESSION_ID: "ses_parent", PATH: `${dir}${path.delimiter}${process.env.PATH}` }, encoding: "utf8" });
+  assert.equal(r.status, 5, r.stderr);
+  assert.match(r.stderr, /no `auditreader` agent.*agents\/auditreader\.md.*reload or restart OpenCode/);
+  const args = fs.readFileSync(log, "utf8");
+  assert.match(args, /api get \/api\/agent\/auditreader/);
+  assert.ok(!/api post \/api\/session| run /.test(args), `no session or run: ${args}`);
 });
 
 test("OpenCode 2.x without OPENCODE_SESSION_ID exits 2 and never calls api or run", (t) => {

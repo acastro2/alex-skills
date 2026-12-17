@@ -120,32 +120,36 @@ function opencodeArgs(opts, prompt, work, major, sessionId) {
  * external_directory on --deny directories, then allow the search/list tools.
  */
 function opencodePermissions(opts) {
+  // OpenCode 2.x file permissions match `${environment.id}:${absolute}` resources, e.g. `local:/repo/src/a.js`.
+  const local = (dir) => (String(dir).startsWith("local:") ? dir : `local:${path.resolve(dir)}`);
   const dirs = [opts.repo, opts.packets, ...opts.read].filter(Boolean);
   const rules = [{ action: "*", resource: "*", effect: "deny" }];
   for (const dir of dirs) {
     rules.push(
-      { action: "read", resource: dir, effect: "allow" },
-      { action: "read", resource: `${dir}/*`, effect: "allow" },
-      { action: "external_directory", resource: dir, effect: "allow" },
-      { action: "external_directory", resource: `${dir}/*`, effect: "allow" },
+      { action: "read", resource: local(dir), effect: "allow" },
+      { action: "read", resource: `${local(dir)}/*`, effect: "allow" },
+      { action: "external_directory", resource: local(dir), effect: "allow" },
+      { action: "external_directory", resource: `${local(dir)}/*`, effect: "allow" },
     );
   }
   for (const dir of opts.write) {
     rules.push(
-      { action: "edit", resource: dir, effect: "allow" },
-      { action: "edit", resource: `${dir}/*`, effect: "allow" },
-      { action: "external_directory", resource: dir, effect: "allow" },
-      { action: "external_directory", resource: `${dir}/*`, effect: "allow" },
+      { action: "read", resource: local(dir), effect: "allow" },
+      { action: "read", resource: `${local(dir)}/*`, effect: "allow" },
+      { action: "edit", resource: local(dir), effect: "allow" },
+      { action: "edit", resource: `${local(dir)}/*`, effect: "allow" },
+      { action: "external_directory", resource: local(dir), effect: "allow" },
+      { action: "external_directory", resource: `${local(dir)}/*`, effect: "allow" },
     );
   }
   for (const dir of opts.deny) {
     rules.push(
-      { action: "read", resource: dir, effect: "deny" },
-      { action: "read", resource: `${dir}/*`, effect: "deny" },
-      { action: "edit", resource: dir, effect: "deny" },
-      { action: "edit", resource: `${dir}/*`, effect: "deny" },
-      { action: "external_directory", resource: dir, effect: "deny" },
-      { action: "external_directory", resource: `${dir}/*`, effect: "deny" },
+      { action: "read", resource: local(dir), effect: "deny" },
+      { action: "read", resource: `${local(dir)}/*`, effect: "deny" },
+      { action: "edit", resource: local(dir), effect: "deny" },
+      { action: "edit", resource: `${local(dir)}/*`, effect: "deny" },
+      { action: "external_directory", resource: local(dir), effect: "deny" },
+      { action: "external_directory", resource: `${local(dir)}/*`, effect: "deny" },
     );
   }
   for (const action of ["glob", "grep", "list"]) rules.push({ action, resource: "*", effect: "allow" });
@@ -287,9 +291,20 @@ function deleteOpencodeSession(id) {
   }
 }
 
+/** Preflight: the running OpenCode 2.x config must define the `auditreader` agent (agents/auditreader.md). */
+function requireAuditreaderAgent() {
+  const res = opencodeApi("get", `/api/agent/${AGENT}`);
+  if (res.ok) return;
+  throw new Error(
+    `the running OpenCode 2.x config has no \`${AGENT}\` agent (GET /api/agent/${AGENT}: ${res.error}). `
+    + `Add agents/${AGENT}.md from the OpenCode config repository to your OpenCode config, then reload or restart OpenCode.`,
+  );
+}
+
 /** Create the single helper child session under the current OpenCode session for a 2.x run. */
 function createOpencodeHelper(opts) {
   const parentID = requireOpenCodeSession(opts);
+  requireAuditreaderAgent();
   return createOpencodeChild(parentID, { title: `run-agents helper ${process.pid}` });
 }
 
