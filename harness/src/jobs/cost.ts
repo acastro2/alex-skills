@@ -121,14 +121,20 @@ export async function runCostDaily(db: Database, opts: CostDailyOpts = {}): Prom
   let alerted = false
   if (summary.usd >= threshold) {
     const alreadyAlerted = db
-      .query("select 1 as x from journal where event = 'cost.alert' and json_extract(data_json, '$.day') = ? limit 1")
+      .query("select 1 as x from journal where event = 'cost.alert' and outcome = 'ok' and json_extract(data_json, '$.day') = ? limit 1")
       .get(day)
     if (!alreadyAlerted) {
       const target = db
         .query(
-          `select id, tool from sessions
-           where ended_at is null and parent_session_id is null
-           order by started_at desc limit 1`,
+          `select s.id, s.tool from sessions s
+           left join (
+             select session_id, max(time) as last_time
+             from journal
+             where session_id is not null
+             group by session_id
+           ) j on j.session_id = s.id
+           where s.ended_at is null and s.parent_session_id is null
+           order by coalesce(j.last_time, s.started_at, 0) desc, s.started_at desc limit 1`,
         )
         .get() as { id: string; tool: string } | null
 
@@ -203,14 +209,15 @@ const PR_URL_RE = /https?:\/\/[^/\s]+\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/
 
 export function parseMergedPrFromCommand(data: Record<string, unknown>): string | null {
   const cmd = typeof data.command === "string" ? data.command.trim() : ""
-  if (!/^gh\s+pr\s+merge\b/.test(cmd)) return null
+  const head = /^gh\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!pr\s+merge\b)\S+)?\s+)*pr\s+merge\b(.*)$/.exec(cmd)
+  if (!head) return null
   const urlMatch = PR_URL_RE.exec(cmd)
   if (urlMatch) return `${urlMatch[1]}#${urlMatch[2]}`
 
   const repoFromData = typeof data.repo === "string" && REPO_RE.test(data.repo) ? data.repo : null
   const repoFlag = /(?:^|\s)(?:-R|--repo)(?:=|\s+)([\w.-]+\/[\w.-]+)/.exec(cmd)
   const repo = repoFromData ?? (repoFlag && REPO_RE.test(repoFlag[1]!) ? repoFlag[1]! : null)
-  const prMatch = /^gh\s+pr\s+merge\s+(\d+)\b/.exec(cmd)
+  const prMatch = /^\s+(\d+)\b/.exec(head[1] ?? "")
   if (!prMatch) return null
   return repo ? `${repo}#${prMatch[1]}` : `#${prMatch[1]}`
 }
@@ -261,7 +268,7 @@ export function collectMergedPrsBySession(
     .query(
       `select seq, session_id, event, outcome, data_json from journal
        where time >= ? and time <= ?
-         and event in ('command.done', 'command.approved', 'command.failed')
+         and event = 'command.done'
        order by seq`,
     )
     .all(since, until) as {
@@ -273,8 +280,6 @@ export function collectMergedPrsBySession(
   }[]
 
   const confirmed = new Map<string, Set<string>>()
-  const approved = new Map<string, Set<string>>()
-  const failed = new Set<string>()
 
   for (const r of rows) {
     if (!r.session_id || !r.data_json) continue
@@ -286,51 +291,20 @@ export function collectMergedPrsBySession(
     }
     const pr = parseMergedPrFromCommand(data)
     if (!pr) continue
-    const root = rootOf(r.session_id)
-    const pairKey = `${root}\0${pr}`
-
-    if (r.event === "command.failed") {
-      failed.add(pairKey)
-      continue
-    }
-    if (r.event === "command.done") {
-      const code = typeof data.code === "number" ? data.code : 0
-      const state = typeof data.state === "string" ? data.state.toUpperCase() : null
-      if (code === 0 && (!state || state === "MERGED")) {
-        let set = confirmed.get(root)
-        if (!set) {
-          set = new Set()
-          confirmed.set(root, set)
-        }
-        set.add(pr)
-      }
-      continue
-    }
-    if (r.event === "command.approved") {
-      let set = approved.get(root)
+    const code = typeof data.code === "number" ? data.code : 0
+    const state = typeof data.state === "string" ? data.state.toUpperCase() : null
+    if (code === 0 && (!state || state === "MERGED")) {
+      const root = rootOf(r.session_id)
+      let set = confirmed.get(root)
       if (!set) {
         set = new Set()
-        approved.set(root, set)
+        confirmed.set(root, set)
       }
       set.add(pr)
     }
   }
 
-  // Merge confirmed + approved (excluding any that explicitly failed).
-  const out = new Map<string, Set<string>>()
-  for (const [root, prs] of confirmed) out.set(root, new Set(prs))
-  for (const [root, prs] of approved) {
-    for (const pr of prs) {
-      if (failed.has(`${root}\0${pr}`)) continue
-      let set = out.get(root)
-      if (!set) {
-        set = new Set()
-        out.set(root, set)
-      }
-      set.add(pr)
-    }
-  }
-  return out
+  return confirmed
 }
 
 export function renderCostWeeklyReport(d: CostWeeklyData): string {

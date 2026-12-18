@@ -116,10 +116,17 @@ function sessionTool(db: Database, id: string): "claude" | "opencode" {
   return s?.tool === "opencode" ? "opencode" : "claude"
 }
 
+function parseRepoSlug(remoteUrl: string): string | null {
+  const s = remoteUrl.trim().replace(/\/+$/, "").replace(/\.git$/i, "")
+  const m = /^(?:(?:https?|ssh|git):\/\/[^/]+\/|[^@:/\s]+@[^:/\s]+:)([\w.-]+\/[\w.-]+)$/i.exec(s)
+  return m ? m[1]!.toLowerCase() : null
+}
+
 // D7: a merged PR whose head branch is a registered active worktree of that repo lands the worktree.
 // A failure is journaled and never stops the poll.
 function landMerged(db: Database, repo: string, branch: string, sha: string): void {
   try {
+    const want = repo.trim().toLowerCase()
     const rows = db.query("select id, repo, session_id from worktrees where state = 'active' and branch = ?").all(branch) as {
       id: string
       repo: string
@@ -127,7 +134,8 @@ function landMerged(db: Database, repo: string, branch: string, sha: string): vo
     }[]
     for (const w of rows) {
       const url = spawnGit(["remote", "get-url", "origin"], w.repo)
-      if (!url.ok || !url.out.toLowerCase().includes(repo.toLowerCase())) continue
+      const slug = url.ok ? parseRepoSlug(url.out) : null
+      if (!slug || slug !== want) continue
       try {
         land(db, { worktreeId: w.id, pushedSha: sha })
       } catch (e: any) {
