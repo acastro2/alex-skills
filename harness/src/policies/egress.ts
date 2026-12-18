@@ -1,5 +1,5 @@
-// tool.before for shell and web-fetch tools: deny (in enforce mode) or advise when something secret-shaped goes to a host outside the allowlist.
-// The journal row is event egress.warning, which the egress view reads.
+// tool.before for shell and web-fetch tools: advise when something secret-shaped goes to a host outside the allowlist (D62).
+// Advisory only: it never denies. The journal row is event egress.warning, which the egress view reads.
 import { mode } from "../ledger/registry.ts"
 import { parse } from "../shell/parse.ts"
 import { toolKind } from "../turn.ts"
@@ -209,20 +209,9 @@ export function guardEgress(env: Env): Out | null {
   if (!outside.length) return null
   const kinds = secretKinds(text)
   if (!kinds.length) return null
-  const m = mode(env.db, RULE)
-  if (m === "off") return null
+  if (mode(env.db, RULE) === "off") return null
 
   const message = `Egress: this sends ${kinds.join(" and ")} to ${outside.join(", ")}. Check it is meant to leave the machine.`
-  if (m === "enforce") {
-    return {
-      decision: { outcome: "deny", message, ruleId: RULE },
-      event: "egress.warning",
-      ruleId: RULE,
-      outcome: "deny",
-      reason: message,
-      data: { hosts: outside, kinds },
-    }
-  }
   return {
     decision: { outcome: "allow", context: message, ruleId: RULE },
     event: "egress.warning",

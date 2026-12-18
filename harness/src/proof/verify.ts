@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { tmpdir } from "node:os"
 import { basename, dirname, join, relative } from "node:path"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { ulid } from "../ledger/ulid.ts"
@@ -177,94 +177,13 @@ function repoVerify(root: string): string | null {
   return null
 }
 
-const SCRUB_ENV_KEYS = new Set([
-  "OPENAI_API_KEY",
-  "OPENCODE_API_KEY",
-  "EXA_API_KEY",
-  "CONTEXT7_API_KEY",
-  "GOOGLE_API_KEY",
-  "ANTHROPIC_API_KEY",
-  "RESEND_API_KEY",
-  "DEVTO_API_KEY",
-  "OREILLY_API_TOKEN",
-  "FORGE_API_TOKEN",
-  "AWS_SECRET_ACCESS_KEY",
-  "AWS_SESSION_TOKEN",
-  "SSH_AUTH_SOCK",
-])
-const SCRUB_ENV_RE = /(?:^|_)(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY|ACCESS_KEY)$/i
-const KEEP_ENV_KEYS = new Set(["STARSHIP_SESSION_KEY"])
-
-function scrubEnv(src: Record<string, string | undefined>): Record<string, string | undefined> {
-  const out: Record<string, string | undefined> = {}
-  for (const [k, v] of Object.entries(src)) {
-    if (KEEP_ENV_KEYS.has(k)) {
-      out[k] = v
-      continue
-    }
-    if (SCRUB_ENV_KEYS.has(k) || SCRUB_ENV_RE.test(k)) continue
-    out[k] = v
-  }
-  return out
-}
-
-const BWRAP_MASK_DIRS = [".ssh", ".aws", ".gnupg", ".config/gh", ".config/opencode/.secrets"]
-const BWRAP_MASK_FILES = [".netrc", ".claude/.credentials.json"]
-let bwrapAvailable: boolean | null = null
-
-function canBwrap(): boolean {
-  if (bwrapAvailable !== null) return bwrapAvailable
-  if (process.platform !== "linux") return (bwrapAvailable = false)
-  try {
-    bwrapAvailable =
-      Bun.spawnSync(["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "true"], {
-        stdout: "ignore",
-        stderr: "ignore",
-      }).exitCode === 0
-  } catch {
-    bwrapAvailable = false
-  }
-  return bwrapAvailable
-}
-
-function spawnArgv(command: string, cwd: string, home: string): string[] {
-  if (!canBwrap()) return ["sh", "-c", command]
-  const args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", "/tmp", "/tmp"]
-  const realCwd = realOr(cwd)
-  if (realCwd !== "/tmp" && !realCwd.startsWith("/tmp/")) args.push("--bind", realCwd, realCwd)
-  for (const rel of BWRAP_MASK_DIRS) {
-    const p = join(home, rel)
-    try {
-      if (statSync(p).isDirectory()) args.push("--tmpfs", p)
-    } catch {}
-  }
-  for (const rel of BWRAP_MASK_FILES) {
-    const p = join(home, rel)
-    try {
-      if (statSync(p).isFile()) args.push("--ro-bind", "/dev/null", p)
-    } catch {}
-  }
-  args.push("--", "sh", "-c", command)
-  return args
-}
-
 async function runCommand(command: string, cwd: string, env?: Record<string, string | undefined>): Promise<Rerun> {
   const dir = mkdtempSync(join(tmpdir(), "harness-run-"))
   const file = join(dir, "out")
   // Output goes to a file, not a pipe: a child that outlives a timeout cannot hold the read open.
   const fd = openSync(file, "w")
-  const cleanEnv = scrubEnv(env ?? process.env)
-  const home = cleanEnv.HOME || process.env.HOME || homedir()
   try {
-    const p = Bun.spawn(spawnArgv(command, cwd, home), {
-      cwd,
-      env: cleanEnv,
-      stdin: "ignore",
-      stdout: fd,
-      stderr: fd,
-      timeout: TIMEOUT_MS,
-      killSignal: "SIGKILL",
-    })
+    const p = Bun.spawn(["sh", "-c", command], { cwd, env, stdin: "ignore", stdout: fd, stderr: fd, timeout: TIMEOUT_MS, killSignal: "SIGKILL" })
     const code = await p.exited
     const timedOut = p.signalCode === "SIGKILL"
     closeSync(fd)

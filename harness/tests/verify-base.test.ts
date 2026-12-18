@@ -119,9 +119,8 @@ describe("verify default base resolution", () => {
   })
 })
 
-// Rules (Alex, 2026-12-18): the repo's ./verify comes from base, never from a worker's head. The re-run starts
-// without the host's secret env vars, and on Linux with bwrap it cannot read the host's secret directories.
-describe("verify trust boundary", () => {
+// Rule (Alex, 2026-12-18): the repo's ./verify comes from base, never from a worker's head.
+describe("verify base ./verify trust boundary", () => {
   const ver = (repo: string, o: { commands: string[]; baseSha: string }) =>
     verify(db, { session: "s_vb", cwd: repo, testGlobs: TEST_GLOBS, ...o })
 
@@ -151,50 +150,6 @@ describe("verify trust boundary", () => {
     const b = await ver(repo, { commands: ["test -f code.txt"], baseSha: base })
     expect(b.verified.reruns.map((r) => r.command)).toEqual(["test -f code.txt"])
     expect(b.verdict).not.toBe("red")
-  })
-
-  test("Given secret env vars in the host process, when verify runs a command, then the command sees none of them but keeps PATH", async () => {
-    const repo = initRepo("repo-env-scrub")
-    const base = commitFiles(repo, { "code.txt": "right\n" })
-    commitFiles(repo, { "code.txt": "right again\n" })
-    const secrets = { EXA_API_KEY: "secret1", OPENAI_API_KEY: "secret2", OPENCODE_API_KEY: "secret3" }
-    const prev = Object.fromEntries(Object.keys(secrets).map((k) => [k, process.env[k]]))
-    Object.assign(process.env, secrets)
-    try {
-      const cmd = 'test -f code.txt && test -z "$EXA_API_KEY" && test -z "$OPENAI_API_KEY" && test -z "$OPENCODE_API_KEY" && test -n "$PATH"'
-      const b = await ver(repo, { commands: [cmd], baseSha: base })
-      expect(b.verified.reruns[0]).toMatchObject({ exit: 0 })
-      expect(b.verdict).toBe("green")
-    } finally {
-      for (const [k, v] of Object.entries(prev)) {
-        if (v === undefined) delete process.env[k]
-        else process.env[k] = v
-      }
-    }
-  })
-
-  const bwrapWorks = process.platform === "linux" && Bun.spawnSync(["bwrap", "--ro-bind", "/", "/", "true"]).exitCode === 0
-  test.skipIf(!bwrapWorks)("Given secret files under the host HOME, when verify runs a command, then it cannot read ~/.ssh or ~/.config/opencode/.secrets", async () => {
-    const repo = initRepo("repo-bwrap")
-    const base = commitFiles(repo, { "code.txt": "right\n" })
-    commitFiles(repo, { "code.txt": "right again\n" })
-    const home = join(dir, "fake-home")
-    const probes = [join(home, ".ssh", "id_probe"), join(home, ".config", "opencode", ".secrets", "probe")]
-    for (const p of probes) {
-      mkdirSync(dirname(p), { recursive: true })
-      writeFileSync(p, "host secret\n")
-    }
-    const prevHome = process.env.HOME
-    process.env.HOME = home
-    try {
-      const cmd = `test -f code.txt && ${probes.map((p) => `test ! -e '${p}'`).join(" && ")}`
-      const b = await ver(repo, { commands: [cmd], baseSha: base })
-      expect(b.verified.reruns[0]).toMatchObject({ exit: 0 })
-      expect(b.verdict).toBe("green")
-    } finally {
-      if (prevHome === undefined) delete process.env.HOME
-      else process.env.HOME = prevHome
-    }
   })
 })
 

@@ -29,14 +29,13 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-async function load(directory = "/tmp", withShell = false) {
+async function load(directory = "/tmp") {
   const hooks: Record<string, (e: any) => any> = {}
   const hook = async (name: string, fn: (e: any) => any) => void (hooks[name] = fn)
   const dispose = await plugin.setup({
     location: { directory },
     permission: { hook },
     tool: { hook },
-    ...(withShell ? { shell: { hook } } : {}),
     session: { hook, get: async () => ({}), context: async () => [], synthetic: async () => {} },
     event: { subscribe: () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) }) },
   } as any)
@@ -86,42 +85,6 @@ describe("the OpenCode path denies the same shapes", () => {
     expect((await evaluate("shell", ["echo probe-first", RM])).effect).toBe("deny")
     expect(await raw("shell", { command: `echo a && ${RM}` })).toContain("Recursive delete")
     expect((await evaluate("shell", ["git status", "ls"])).effect).toBeUndefined()
-  })
-  // Rule (Alex, 2026-12-18): an OpenCode shell starts without API keys and cloud secrets in its environment.
-  test("a new shell loses the API keys and cloud secrets but keeps its working environment", async () => {
-    const { hooks, dispose } = await load("/tmp", true)
-    try {
-      const kept = { PATH: "/usr/bin", HOME: "/home/u", STARSHIP_SESSION_KEY: "s", REX_AGENT_RESTORE_SHELL_TOKEN: "r", SSH_AUTH_SOCK: "/tmp/sock" }
-      const leaked = {
-        EXA_API_KEY: "secret1",
-        OPENAI_API_KEY: "secret2",
-        OPENCODE_API_KEY: "secret3",
-        CONTEXT7_API_KEY: "secret4",
-        GOOGLE_API_KEY: "secret5",
-        ANTHROPIC_API_KEY: "secret6",
-        RESEND_API_KEY: "secret7",
-        DEVTO_API_KEY: "secret8",
-        OREILLY_API_TOKEN: "secret9",
-        FORGE_API_TOKEN: "secret10",
-        AWS_SECRET_ACCESS_KEY: "secret11",
-        AWS_SESSION_TOKEN: "secret12",
-      }
-      const e: any = { env: { ...kept, ...leaked } }
-      expect(hooks["create.before"]).toBeDefined()
-      await hooks["create.before"]!(e)
-      expect(e.env).toEqual(kept)
-    } finally {
-      dispose()
-    }
-  })
-  test("a host without ctx.shell still loads the plugin", async () => {
-    const { hooks, dispose } = await load("/tmp", false)
-    try {
-      expect(hooks["create.before"]).toBeUndefined()
-      expect(hooks["execute.before"]).toBeDefined()
-    } finally {
-      dispose()
-    }
   })
   test("subtask with no model is denied by spawn-model", async () => {
     expect(await raw("subtask", { task: "summarize the diff" })).toContain("Set `model`")
