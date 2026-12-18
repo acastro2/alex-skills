@@ -773,7 +773,7 @@ const DEPLOY_EVIDENCE_MAX_PRS = 5
 const DEPLOY_MAX_BODY_CHARS = 1500
 const DEPLOY_MAX_DIFF_RESOURCES = 50
 const DEPLOY_MAX_STATE_CHARS = 29_999
-const CI_JUDGE_TIMEOUT_MS = 3000
+const CI_JUDGE_TIMEOUT_MS = 10_000
 const DEPLOY_JUDGE_TIMEOUT_MS = 10_000
 const CI_REFUSE_P = 0.8
 const CI_UNRELATED_P = 0.2
@@ -782,12 +782,27 @@ const noul = (q: string): NoulQuestion => ({ q, fallback: () => 0.5 })
 type GateFactor = { label: string; question: NoulQuestion }
 
 const CI_MATTERS_Q = noul(
-  "Could any of these failing or unfinished CI checks catch a real problem in THIS change, so merging now risks breaking main or prod?",
+  "Compare `failing`, `pending`, `workflows`, and `no_checks_ran` against `title` and `files`. Could any check in `failing` or `pending` catch a real problem in `files`, so merging now risks breaking main or prod? When `no_checks_ran` is true on a docs/config/chore PR or when `pending`/`failing` checks only target unrelated subsystems, answer near 0.",
 )
 const CI_FACTORS: Record<string, GateFactor> = {
-  covers: { label: "covers the change", question: noul("Does a failing or running check test the code or infra in the files this PR changes?") },
-  flaky: { label: "looks flaky/infra", question: noul("Does the failure look like infrastructure or flakiness (timeout, runner, network, quota, rate limit) rather than the change itself?") },
-  prod: { label: "gates prod", question: noul("Does a failing or running check gate a production plan or deploy?") },
+  covers: {
+    label: "covers the change",
+    question: noul(
+      "Does a check in `failing`, `pending`, or `workflows` test the code or infra changed in `files`? When `no_checks_ran` is true or the checks only cover unrelated subsystems, answer near 0.",
+    ),
+  },
+  flaky: {
+    label: "looks flaky/infra",
+    question: noul(
+      "Based on `failing`, `pending`, and `workflows`, does the issue look like CI infrastructure or flakiness (timeout, runner, network, quota, rate limit) rather than a defect in `files`? When `failing` is empty or `no_checks_ran` is true, answer near 0.",
+    ),
+  },
+  prod: {
+    label: "gates prod",
+    question: noul(
+      "Does a check in `failing`, `pending`, or `workflows` gate a production plan, apply, or deploy for `files`? When `no_checks_ran` is true or checks only run non-prod lint/unit tests, answer near 0.",
+    ),
+  },
 }
 const DEPLOY_RISK_Q = noul(
   "Compare `plan` and `plan_summary` against `title`, `prs`, `files`, `added_resources`, `removed_resources`, and `pr_details`. Does `plan` contain an unexplained resource destroy/replace or an unrelated infrastructure change that the PRs do not account for? An in-place update, addition, or module version bump (including its expected sub-resources such as alarms, policies, or task definitions) on a module or `.tf` file changed in `files` or described in `title`/`pr_details` is explained (answer near 0).",
@@ -813,13 +828,33 @@ const DEPLOY_FACTORS: Record<string, GateFactor> = {
   },
 }
 const REVIEW_RISK_Q = noul(
-  "Is there a concrete reason not to approve this PR now (failing CI that covers it, incomplete or partial work missing expected pieces, changes outside what the title says, secrets or credentials in the changed files)?",
+  "Compare `title` and `files` with `failing`, `pending`, `passing`, `workflows`, `no_checks_ran`, and `ci_unknown`. Is there a concrete reason not to approve this PR now (a check in `failing` covering `files`, clearly incomplete work missing expected pieces for `title`, unrelated files outside `title`, or secret/credential files in `files`)? When `failing` is empty (with `passing` > 0, or `no_checks_ran` on a docs/config PR, or `ci_unknown` with clean `files`), `files` match `title`, and no credential files appear, answer near 0.",
 )
 const REVIEW_FACTORS: Record<string, GateFactor> = {
-  ci: { label: "CI covers it", question: noul("Does failing CI cover the files this PR changes?") },
-  incomplete: { label: "looks incomplete", question: noul("Does the PR look incomplete, half-done, or missing expected code, docs, or wiring for what its title promises?") },
-  drift: { label: "outside the title", question: noul("Does the PR change files outside what its title says?") },
-  secret: { label: "secrets", question: noul("Do the changed files look like they hold secrets or credentials?") },
+  ci: {
+    label: "CI covers it",
+    question: noul(
+      "Does a check in `failing` or `pending` (or `workflows`) indicate a real CI problem covering `files`? When `failing` and `pending` are empty (e.g., `passing` > 0 or `no_checks_ran` on a docs/config PR) or `ci_unknown` is true with no failing checks, answer near 0.",
+    ),
+  },
+  incomplete: {
+    label: "looks incomplete",
+    question: noul(
+      "Comparing `files` against `title`, does the PR look clearly incomplete or missing required files for what `title` promises? A focused PR whose `files` align with `title` is complete (answer near 0).",
+    ),
+  },
+  drift: {
+    label: "outside the title",
+    question: noul(
+      "Do `files` include changes to unrelated subsystems or paths outside what `title` describes? When all `files` fit `title` (including matching tests, docs, or config), answer near 0.",
+    ),
+  },
+  secret: {
+    label: "secrets",
+    question: noul(
+      "Do any paths in `files` look like secrets, private keys, tokens, or credential files (e.g., `.env`, `*.pem`, `*.key`, `credentials*`)? Normal source, config, workflow, or doc files are not secrets (answer near 0).",
+    ),
+  },
 }
 
 const PR_URL_RE = /^https?:\/\/[^/\s]+\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/
@@ -1002,7 +1037,7 @@ async function evalGateBand(
   try {
     const res = await runJudge(qs, state, {
       timeoutMs: event === "deploy.gate" ? DEPLOY_JUDGE_TIMEOUT_MS : CI_JUDGE_TIMEOUT_MS,
-      failFast: event !== "deploy.gate",
+      failFast: false,
       ...(event === "deploy.gate" ? { maxState: DEPLOY_MAX_STATE_CHARS } : {}),
     })
     const ans = res.matters

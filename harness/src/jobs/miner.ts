@@ -134,6 +134,7 @@ const HOUR = 3600_000
 const THRESHOLD = 0.8
 const SHORT_PROMPT = 80
 const MAX_JUDGED = 200
+const MINER_JUDGE_TIMEOUT_MS = 10_000
 
 const CORRECTS =
   "Does `prompt` correct the agent: say it was wrong, did not do what was asked, or tell it to stop what it was doing?"
@@ -151,7 +152,11 @@ function safe(s: string): { prompt: string } {
   }
 }
 
-export type Judge = (qs: Record<string, Question>, summary: string) => Promise<Record<string, Answer>>
+export type Judge = (
+  qs: Record<string, Question>,
+  summary: string,
+  opts?: { timeoutMs?: number; failFast?: boolean; maxState?: number },
+) => Promise<Record<string, Answer>>
 
 export async function collect(db: Database, now: number, judge: Judge): Promise<{ corrections: Correction[]; jevDown: boolean }> {
   const since = now - WEEK
@@ -213,7 +218,12 @@ export async function collect(db: Database, now: number, judge: Judge): Promise<
     const text = c.prompt.prompt_text!.trim()
     const state = JSON.stringify({ prompt: text.slice(0, 400), ...(c.sendback ? { sendback: (c.sendback.reason ?? "").slice(0, 400) } : {}) })
     const key = c.sendback ? "contradicts" : "corrects"
-    const a = (await judge({ [key]: c.sendback ? contradicts : corrects }, state))[key]
+    const a = (
+      await judge({ [key]: c.sendback ? contradicts : corrects }, state, {
+        timeoutMs: MINER_JUDGE_TIMEOUT_MS,
+        failFast: false,
+      })
+    )[key]
     if (a.source === "fallback") jevDown = true
     if (a.value < THRESHOLD) continue
     used.add(c.prompt.seq)
