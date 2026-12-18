@@ -256,7 +256,7 @@ The UI (`harness/ui/app/` and `harness/ui/office/`) streams snapshots over SSE (
 | `janitor` | `*/2 * * * *` | Kills runaway or orphaned test/build/dev processes |
 | `sweep` | `*/30 * * * *` | Closes sessions idle `>= 6` h, removes clean pushed orphan worktrees, and runs `PRAGMA optimize` |
 | `lease` | `*/5 * * * *` | Renews current unexpired unfrozen Den destination leases; marks overdue leases expired without reviving them |
-| `correction-miner` | `0 9 * * 1` | Mines weekly `correction` journal rows for repeated agent mistakes |
+| `correction-miner` | `0 9 * * 1` | Mines weekly `correction` rows and root-session anomalies (`>= 10` compactions, `>= 15` spawns, or `>= USD 50`), skips rules whose latest `harness/EXPERIENCE.md` entry is `rejected` within 14 days, and verifies proposals offline (eval test + `<= 5` replay flips using `HARNESS_EVAL_CORPUS` or the latest `~/.local/state/harness/replay/corpus-*.jsonl`, skipped honestly if absent) before opening a draft PR |
 | `canary` | `0 10 * * 1` | Runs bypass probes against the active guard rules and checks model routing |
 | `gate-report` | `0 18 * * 5` | Writes weekly gate stats, 72 h GitHub outcomes, and nudge rate to `$HARNESS_STATE_DIR/reports/gate-YYYY-MM-DD.md` |
 | `cost-daily` | `*/30 * * * *` | Prices OpenCode `claude-agent` and Claude Code tokens from `eval-fixtures/prices.json`; alerts once at USD 200/day |
