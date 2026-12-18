@@ -7,7 +7,7 @@ import type { Env, Out } from "./util.ts"
 
 const RULE = "egress"
 
-const ALLOW = ["github.com", "api.github.com", "*.atlassian.net", "opencode.ai", "*.opencode.ai", "context7.com", "*.context7.com"]
+const ALLOW = ["github.com", "api.github.com", "*.atlassian.net", "*.myqlocal.com", "opencode.ai", "*.opencode.ai", "context7.com", "*.context7.com"]
 const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|::1|\[::1\]|0\.0\.0\.0|.*\.localhost)$/
 
 const NET = new Set(["curl", "wget", "http", "https", "httpie", "xh", "nc", "ncat", "netcat", "scp", "rsync"])

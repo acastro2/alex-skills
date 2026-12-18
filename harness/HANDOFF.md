@@ -1,6 +1,20 @@
 # HANDOFF: harness
 
-Updated: 2026-12-18, fixed Jev timeouts, circuit-breaker cascades, and miscalibrated prompts in `deploy.gate` and `auto-merge`
+Updated: 2026-12-18, targeted harness hardening (`best-practices-hardening`) ready in PR #104
+
+## 2026-12-18: Targeted harness hardening (`best-practices-hardening`)
+
+- **Why:** Keep verification trustworthy (`./verify` from `base`), stop `egress` false-positive warnings on `*.myqlocal.com`, and require a human tap for dependency/Docker PRs on every repo without breaking agent tools or shell env.
+- **What changed:**
+  1. `harness/src/worktree/auto-merge.ts`: `evaluateAutoMerge()` now calls `isSensitivePath(p)` without `allowDepsAndDocker`, so dependency manifests, lockfiles, and Dockerfiles always require a human tap on every repo (`bt-*` and `builder-hub` included).
+  2. `harness/src/policies/egress.ts`: adds `*.myqlocal.com` to `ALLOW`; `egress` stays in `advise` mode so legitimate API/CLI calls are never blocked.
+  3. `harness/src/proof/verify.ts`: detects `repoVerify` from `base` when `base` exists (`repoVerifyAtRev`) and restores executable `verify` from `base` unless listed in `testsIntended`.
+  4. Repo guardrails: added `.github/CODEOWNERS` and `REVIEW.md`.
+- **State:** Implemented on branch `best-practices-hardening` in `/home/ubuntu/.worktrees/skills/best-practices-hardening` (PR #104); not merged or applied live yet.
+- **Check:**
+  - `cd harness && bun test tests/auto-merge.test.ts tests/sec-l09-serve.test.ts tests/verify-base.test.ts tests/proof.test.ts tests/verify-infra.test.ts tests/verify-new-tests.test.ts tests/verify-docs-only.test.ts` (expect 0 fail).
+  - `rg -n '@acastro2' .github/CODEOWNERS && rg -n 'file:line' REVIEW.md && python3 ~/.agents/skills/alex-voice/scripts/voice_check.py REVIEW.md --register docs` (expect exit 0, no BLOCKER).
+- **Do not:** touch `~/.local/state/harness/ledger.db` during tests, or re-enable `allowDepsAndDocker` for `bt-*` repos.
 
 ## 2026-12-18: Fix Jev timeouts and prompts in deploy.gate and auto-merge
 

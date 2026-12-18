@@ -141,7 +141,26 @@ function filesAt(cwd: string, rev: string, globs: string[]): string[] {
   return lines(gitOk(cwd, "ls-tree", "-r", "--full-tree", "--name-only", rev)).filter((f) => matchers.some((m) => m.match(f)))
 }
 
-// shortcut: the repo's verify is read from the head tree, so a worker could edit it. Upgrade: restore it from base.
+function hasBaseExecVerify(cwd: string, rev: string): boolean {
+  const r = git(cwd, "ls-tree", rev, "--", "verify")
+  return r.code === 0 && /^100755\s+blob\s+\S+\tverify$/m.test(r.out)
+}
+
+function repoVerifyAtRev(cwd: string, rev: string): string | null {
+  const pkg = git(cwd, "show", `${rev}:package.json`)
+  if (pkg.code === 0) {
+    try {
+      if (JSON.parse(pkg.out).scripts?.["harness.verify"]) return `${JSON.stringify(process.execPath)} run harness.verify`
+    } catch {
+      // not valid JSON: no verify from here
+    }
+  }
+  if (hasBaseExecVerify(cwd, rev)) return "./verify"
+  const mk = git(cwd, "show", `${rev}:Makefile`)
+  if (mk.code === 0 && /^verify:/m.test(mk.out)) return "make verify"
+  return null
+}
+
 function repoVerify(root: string): string | null {
   const pkg = join(root, "package.json")
   if (existsSync(pkg)) {
@@ -384,11 +403,12 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
   try {
     gitOk(o.cwd, "worktree", "add", "--detach", wt, head)
     if (base && restore.length) gitOk(wt, "checkout", base, "--", ...restore)
+    if (base && hasBaseExecVerify(o.cwd, base) && !intended.has("verify")) gitOk(wt, "checkout", base, "--", "verify")
     for (const f of drop) rmSync(join(wt, f), { force: true })
     const binDirs = linkDeps(o.cwd, wt)
     const runEnv = binDirs.length ? { ...process.env, PATH: [...binDirs, process.env.PATH ?? ""].filter(Boolean).join(":") } : undefined
     const commands = [...o.commands]
-    const committed = repoVerify(wt)
+    const committed = base ? repoVerifyAtRev(o.cwd, base) : repoVerify(wt)
     if (committed && !commands.includes(committed)) commands.push(committed)
     // A command that names the source folder (`cd <worktree> && bun test`) must run in this copy of the recorded sha,
     // not in the live folder, which may change while it runs (seen live 2026-11-28). Longest path first.

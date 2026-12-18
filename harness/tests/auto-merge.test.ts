@@ -14,6 +14,7 @@ import {
   AUTO_MERGE_MAX_FILES,
   AUTO_MERGE_MAX_LINES,
   AUTO_MERGE_MIN_COMPLETE,
+  evaluateAutoMerge,
   isSensitivePath,
   withMatchHeadCommit,
 } from "../src/worktree/auto-merge.ts"
@@ -262,7 +263,6 @@ test("Layer 1 hard rejections fall back to asking Alex without calling Jev", asy
   ]
   for (const p of sensitivePaths) {
     expect(isSensitivePath(p)).toBe(true)
-    expect(isSensitivePath(p, { allowDepsAndDocker: true })).toBe(true)
     const out = await approveCommand(
       makeQuestionServer(),
       db,
@@ -274,9 +274,7 @@ test("Layer 1 hard rejections fall back to asking Alex without calling Jev", asy
     expect(out.needs_question).toBe(true)
   }
 
-  // Manifests/lockfiles/Dockerfiles are still blocked on acastro2/alex-skills
-  expect(isSensitivePath("package.json")).toBe(true)
-  expect(isSensitivePath("Dockerfile")).toBe(true)
+  // Manifests/lockfiles/Dockerfiles are blocked on acastro2/alex-skills too (and on bt-*: see the deps/Docker test below)
   const skillsPkg = await approveCommand(
     makeQuestionServer(),
     db,
@@ -357,27 +355,59 @@ test("Layer 1 hard rejections fall back to asking Alex without calling Jev", asy
   expect(reasons).toContain("hourly_cap")
 })
 
-test("tuned caps: BT dep/Docker files, 20 files / 500 lines, 5 prior merges, and complete = 0.65 all auto-merge", async () => {
+// Rule (Alex, 2026-12-18): dependency manifests, lockfiles and Dockerfiles change what runs in production,
+// so a human taps for them on every repo, bt-* included.
+const DEP_DOCKER_PATHS = [
+  "package.json",
+  "package-lock.json",
+  "bun.lock",
+  "go.mod",
+  "Cargo.toml",
+  "Dockerfile",
+  "docker-compose.yml",
+  "services/api/Dockerfile",
+]
+
+test.each(DEP_DOCKER_PATHS)("Given a bt-* PR that touches %s, when evaluated, then it is skipped as sensitive_path", async (path) => {
+  expect(isSensitivePath(path)).toBe(true)
+  for (const repo of [BT_REPO, "ChamberlainGroup-myQ-Shared/builder-hub"]) {
+    const res = await evaluateAutoMerge(db, {
+      session: "s-deps",
+      repo,
+      pr: "7",
+      admin: false,
+      run: makeFakeGh({ files: [{ path: "src/a.ts" }, { path }] }),
+      runJudge: makeLowRiskJudge(),
+    })
+    expect(res).toEqual({ decision: "skip", reason: "sensitive_path" })
+  }
+})
+
+test("Given a bt-* PR that touches only source files, when evaluated, then it is still approved", async () => {
+  const res = await evaluateAutoMerge(db, {
+    session: "s-deps-ok",
+    repo: BT_REPO,
+    pr: "8",
+    admin: false,
+    run: makeFakeGh({ files: [{ path: "src/a.ts" }, { path: "docs/README.md" }] }),
+    runJudge: makeLowRiskJudge(),
+  })
+  expect(res.decision).toBe("approve")
+})
+
+test("tuned caps: BT 20 files / 500 lines, 5 prior merges, and complete = 0.65 all auto-merge", async () => {
   expect(AUTO_MERGE_HOURLY_CAP).toBe(15)
   expect(AUTO_MERGE_MAX_FILES).toBe(40)
   expect(AUTO_MERGE_MAX_LINES).toBe(1000)
   expect(AUTO_MERGE_MIN_COMPLETE).toBe(0.65)
   expect(AUTO_MERGE_JUDGE_TIMEOUT_MS).toBe(10_000)
 
-  expect(isSensitivePath("package.json", { allowDepsAndDocker: true })).toBe(false)
-  expect(isSensitivePath("go.mod", { allowDepsAndDocker: true })).toBe(false)
-  expect(isSensitivePath("Dockerfile", { allowDepsAndDocker: true })).toBe(false)
-
   upsertSession(db, { id: "s-tuned", tool: "opencode" })
   for (let i = 0; i < 5; i++) {
     append(db, { session_id: "s-tuned", event: "merge.auto", outcome: "allow", rule_id: "auto-merge", data: { pr: i + 1 } })
   }
 
-  const files = [
-    { path: "package.json" },
-    { path: "Dockerfile" },
-    ...Array.from({ length: 18 }, (_, i) => ({ path: `src/mod-${i}.ts` })),
-  ]
+  const files = Array.from({ length: 20 }, (_, i) => ({ path: `src/mod-${i}.ts` }))
   const out = await approveCommand(
     makeQuestionServer(),
     db,
