@@ -1,6 +1,15 @@
 # HANDOFF: harness
 
-Updated: 2026-12-16, added `self_eval` report to `harness_query` and applied it live
+Updated: 2026-12-18, fixed Jev timeouts, circuit-breaker cascades, and miscalibrated prompts in `deploy.gate` and `auto-merge`
+
+## 2026-12-18: Fix Jev timeouts and prompts in deploy.gate and auto-merge
+
+- **Why:** `deploy.gate` used the 3 s `CI_JUDGE_TIMEOUT_MS` and `failFast: true`, causing timeouts and shared circuit-breaker cascades across `deploy.gate` and `auto-merge`. Both gates also used broad prompts that conflated routine prod deploys and low-risk PRs with high risk.
+- **What changed:**
+  - `harness/src/worktree/command.ts`: added `DEPLOY_JUDGE_TIMEOUT_MS = 10_000` (kept `CI_JUDGE_TIMEOUT_MS = 3000` for `ci.gate` and `review.gate`); updated `evalGateBand` so `deploy.gate` passes `timeoutMs: DEPLOY_JUDGE_TIMEOUT_MS` and `failFast: false` (keeping `maxState: DEPLOY_MAX_STATE_CHARS`); sharpened `DEPLOY_RISK_Q` and `DEPLOY_FACTORS` (`destroy`, `scope`, `data`) to score unexplained changes and stateful data-store impact.
+  - `harness/src/worktree/auto-merge.ts`: passed `failFast: false` to `runJudge(...)` in `evaluateAutoMerge` (keeping `AUTO_MERGE_JUDGE_TIMEOUT_MS = 10_000` and `AUTO_MERGE_MAX_STATE_CHARS = 6000`); sharpened `AUTO_MERGE_QUESTIONS` (`risk`, `blast_radius`, `logic_change`, `reversibility`, `complete`) without changing thresholds.
+- **State:** Committed on branch `fix-jev-auto-approve-prompts` (`/home/ubuntu/.worktrees/skills/fix-jev-auto-approve-prompts`).
+- **Check:** `cd harness && bun test tests/approval-gates.test.ts tests/deploy-auto.test.ts tests/merge-ci-gate.test.ts tests/gate-report.test.ts` and `cd harness && bun test tests/auto-merge.test.ts`.
 
 ## 2026-12-16: Self-evaluation report (`self_eval`)
 
