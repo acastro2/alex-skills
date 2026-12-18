@@ -1,9 +1,10 @@
 // Correction miner (D57), weekly job (D69). Reads the last 7 days of the journal, finds the moments Alex
-// pushed back on a rule, and opens ONE draft PR with a proposed change and one eval per rule. It never merges.
+// pushed back on a rule or a root session hit anomaly thresholds, verifies proposals offline, and opens ONE draft PR.
 import type { Database } from "bun:sqlite"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
+import { defaultOpenCodeDbPath, readSessionTreeCost } from "../cost/usage.ts"
 import { judge as realJudge, type Answer, type Question } from "../judgment.ts"
 import { append } from "../ledger/journal.ts"
 
@@ -232,7 +233,195 @@ export async function collect(db: Database, now: number, judge: Judge): Promise<
   return { corrections: out.sort((a, b) => a.seq - b.seq), jevDown }
 }
 
+// ---- anomalies (Phase 1) ----
+
+export const ANOMALY_COMPACTIONS = 10
+export const ANOMALY_SPAWNS = 15
+export const ANOMALY_COST_USD = 50
+
+export interface Anomaly {
+  session: string
+  compactions: number
+  spawns: number
+  costUsd: number | null
+  reasons: string[]
+  topRules: string[]
+}
+
+const DAY = 24 * HOUR
+const REJECT_COOLDOWN_DAYS = 14
+
+function hasWorkstreamSpawn(dataJson: string | null): boolean {
+  if (!dataJson || !dataJson.includes("workstream_cap_spawn")) return false
+  try {
+    const parsed = JSON.parse(dataJson) as { workstream_cap_spawn?: unknown }
+    return parsed?.workstream_cap_spawn === 1 || parsed?.workstream_cap_spawn === true
+  } catch {
+    return /"workstream_cap_spawn"\s*:\s*(?:1|true)\b/.test(dataJson)
+  }
+}
+
+function defaultSessionCost(sessionId: string): number | null {
+  try {
+    const dbPath = process.env.HARNESS_OPENCODE_DB ?? defaultOpenCodeDbPath()
+    if (!existsSync(dbPath)) return null
+    const tree = readSessionTreeCost(sessionId, dbPath)
+    return tree ? tree.total_usd : null
+  } catch {
+    return null
+  }
+}
+
+export function collectAnomalies(
+  db: Database,
+  now: number,
+  opts?: { sessionCost?: (sessionId: string) => number | null },
+): Anomaly[] {
+  const since = now - WEEK
+  const rows = db
+    .query(
+      `select j.session_id, j.rule_id, j.data_json
+       from journal j
+       left join sessions s on s.id = j.session_id
+       where j.time >= ? and j.time <= ?
+         and j.session_id is not null
+         and s.parent_session_id is null
+         and not exists (select 1 from workers w where w.worker_session_id = j.session_id)`,
+    )
+    .all(since, now) as { session_id: string; rule_id: string | null; data_json: string | null }[]
+
+  const stats = new Map<string, { compactions: number; spawns: number; rules: Map<string, number> }>()
+  for (const r of rows) {
+    let st = stats.get(r.session_id)
+    if (!st) {
+      st = { compactions: 0, spawns: 0, rules: new Map() }
+      stats.set(r.session_id, st)
+    }
+    if (r.rule_id === "compact-state") st.compactions++
+    if (hasWorkstreamSpawn(r.data_json)) st.spawns++
+    if (r.rule_id) st.rules.set(r.rule_id, (st.rules.get(r.rule_id) ?? 0) + 1)
+  }
+
+  const sessionCost = opts?.sessionCost ?? defaultSessionCost
+  const out: Anomaly[] = []
+  for (const [session, st] of stats) {
+    let costUsd: number | null = null
+    try {
+      costUsd = sessionCost(session)
+    } catch {
+      costUsd = null
+    }
+    const reasons: string[] = []
+    if (st.compactions >= ANOMALY_COMPACTIONS) reasons.push(`${st.compactions} compactions (>= ${ANOMALY_COMPACTIONS})`)
+    if (st.spawns >= ANOMALY_SPAWNS) reasons.push(`${st.spawns} spawns (>= ${ANOMALY_SPAWNS})`)
+    if (costUsd !== null && costUsd >= ANOMALY_COST_USD) reasons.push(`USD ${costUsd.toFixed(2)} (>= USD ${ANOMALY_COST_USD})`)
+    if (!reasons.length) continue
+    const topRules = [...st.rules.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 5)
+      .map(([rule]) => rule)
+    out.push({ session, compactions: st.compactions, spawns: st.spawns, costUsd, reasons, topRules })
+  }
+  return out.sort((a, b) => a.session.localeCompare(b.session))
+}
+
+// ---- experience memory (Phase 3) ----
+
+export interface ExperienceEntry {
+  date: string
+  rule: string
+  status: "adopted" | "rejected" | "open"
+  cue: string
+  lesson: string
+  evidence: string
+}
+
+const EXP_HEAD = /^##\s+(\d{4}-\d{2}-\d{2})\s*\|\s*([^|]+?)\s*\|\s*(adopted|rejected|open)\s*$/
+
+export function parseExperience(md: string): ExperienceEntry[] {
+  const out: ExperienceEntry[] = []
+  let cur: ExperienceEntry | null = null
+  for (const raw of md.split(/\r?\n/)) {
+    const line = raw.trim()
+    const head = EXP_HEAD.exec(line)
+    if (head) {
+      if (cur) out.push(cur)
+      cur = { date: head[1]!, rule: head[2]!.trim(), status: head[3] as ExperienceEntry["status"], cue: "", lesson: "", evidence: "" }
+      continue
+    }
+    if (!cur) continue
+    const cue = /^-\s+\*\*cue:\*\*\s*(.*)$/.exec(line)
+    if (cue) {
+      cur.cue = cue[1]!.trim()
+      continue
+    }
+    const lesson = /^-\s+\*\*lesson:\*\*\s*(.*)$/.exec(line)
+    if (lesson) {
+      cur.lesson = lesson[1]!.trim()
+      continue
+    }
+    const evidence = /^-\s+\*\*evidence:\*\*\s*(.*)$/.exec(line)
+    if (evidence) cur.evidence = evidence[1]!.trim()
+  }
+  if (cur) out.push(cur)
+  return out
+}
+
+export function formatExperienceEntry(e: ExperienceEntry): string {
+  return [
+    `## ${e.date} | ${e.rule} | ${e.status}`,
+    `- **cue:** ${e.cue}`,
+    `- **lesson:** ${e.lesson}`,
+    `- **evidence:** ${e.evidence}`,
+    "",
+  ].join("\n")
+}
+
+export function readExperience(path: string, limit?: number): ExperienceEntry[] {
+  if (!existsSync(path)) return []
+  const entries = parseExperience(readFileSync(path, "utf8"))
+  if (limit !== undefined && limit >= 0) return entries.slice(-limit)
+  return entries
+}
+
+export function appendExperience(path: string, entry: ExperienceEntry): void {
+  mkdirSync(dirname(path), { recursive: true })
+  const formatted = formatExperienceEntry(entry)
+  if (!existsSync(path)) {
+    writeFileSync(path, formatted)
+    return
+  }
+  const existing = readFileSync(path, "utf8")
+  const sep = !existing ? "" : existing.endsWith("\n\n") ? "" : existing.endsWith("\n") ? "\n" : "\n\n"
+  writeFileSync(path, existing + sep + formatted)
+}
+
+function recentRejection(entries: ExperienceEntry[], rule: string, now: number): ExperienceEntry | undefined {
+  let latest: { entry: ExperienceEntry; t: number; idx: number } | undefined
+  for (let idx = 0; idx < entries.length; idx++) {
+    const e = entries[idx]!
+    if (e.rule !== rule) continue
+    const t = Date.parse(e.date)
+    if (!Number.isFinite(t)) continue
+    if (!latest || t > latest.t || (t === latest.t && idx > latest.idx)) {
+      latest = { entry: e, t, idx }
+    }
+  }
+  if (!latest || latest.entry.status !== "rejected") return undefined
+  return now - latest.t <= REJECT_COOLDOWN_DAYS * DAY ? latest.entry : undefined
+}
+
 // ---- proposals ----
+
+export const MAX_REPLAY_FLIPS = 5
+
+export interface VerifyResult {
+  ok: boolean
+  reason?: string
+  testOut: string
+  replayFlips?: number
+  replayOut?: string
+}
 
 export interface Edit {
   file: string // relative to the repo root, under harness/src/
@@ -245,6 +434,8 @@ export interface Proposal {
   summary: string
   edits: Edit[]
   eval: { event: Record<string, unknown>; expect: { outcome: string; ruleId?: string } }
+  proseSuggestions?: string[]
+  verification?: VerifyResult
 }
 
 const SRC_ROOT = resolve(dirname(import.meta.path), "..")
@@ -267,19 +458,33 @@ function sourceFor(rule: string, root: string): string {
     .join("\n\n")
 }
 
-export function proposalPrompt(rule: string, list: Correction[], source: string): string {
+export function proposalPrompt(rule: string, list: Correction[], source: string, experience?: ExperienceEntry[]): string {
   const evidence = list.map((c) => `- (${c.kind}) ${c.text.slice(0, 300)}`).join("\n")
+  const expLines: string[] = []
+  if (experience && experience.length > 0) {
+    const matching = experience.filter((e) => e.rule === rule)
+    const other = experience.filter((e) => e.rule !== rule).slice(-5)
+    const selected = [...matching, ...other]
+    if (selected.length) {
+      expLines.push(
+        "",
+        "Prior experience (do not repeat rejected proposals):",
+        ...selected.map((e) => `- [${e.date} | ${e.rule} | ${e.status}] cue: ${e.cue} | lesson: ${e.lesson} | evidence: ${e.evidence}`),
+      )
+    }
+  }
   return [
     `You maintain a rule engine called the harness. Rule "${rule}" was corrected by its owner ${list.length} times this week:`,
     evidence,
     "",
     "Relevant source:",
     source || "(no source file names this rule id)",
+    ...expLines,
     "",
     "Propose ONE change: a rule mode change, a message rewrite, or a narrower match. Edit only files under harness/src/.",
-    "Also give ONE eval case: a HarnessEvent as JSON and the expected outcome.",
+    "Also give ONE eval case: a HarnessEvent as JSON and the expected outcome. Optionally add `proseSuggestions` for AGENTS.md ideas (never edited automatically).",
     "Do not use tools and do not edit files. Reply with only this JSON:",
-    `{"kind":"mode|message|match","summary":"one sentence","edits":[{"file":"harness/src/...","find":"exact text that occurs once","replace":"new text"}],"eval":{"event":{"event":"tool.before","toolName":"shell","input":{"command":"..."}},"expect":{"outcome":"allow|deny|modify|ask","ruleId":"optional"}}}`,
+    `{"kind":"mode|message|match","summary":"one sentence","edits":[{"file":"harness/src/...","find":"exact text that occurs once","replace":"new text"}],"eval":{"event":{"event":"tool.before","toolName":"shell","input":{"command":"..."}},"expect":{"outcome":"allow|deny|modify|ask","ruleId":"optional"}},"proseSuggestions":["optional AGENTS.md idea"]}`,
   ].join("\n")
 }
 
@@ -291,7 +496,17 @@ export function parseProposal(rule: string, text: string): Proposal | null {
   const edits: Edit[] = Array.isArray(j.edits)
     ? j.edits.filter((e: any) => typeof e?.file === "string" && typeof e.find === "string" && typeof e.replace === "string")
     : []
-  return { rule_id: rule, kind: j.kind, summary: j.summary.slice(0, 300), edits, eval: { event: j.eval.event, expect: j.eval.expect } }
+  const proseSuggestions = Array.isArray(j.proseSuggestions)
+    ? j.proseSuggestions.filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0).map((s: string) => s.trim().slice(0, 300))
+    : undefined
+  return {
+    rule_id: rule,
+    kind: j.kind,
+    summary: j.summary.slice(0, 300),
+    edits,
+    eval: { event: j.eval.event, expect: j.eval.expect },
+    ...(proseSuggestions?.length ? { proseSuggestions } : {}),
+  }
 }
 
 const safeName = (s: string) => s.replace(/[^A-Za-z0-9_-]/g, "-")
@@ -338,6 +553,7 @@ test(${JSON.stringify(`miner eval ${cleanRule} ${cleanDate}`)}, async () => {
 export interface Plan {
   date: string
   corrections: Correction[]
+  anomalies?: Anomaly[]
   proposals: Proposal[]
   skipped: { rule_id: string; reason: string }[]
 }
@@ -351,7 +567,7 @@ export function prBody(plan: Plan): string {
   const sections = plan.proposals.map((p) => {
     const rows = (byRule.get(p.rule_id) ?? []).map((c) => `| ${c.seq} | ${iso(c.time)} | ${c.kind} | ${cell(c.text)} |`).join("\n")
     const files = p.edits.map((e) => `\`${e.file}\``).join(", ") || "no source change"
-    return [
+    const parts = [
       `## ${p.rule_id}`,
       "",
       `**Proposal (${p.kind}):** ${p.summary}`,
@@ -361,18 +577,34 @@ export function prBody(plan: Plan): string {
       "| seq | time | kind | text |",
       "| --- | --- | --- | --- |",
       rows,
-    ].join("\n")
+    ]
+    if (p.proseSuggestions?.length) {
+      parts.push("", "### Prose suggestions (AGENTS.md ideas, not auto-edited)", "", ...p.proseSuggestions.map((s) => `- ${s}`))
+    }
+    if (p.verification) {
+      parts.push("", "### Proof", "", "```text", p.verification.testOut || "(no test output)", "```")
+      if (p.verification.replayOut) {
+        const replayHeader =
+          p.verification.replayFlips !== undefined ? `Replay diff (${p.verification.replayFlips} flips):` : "Replay diff:"
+        parts.push("", replayHeader, "", "```text", p.verification.replayOut, "```")
+      }
+    }
+    return parts.join("\n")
   })
   const skipped = plan.skipped.length ? ["", "## Not proposed", "", ...plan.skipped.map((s) => `- ${s.rule_id}: ${s.reason}`)] : []
+  const anomalyCount = plan.anomalies?.length ?? 0
+  const headline = anomalyCount
+    ? `The correction miner (D57) found ${plan.corrections.length} corrections and ${anomalyCount} session anomalies in the last 7 days.`
+    : `The correction miner (D57) found ${plan.corrections.length} corrections in the last 7 days.`
   return [
-    `The correction miner (D57) found ${plan.corrections.length} corrections in the last 7 days. This draft proposes one change per rule with at least 2 of them, and one eval each.`,
+    `${headline} This draft proposes one verified change per eligible rule, and one eval each.`,
     "",
-    "Why: Alex pushed back on these rules. A diff to review costs less than a session per fix. The miner never merges; merges go through `approve_command`.",
+    "Why: Alex pushed back on these rules or a root session hit anomaly thresholds. A verified diff to review costs less than a session per fix. The miner never merges; merges go through `approve_command`.",
     "",
     ...sections,
     ...skipped,
     "",
-    "Proof: the eval tests are new and not yet run by the miner. Run `bun test tests/miner` in `harness/` before you trust a proposal.",
+    "Proof: Each proposal below passed its offline eval test (and replay diff when a corpus was present).",
   ].join("\n")
 }
 
@@ -380,11 +612,63 @@ export interface PublishDeps {
   repo: string
   remote?: string
   run?: (argv: string[], opts: { cwd: string; env?: Record<string, string> }) => { code: number; out: string }
+  verify?: (wt: string, p: Proposal, testFile: string) => VerifyResult
+  corpus?: string
+  maxReplayFlips?: number
+}
+
+export function defaultCorpusPath(): string | undefined {
+  if (process.env.HARNESS_EVAL_CORPUS) return resolve(process.env.HARNESS_EVAL_CORPUS)
+  const dir = join(home(), ".local", "state", "harness", "replay")
+  try {
+    const files = readdirSync(dir)
+      .filter((f) => /^corpus-.*\.jsonl$/.test(f))
+      .sort()
+    if (!files.length) return undefined
+    return join(dir, files[files.length - 1]!)
+  } catch {
+    return undefined
+  }
 }
 
 function sh(argv: string[], o: { cwd: string; env?: Record<string, string> }) {
   const r = Bun.spawnSync(argv, { cwd: o.cwd, env: { ...(process.env as Record<string, string>), ...(o.env ?? {}) }, stdout: "pipe", stderr: "pipe" })
   return { code: r.exitCode ?? 1, out: r.stdout.toString() + r.stderr.toString() }
+}
+
+function defaultVerify(wt: string, _p: Proposal, testFile: string, d: PublishDeps): VerifyResult {
+  const stateDir = mkdtempSync(join(tmpdir(), "harness-miner-verify-"))
+  const harnessDir = join(wt, "harness")
+  try {
+    const testRes = sh(["bun", "test", `tests/miner/${basename(testFile)}`], {
+      cwd: harnessDir,
+      env: { HARNESS_STATE_DIR: stateDir, HARNESS_JUDGE: "fallback" },
+    })
+    const testOut = testRes.out.trim()
+    if (testRes.code !== 0) {
+      return { ok: false, reason: `eval test failed (exit ${testRes.code})`, testOut }
+    }
+    const corpus = d.corpus ?? defaultCorpusPath()
+    if (corpus && existsSync(corpus)) {
+      const replayRes = sh(
+        ["bun", "src/eval/replay.ts", "diff", "--old", join(d.repo, "harness"), "--new", harnessDir, "--corpus", corpus, "--limit", "500"],
+        { cwd: harnessDir, env: { HARNESS_STATE_DIR: stateDir, HARNESS_JUDGE: "fallback" } },
+      )
+      const replayOut = replayRes.out.trim()
+      if (replayRes.code !== 0) {
+        return { ok: false, reason: `replay diff failed (exit ${replayRes.code})`, testOut, replayOut }
+      }
+      const m = /compared \d+ calls:\s*\d+ unchanged,\s*(\d+) changed/.exec(replayOut)
+      if (!m) {
+        return { ok: false, reason: "could not parse replay diff output", testOut, replayOut }
+      }
+      const replayFlips = Number(m[1])
+      return { ok: true, testOut, replayFlips, replayOut }
+    }
+    return { ok: true, testOut, replayOut: "replay skipped: no corpus-*.jsonl found" }
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true })
+  }
 }
 
 function applyEdits(wt: string, edits: Edit[]): boolean {
@@ -411,6 +695,8 @@ function applyEdits(wt: string, edits: Edit[]): boolean {
 export function publish(plan: Plan, d: PublishDeps): string {
   const run = d.run ?? sh
   const remote = d.remote ?? "origin"
+  const verifyFn = d.verify ?? ((wt, p, testFile) => defaultVerify(wt, p, testFile, d))
+  const maxFlips = d.maxReplayFlips ?? MAX_REPLAY_FLIPS
   const branch = `harness/miner-${plan.date}`
   const tmp = mkdtempSync(join(tmpdir(), "harness-miner-wt-"))
   const wt = join(tmp, "wt")
@@ -427,6 +713,13 @@ export function publish(plan: Plan, d: PublishDeps): string {
     const kept: Proposal[] = []
     const skipped = [...plan.skipped]
     for (const p of plan.proposals) {
+      const snapshots = new Map<string, string>()
+      for (const e of p.edits) {
+        if (!/^harness\/src\//.test(e.file) || e.file.includes("..")) continue
+        if (snapshots.has(e.file)) continue
+        const abs = join(wt, e.file)
+        if (existsSync(abs)) snapshots.set(e.file, readFileSync(abs, "utf8"))
+      }
       if (p.edits.length && !applyEdits(wt, p.edits)) {
         skipped.push({ rule_id: p.rule_id, reason: `proposal "${p.summary}" did not apply (path outside harness/src/ or find text not unique)` })
         continue
@@ -434,9 +727,18 @@ export function publish(plan: Plan, d: PublishDeps): string {
       const file = join(wt, "harness", "tests", "miner", `${safeName(p.rule_id)}-${plan.date}.test.ts`)
       mkdirSync(dirname(file), { recursive: true })
       writeFileSync(file, evalTestSource(p, plan.date))
-      kept.push(p)
+      const v = verifyFn(wt, p, file)
+      const flips = v.replayFlips ?? 0
+      if (!v.ok || flips > maxFlips) {
+        for (const [f, content] of snapshots) writeFileSync(join(wt, f), content)
+        rmSync(file, { force: true })
+        const reason = !v.ok ? (v.reason ?? "verification failed") : `replay flipped ${flips} decisions (max ${maxFlips})`
+        skipped.push({ rule_id: p.rule_id, reason })
+        continue
+      }
+      kept.push({ ...p, verification: v })
     }
-    if (!kept.length) throw new Error("no proposal applied")
+    if (!kept.length) throw new Error("no proposal verified")
     const final = { ...plan, proposals: kept, skipped }
     must(["git", "add", "harness"], { cwd: wt })
     must(["git", "commit", "-qm", `feat(harness): miner proposals ${plan.date}`], { cwd: wt })
@@ -466,14 +768,18 @@ export interface MinerOpts {
   print?: (s: string) => void
   publish?: (plan: Plan) => string
   repo?: string
+  experiencePath?: string
+  corpus?: string
 }
 
 export function renderPlan(plan: Plan): string {
-  const lines = [`miner plan ${plan.date}: ${plan.corrections.length} corrections, ${plan.proposals.length} proposals`]
+  const anomalyPart = plan.anomalies?.length ? `, ${plan.anomalies.length} anomalies` : ""
+  const lines = [`miner plan ${plan.date}: ${plan.corrections.length} corrections${anomalyPart}, ${plan.proposals.length} proposals`]
   for (const p of plan.proposals) {
     lines.push(`- ${p.rule_id} [${p.kind}] ${p.summary}`)
     lines.push(`  edits: ${p.edits.map((e) => e.file).join(", ") || "none"}`)
     lines.push(`  eval: ${JSON.stringify(p.eval)}`)
+    if (p.proseSuggestions?.length) lines.push(`  proseSuggestions: ${p.proseSuggestions.join("; ")}`)
   }
   for (const s of plan.skipped) lines.push(`- skipped ${s.rule_id}: ${s.reason}`)
   return lines.join("\n")
@@ -483,17 +789,44 @@ export async function runMiner(db: Database, o: MinerOpts = {}): Promise<string>
   const now = o.now ?? Date.now()
   const dry = o.dry ?? process.env.HARNESS_MINER_DRY === "1"
   const run = o.run ?? opencodeRunner
+  const repo = o.repo ?? process.env.HARNESS_MINER_REPO ?? join(home(), ".agents", "skills")
+  const experiencePath = o.experiencePath ?? join(repo, "harness", "EXPERIENCE.md")
+  const experience = readExperience(experiencePath)
+
   const { corrections, jevDown } = await collect(db, now, o.judge ?? realJudge)
   if (jevDown) append(db, { session_id: null, event: "job.note", reason: "jev-unavailable", data: { job: "correction-miner" } })
-  if (!corrections.length) return "no corrections"
+  const anomalies = collectAnomalies(db, now)
+  if (!corrections.length && !anomalies.length) return "no corrections"
 
   const byRule = new Map<string, Correction[]>()
   for (const c of corrections) byRule.set(c.rule_id, [...(byRule.get(c.rule_id) ?? []), c])
-  const plan: Plan = { date: new Date(now).toISOString().slice(0, 10), corrections, proposals: [], skipped: [] }
+  const targets: { rule: string; list: Correction[]; source: string }[] = []
   for (const [rule, list] of byRule) {
     if (list.length < 2) continue
+    targets.push({ rule, list, source: sourceFor(rule, SRC_ROOT) })
+  }
+  if (anomalies.length >= 1 && !targets.some((t) => t.rule === "session-anomaly")) {
+    const anomalyList: Correction[] = anomalies.map((a, idx) => ({
+      seq: idx + 1,
+      time: now,
+      text: `session ${a.session}: ${a.reasons.join(", ")}${a.topRules.length ? ` (top rules: ${a.topRules.join(", ")})` : ""}`,
+      kind: "wrong",
+      session: a.session,
+      rule_id: "session-anomaly",
+    }))
+    const anomalySource = sourceFor("compact-state", SRC_ROOT) || sourceFor("workstream-cap", SRC_ROOT) || sourceFor("session-anomaly", SRC_ROOT)
+    targets.push({ rule: "session-anomaly", list: anomalyList, source: anomalySource })
+  }
+
+  const plan: Plan = { date: new Date(now).toISOString().slice(0, 10), corrections, anomalies, proposals: [], skipped: [] }
+  for (const { rule, list, source } of targets) {
+    const rej = recentRejection(experience, rule, now)
+    if (rej) {
+      plan.skipped.push({ rule_id: rule, reason: `rejected on ${rej.date} (within ${REJECT_COOLDOWN_DAYS}d cooldown): ${rej.lesson}` })
+      continue
+    }
     try {
-      const r = await run({ prompt: proposalPrompt(rule, list, sourceFor(rule, SRC_ROOT)), sandbox: true })
+      const r = await run({ prompt: proposalPrompt(rule, list, source, experience), sandbox: true })
       const p = parseProposal(rule, r.text)
       if (p) plan.proposals.push(p)
       else plan.skipped.push({ rule_id: rule, reason: "the model reply was not a valid proposal" })
@@ -501,14 +834,14 @@ export async function runMiner(db: Database, o: MinerOpts = {}): Promise<string>
       plan.skipped.push({ rule_id: rule, reason: `model call failed: ${(e as Error).message.slice(0, 200)}` })
     }
   }
-  if (!plan.proposals.length) return `no proposals (${corrections.length} corrections, ${byRule.size} rules, ${plan.skipped.length} skipped)`
+  if (!plan.proposals.length) return `no proposals (${corrections.length} corrections, ${anomalies.length} anomalies, ${targets.length} rules, ${plan.skipped.length} skipped)`
 
   if (dry) {
     ;(o.print ?? console.log)(renderPlan(plan))
     return `ok: dry run, ${plan.proposals.length} proposals`
   }
-  const repo = o.repo ?? process.env.HARNESS_MINER_REPO ?? join(home(), ".agents", "skills")
-  const url = (o.publish ?? ((p: Plan) => publish(p, { repo })))(plan)
-  append(db, { session_id: null, event: "miner.pr", reason: url, data: { url, rules: plan.proposals.map((p) => p.rule_id), corrections: corrections.length } })
+  const corpus = o.corpus ?? defaultCorpusPath()
+  const url = (o.publish ?? ((p: Plan) => publish(p, { repo, corpus })))(plan)
+  append(db, { session_id: null, event: "miner.pr", reason: url, data: { url, rules: plan.proposals.map((p) => p.rule_id), corrections: corrections.length, anomalies: anomalies.length } })
   return `ok: ${url}`
 }
