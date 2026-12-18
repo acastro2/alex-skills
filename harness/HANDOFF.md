@@ -1,6 +1,19 @@
 # HANDOFF: harness
 
-Updated: 2026-12-18, fixed Jev timeouts, failFast breaker cascades, and prompts in `ci.gate`, `review.gate`, `wrap_up`, `miner`, and `canary`
+Updated: 2026-12-18, added anti-over-engineering guards (`workstreams.non_goals` + compaction reset nudge, `new-surface`, and `workstream-cap`)
+
+## 2026-12-18: Anti-over-engineering guards (`anti-overengineering-guards`)
+
+- **Why:** Long sessions drift across compactions, build out-of-scope features, create brand-new services or IaC stacks without asking, and fan out too many `general` workers without checking in.
+- **What changed:**
+  - `harness/src/ledger/migrations/021_workstream_nongoals.sql`: adds `non_goals TEXT` to `workstreams`.
+  - `harness/src/worktree/lifecycle.ts`, `harness/src/worktree/handoff.ts`, `harness/src/mcp/agent.ts`: `workstreamUpdate` and MCP `workstream_update` accept `nonGoals` / `non_goals`, persist it to `workstreams.non_goals`, and render `- Non-goals: ...` in `HANDOFF.live.md`.
+  - `harness/src/policies/compact.ts`, `harness/src/policies/stop.ts`: `compactState()` injects `Non-goals (do not build): ...` under the workstream objective and appends a reset warning (`HANDOFF.md` + fresh session) once the session has 10 or more `compact-state` journal rows; `finishCheck()` includes `Non-goals: ...` in the `GOAL_GAP_Q` state when set.
+  - `harness/src/policies/newsurface.ts`, `harness/src/ledger/registry.ts`, `harness/src/policies/table.ts`: `new-surface` (`tool.before`, `edit`, default `enforce`) denies writes into untracked top-level `services/<name>/`, `apps/<name>/`, `.sre/tf/<name>/`, `terraform/<name>/`, or `infra/<name>/` directories unless `question.answered` appears after the latest `prompt`.
+  - `harness/src/policies/workstreamcap.ts`, `harness/src/ledger/registry.ts`, `harness/src/policies/table.ts`: `workstream-cap` (`tool.before`, `subagent`, default `enforce`) caps new `general` / `general-purpose` spawns at 8 since the latest `prompt` or `question.answered` row (ignoring `sessionID` follow-ups and non-general agents).
+- **State:** Implemented on branch `anti-overengineering-guards` in worktree `/home/ubuntu/.worktrees/skills/anti-overengineering-guards`; not merged or applied live yet.
+- **Check:** `cd harness && bun test tests/anti-overengineering.test.ts` (12 pass, 0 fail) and `cd harness && bun test tests/smart-stop.test.ts tests/ledger.test.ts` (0 fail).
+- **Do not:** touch `~/.local/state/harness/ledger.db` during tests or probes.
 
 ## 2026-12-18: Fix Jev timeouts, failFast, and prompts in remaining gates and jobs
 

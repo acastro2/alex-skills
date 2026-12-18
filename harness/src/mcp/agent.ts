@@ -135,11 +135,12 @@ export const TOOLS: Tool[] = [
   {
     name: "workstream_update",
     description:
-      "Change your own workstream entry in the live handoff: title, objective, state, and next steps. Set the objective (one line, 200 chars max) as soon as you know it: every reply opens with it. Add steps, mark steps done by id, or reorder them. Never edit HANDOFF.live.md by hand. Returns the entry with step ids.",
+      "Change your own workstream entry in the live handoff: title, objective, non_goals, state, and next steps. Set the objective (one line, 200 chars max) as soon as you know it: every reply opens with it. Add steps, mark steps done by id, or reorder them. Never edit HANDOFF.live.md by hand. Returns the entry with step ids.",
     inputSchema: schema({
       workstream_id: { type: "string", description: "Defaults to your latest open workstream, or a new one." },
       title: { type: "string" },
       objective: { type: "string", maxLength: 200, description: "The overall objective of this workstream in one line. Every reply opens with `**Objective:** <this>. **Now:** <current step>`." },
+      non_goals: { type: "string", description: "Explicit non-goals (what not to build). Restored after compaction and shown in the live handoff." },
       state: { type: "string", description: "e.g. active, blocked, done. 'done' removes it from the live view." },
       steps: {
         type: "object",
@@ -159,6 +160,7 @@ export const TOOLS: Tool[] = [
         workstreamId: str(a, "workstream_id"),
         title: str(a, "title"),
         objective: str(a, "objective"),
+        nonGoals: str(a, "non_goals"),
         state: str(a, "state"),
         steps: s ? { add: strs(s, "add"), done: strs(s, "done"), reorder: strs(s, "reorder") } : undefined,
       })

@@ -8,6 +8,7 @@ interface WorkstreamRow {
   owner_session_id: string | null
   title: string | null
   objective: string | null
+  non_goals: string | null
   state: string | null
   updated_at: number | null
 }
@@ -16,7 +17,7 @@ interface WorkstreamRow {
 // `repo` is the main checkout path, the same value the worktrees table keeps.
 export function renderLive(db: Database, repo: string): string {
   const streams = db
-    .query("select id, owner_session_id, title, objective, state, updated_at from workstreams where repo = ? and coalesce(state, '') != 'done' order by updated_at, id")
+    .query("select id, owner_session_id, title, objective, non_goals, state, updated_at from workstreams where repo = ? and coalesce(state, '') != 'done' order by updated_at, id")
     .all(repo) as WorkstreamRow[]
 
   const out = [`# Live handoff: ${repo}`, "", "Rendered by the harness. Read only. Change your entry with the `workstream_update` tool.", ""]
@@ -25,6 +26,7 @@ export function renderLive(db: Database, repo: string): string {
   for (const w of streams) {
     out.push(`## ${w.title ?? "untitled"} (${w.id})`)
     if (w.objective) out.push(`- Objective: ${w.objective}`)
+    if (w.non_goals) out.push(`- Non-goals: ${w.non_goals}`)
     out.push(`- Owner: ${w.owner_session_id ?? "none"}`)
     out.push(`- State: ${w.state ?? "unknown"}`)
     if (w.updated_at) out.push(`- Updated: ${new Date(w.updated_at).toISOString()}`)

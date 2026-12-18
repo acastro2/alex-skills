@@ -50,6 +50,8 @@ export const RULES: Rule[] = [
   rule("spawn-acceptance", "tool.before", "worker", "3"),
   rule("spawn-lane", "tool.before", "worker", "9"), // Alex 2026-12-04: a worker spawns only on the cheap lane
   rule("round-cap", "tool.before", "worker", "9"), // Alex 2026-12-15: cap worker verify-repair loops at 3 red/partial rounds
+  rule("workstream-cap", "tool.before", "worker", "9"), // Alex 2026-12-18: cap new general subagent spawns at 8 per prompt/answered question
+  rule("new-surface", "tool.before", "newsurface", "9"), // Alex 2026-12-18: deny brand-new top-level service/app/IaC surfaces without an answered question
   rule("egress", "tool.before", "egress", "9", "advise"), // advisory only (D62)
   rule("page-port", "tool.before", "pageport", "9"), // agents never reach the page (D61)
   rule("turn-budget", "tool.before", "turnbudget", "9", "inject"), // Alex 2026-12-06: cap root-turn work calls (warn once at 80% and 100%, inject by default)
