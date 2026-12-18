@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { basename, dirname, join, relative } from "node:path"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { ulid } from "../ledger/ulid.ts"
@@ -141,7 +141,26 @@ function filesAt(cwd: string, rev: string, globs: string[]): string[] {
   return lines(gitOk(cwd, "ls-tree", "-r", "--full-tree", "--name-only", rev)).filter((f) => matchers.some((m) => m.match(f)))
 }
 
-// shortcut: the repo's verify is read from the head tree, so a worker could edit it. Upgrade: restore it from base.
+function hasBaseExecVerify(cwd: string, rev: string): boolean {
+  const r = git(cwd, "ls-tree", rev, "--", "verify")
+  return r.code === 0 && /^100755\s+blob\s+\S+\tverify$/m.test(r.out)
+}
+
+function repoVerifyAtRev(cwd: string, rev: string): string | null {
+  const pkg = git(cwd, "show", `${rev}:package.json`)
+  if (pkg.code === 0) {
+    try {
+      if (JSON.parse(pkg.out).scripts?.["harness.verify"]) return `${JSON.stringify(process.execPath)} run harness.verify`
+    } catch {
+      // not valid JSON: no verify from here
+    }
+  }
+  if (hasBaseExecVerify(cwd, rev)) return "./verify"
+  const mk = git(cwd, "show", `${rev}:Makefile`)
+  if (mk.code === 0 && /^verify:/m.test(mk.out)) return "make verify"
+  return null
+}
+
 function repoVerify(root: string): string | null {
   const pkg = join(root, "package.json")
   if (existsSync(pkg)) {
@@ -158,13 +177,94 @@ function repoVerify(root: string): string | null {
   return null
 }
 
+const SCRUB_ENV_KEYS = new Set([
+  "OPENAI_API_KEY",
+  "OPENCODE_API_KEY",
+  "EXA_API_KEY",
+  "CONTEXT7_API_KEY",
+  "GOOGLE_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "RESEND_API_KEY",
+  "DEVTO_API_KEY",
+  "OREILLY_API_TOKEN",
+  "FORGE_API_TOKEN",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+  "SSH_AUTH_SOCK",
+])
+const SCRUB_ENV_RE = /(?:^|_)(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY|ACCESS_KEY)$/i
+const KEEP_ENV_KEYS = new Set(["STARSHIP_SESSION_KEY"])
+
+function scrubEnv(src: Record<string, string | undefined>): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {}
+  for (const [k, v] of Object.entries(src)) {
+    if (KEEP_ENV_KEYS.has(k)) {
+      out[k] = v
+      continue
+    }
+    if (SCRUB_ENV_KEYS.has(k) || SCRUB_ENV_RE.test(k)) continue
+    out[k] = v
+  }
+  return out
+}
+
+const BWRAP_MASK_DIRS = [".ssh", ".aws", ".gnupg", ".config/gh", ".config/opencode/.secrets"]
+const BWRAP_MASK_FILES = [".netrc", ".claude/.credentials.json"]
+let bwrapAvailable: boolean | null = null
+
+function canBwrap(): boolean {
+  if (bwrapAvailable !== null) return bwrapAvailable
+  if (process.platform !== "linux") return (bwrapAvailable = false)
+  try {
+    bwrapAvailable =
+      Bun.spawnSync(["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "true"], {
+        stdout: "ignore",
+        stderr: "ignore",
+      }).exitCode === 0
+  } catch {
+    bwrapAvailable = false
+  }
+  return bwrapAvailable
+}
+
+function spawnArgv(command: string, cwd: string, home: string): string[] {
+  if (!canBwrap()) return ["sh", "-c", command]
+  const args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", "/tmp", "/tmp"]
+  const realCwd = realOr(cwd)
+  if (realCwd !== "/tmp" && !realCwd.startsWith("/tmp/")) args.push("--bind", realCwd, realCwd)
+  for (const rel of BWRAP_MASK_DIRS) {
+    const p = join(home, rel)
+    try {
+      if (statSync(p).isDirectory()) args.push("--tmpfs", p)
+    } catch {}
+  }
+  for (const rel of BWRAP_MASK_FILES) {
+    const p = join(home, rel)
+    try {
+      if (statSync(p).isFile()) args.push("--ro-bind", "/dev/null", p)
+    } catch {}
+  }
+  args.push("--", "sh", "-c", command)
+  return args
+}
+
 async function runCommand(command: string, cwd: string, env?: Record<string, string | undefined>): Promise<Rerun> {
   const dir = mkdtempSync(join(tmpdir(), "harness-run-"))
   const file = join(dir, "out")
   // Output goes to a file, not a pipe: a child that outlives a timeout cannot hold the read open.
   const fd = openSync(file, "w")
+  const cleanEnv = scrubEnv(env ?? process.env)
+  const home = cleanEnv.HOME || process.env.HOME || homedir()
   try {
-    const p = Bun.spawn(["sh", "-c", command], { cwd, env, stdin: "ignore", stdout: fd, stderr: fd, timeout: TIMEOUT_MS, killSignal: "SIGKILL" })
+    const p = Bun.spawn(spawnArgv(command, cwd, home), {
+      cwd,
+      env: cleanEnv,
+      stdin: "ignore",
+      stdout: fd,
+      stderr: fd,
+      timeout: TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    })
     const code = await p.exited
     const timedOut = p.signalCode === "SIGKILL"
     closeSync(fd)
@@ -384,11 +484,12 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
   try {
     gitOk(o.cwd, "worktree", "add", "--detach", wt, head)
     if (base && restore.length) gitOk(wt, "checkout", base, "--", ...restore)
+    if (base && hasBaseExecVerify(o.cwd, base) && !intended.has("verify")) gitOk(wt, "checkout", base, "--", "verify")
     for (const f of drop) rmSync(join(wt, f), { force: true })
     const binDirs = linkDeps(o.cwd, wt)
     const runEnv = binDirs.length ? { ...process.env, PATH: [...binDirs, process.env.PATH ?? ""].filter(Boolean).join(":") } : undefined
     const commands = [...o.commands]
-    const committed = repoVerify(wt)
+    const committed = base ? repoVerifyAtRev(o.cwd, base) : repoVerify(wt)
     if (committed && !commands.includes(committed)) commands.push(committed)
     // A command that names the source folder (`cd <worktree> && bun test`) must run in this copy of the recorded sha,
     // not in the live folder, which may change while it runs (seen live 2026-11-28). Longest path first.

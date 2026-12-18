@@ -220,7 +220,6 @@ export async function evaluateAutoMerge(db: Database, input: AutoMergeInput): Pr
   if (!Array.isArray(meta.files) || meta.files.length === 0) return { decision: "skip", reason: "no_files" }
   if (meta.files.length > AUTO_MERGE_MAX_FILES) return { decision: "skip", reason: "too_many_files" }
 
-  const allowDepsAndDocker = isBuilderToolsRepo(repo)
   const paths: string[] = []
   for (const entry of meta.files) {
     const p =
@@ -229,7 +228,7 @@ export async function evaluateAutoMerge(db: Database, input: AutoMergeInput): Pr
         : entry && typeof entry === "object" && typeof (entry as { path?: unknown }).path === "string"
           ? (entry as { path: string }).path
           : ""
-    if (isSensitivePath(p, { allowDepsAndDocker })) return { decision: "skip", reason: "sensitive_path" }
+    if (isSensitivePath(p)) return { decision: "skip", reason: "sensitive_path" }
     paths.push(p)
   }
 

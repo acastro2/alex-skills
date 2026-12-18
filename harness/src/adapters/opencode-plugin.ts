@@ -14,11 +14,27 @@ const HOT_RELOAD_THROTTLE_MS = 1000
 
 const ASK_PREFIX = "Ask Alex with the question tool, then retry."
 
+const SHELL_SCRUB_ENV = [
+  "OPENAI_API_KEY",
+  "OPENCODE_API_KEY",
+  "EXA_API_KEY",
+  "CONTEXT7_API_KEY",
+  "GOOGLE_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "RESEND_API_KEY",
+  "DEVTO_API_KEY",
+  "OREILLY_API_TOKEN",
+  "FORGE_API_TOKEN",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+] as const
+
 // Only the parts of the V2 plugin context this plugin uses.
 type Ctx = {
   location?: { directory?: string }
   permission: { hook: (name: "evaluate", fn: (e: any) => any) => Promise<unknown> }
   tool: { hook: (name: "execute.before" | "execute.after", fn: (e: any) => any) => Promise<unknown> }
+  shell?: { hook: (name: "create.before", fn: (e: any) => any) => Promise<unknown> }
   session: {
     hook: (name: "prompt", fn: (e: any) => any) => Promise<unknown>
     get: (input: { sessionID: string }) => Promise<any>
@@ -426,6 +442,14 @@ export default {
         if (d.context) await ctx.session.synthetic({ sessionID: e.sessionID, text: d.context })
       } catch {}
     })
+
+    if (ctx.shell?.hook) {
+      await ctx.shell.hook("create.before", async (e: any) => {
+        if (e?.env && typeof e.env === "object") {
+          for (const key of SHELL_SCRUB_ENV) delete e.env[key]
+        }
+      })
+    }
 
     void (async () => {
       try {

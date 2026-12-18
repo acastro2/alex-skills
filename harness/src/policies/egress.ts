@@ -1,5 +1,5 @@
-// tool.before for shell and web-fetch tools: advise when something secret-shaped goes to a host outside the allowlist (D62).
-// Advisory only: it never denies. The journal row is event egress.warning, which the egress view reads.
+// tool.before for shell and web-fetch tools: deny (in enforce mode) or advise when something secret-shaped goes to a host outside the allowlist.
+// The journal row is event egress.warning, which the egress view reads.
 import { mode } from "../ledger/registry.ts"
 import { parse } from "../shell/parse.ts"
 import { toolKind } from "../turn.ts"
@@ -7,7 +7,7 @@ import type { Env, Out } from "./util.ts"
 
 const RULE = "egress"
 
-const ALLOW = ["github.com", "api.github.com", "*.atlassian.net", "opencode.ai", "*.opencode.ai", "context7.com", "*.context7.com"]
+const ALLOW = ["github.com", "api.github.com", "*.atlassian.net", "*.myqlocal.com", "opencode.ai", "*.opencode.ai", "context7.com", "*.context7.com"]
 const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|::1|\[::1\]|0\.0\.0\.0|.*\.localhost)$/
 
 const NET = new Set(["curl", "wget", "http", "https", "httpie", "xh", "nc", "ncat", "netcat", "scp", "rsync"])
@@ -209,9 +209,20 @@ export function guardEgress(env: Env): Out | null {
   if (!outside.length) return null
   const kinds = secretKinds(text)
   if (!kinds.length) return null
-  if (mode(env.db, RULE) === "off") return null
+  const m = mode(env.db, RULE)
+  if (m === "off") return null
 
   const message = `Egress: this sends ${kinds.join(" and ")} to ${outside.join(", ")}. Check it is meant to leave the machine.`
+  if (m === "enforce") {
+    return {
+      decision: { outcome: "deny", message, ruleId: RULE },
+      event: "egress.warning",
+      ruleId: RULE,
+      outcome: "deny",
+      reason: message,
+      data: { hosts: outside, kinds },
+    }
+  }
   return {
     decision: { outcome: "allow", context: message, ruleId: RULE },
     event: "egress.warning",

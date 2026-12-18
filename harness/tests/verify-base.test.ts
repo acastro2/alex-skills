@@ -1,7 +1,7 @@
 // Default base resolution for verify (origin/main -> origin/HEAD -> null) and the read-only wrapups MCP tool.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { openLedger } from "../src/ledger/db.ts"
 import { append, upsertSession } from "../src/ledger/journal.ts"
@@ -9,6 +9,7 @@ import { TOOLS } from "../src/mcp/agent.ts"
 import { recordWorker } from "../src/policies/worker.ts"
 import type { Bundle } from "../src/proof/bundle.ts"
 import { runVerify } from "../src/proof/run-verify.ts"
+import { TEST_GLOBS, verify } from "../src/proof/verify.ts"
 
 const TMP_ROOT = "/tmp/opencode"
 let dir: string
@@ -115,6 +116,85 @@ describe("verify default base resolution", () => {
     expect(b.did.diff_stat).toBe("")
     expect(b.did.tests_changed).toEqual([])
     expect(b.did.test_hashes).toEqual({})
+  })
+})
+
+// Rules (Alex, 2026-12-18): the repo's ./verify comes from base, never from a worker's head. The re-run starts
+// without the host's secret env vars, and on Linux with bwrap it cannot read the host's secret directories.
+describe("verify trust boundary", () => {
+  const ver = (repo: string, o: { commands: string[]; baseSha: string }) =>
+    verify(db, { session: "s_vb", cwd: repo, testGlobs: TEST_GLOBS, ...o })
+
+  function commitFiles(repo: string, files: Record<string, string>, exec: string[] = []): string {
+    for (const [f, text] of Object.entries(files)) writeFileSync(join(repo, f), text, { mode: exec.includes(f) ? 0o755 : 0o644 })
+    for (const f of exec) chmodSync(join(repo, f), 0o755)
+    g(repo, "add", "-A")
+    g(repo, "commit", "-q", "-m", "c")
+    return g(repo, "rev-parse", "HEAD")
+  }
+
+  test("Given a head that weakens ./verify to exit 0 and breaks code.txt, when verify runs, then base's ./verify runs and the verdict is red", async () => {
+    const repo = initRepo("repo-base-verify")
+    const base = commitFiles(repo, { "code.txt": "right\n", verify: "#!/bin/sh\ngrep -q right code.txt\n" }, ["verify"])
+    commitFiles(repo, { "code.txt": "wrong\n", verify: "#!/bin/sh\nexit 0\n" }, ["verify"])
+
+    const b = await ver(repo, { commands: ["test -f code.txt"], baseSha: base })
+    expect(b.verdict).toBe("red")
+    expect(b.verified.reruns.find((r) => r.command === "./verify")?.exit).not.toBe(0)
+  })
+
+  test("Given a ./verify that exists only in head, when verify runs with a base, then it is not executed", async () => {
+    const repo = initRepo("repo-head-only-verify")
+    const base = commitFiles(repo, { "code.txt": "right\n" })
+    commitFiles(repo, { verify: "#!/bin/sh\nexit 1\n" }, ["verify"])
+
+    const b = await ver(repo, { commands: ["test -f code.txt"], baseSha: base })
+    expect(b.verified.reruns.map((r) => r.command)).toEqual(["test -f code.txt"])
+    expect(b.verdict).not.toBe("red")
+  })
+
+  test("Given secret env vars in the host process, when verify runs a command, then the command sees none of them but keeps PATH", async () => {
+    const repo = initRepo("repo-env-scrub")
+    const base = commitFiles(repo, { "code.txt": "right\n" })
+    commitFiles(repo, { "code.txt": "right again\n" })
+    const secrets = { EXA_API_KEY: "secret1", OPENAI_API_KEY: "secret2", OPENCODE_API_KEY: "secret3" }
+    const prev = Object.fromEntries(Object.keys(secrets).map((k) => [k, process.env[k]]))
+    Object.assign(process.env, secrets)
+    try {
+      const cmd = 'test -f code.txt && test -z "$EXA_API_KEY" && test -z "$OPENAI_API_KEY" && test -z "$OPENCODE_API_KEY" && test -n "$PATH"'
+      const b = await ver(repo, { commands: [cmd], baseSha: base })
+      expect(b.verified.reruns[0]).toMatchObject({ exit: 0 })
+      expect(b.verdict).toBe("green")
+    } finally {
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+    }
+  })
+
+  const bwrapWorks = process.platform === "linux" && Bun.spawnSync(["bwrap", "--ro-bind", "/", "/", "true"]).exitCode === 0
+  test.skipIf(!bwrapWorks)("Given secret files under the host HOME, when verify runs a command, then it cannot read ~/.ssh or ~/.config/opencode/.secrets", async () => {
+    const repo = initRepo("repo-bwrap")
+    const base = commitFiles(repo, { "code.txt": "right\n" })
+    commitFiles(repo, { "code.txt": "right again\n" })
+    const home = join(dir, "fake-home")
+    const probes = [join(home, ".ssh", "id_probe"), join(home, ".config", "opencode", ".secrets", "probe")]
+    for (const p of probes) {
+      mkdirSync(dirname(p), { recursive: true })
+      writeFileSync(p, "host secret\n")
+    }
+    const prevHome = process.env.HOME
+    process.env.HOME = home
+    try {
+      const cmd = `test -f code.txt && ${probes.map((p) => `test ! -e '${p}'`).join(" && ")}`
+      const b = await ver(repo, { commands: [cmd], baseSha: base })
+      expect(b.verified.reruns[0]).toMatchObject({ exit: 0 })
+      expect(b.verdict).toBe("green")
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME
+      else process.env.HOME = prevHome
+    }
   })
 })
 

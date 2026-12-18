@@ -1,6 +1,21 @@
 # HANDOFF: harness
 
-Updated: 2026-12-18, fixed Jev timeouts, circuit-breaker cascades, and miscalibrated prompts in `deploy.gate` and `auto-merge`
+Updated: 2026-12-18, security hardening (`best-practices-hardening`) implemented in worktree
+
+## 2026-12-18: Best-practices security hardening (`best-practices-hardening`)
+
+- **Why:** Close four harness trust-boundary gaps (auto-merge on deps/Dockerfiles, advisory-only egress, leaked secret env vars in OpenCode shells, and head-controlled `./verify` or host secrets during `verify`).
+- **What changed:**
+  1. `harness/src/worktree/auto-merge.ts`: `evaluateAutoMerge()` now calls `isSensitivePath(p)` without `allowDepsAndDocker`, so dependency manifests, lockfiles, and Dockerfiles always require a human tap on every repo (`bt-*` and `builder-hub` included).
+  2. `harness/src/ledger/registry.ts` and `harness/src/policies/egress.ts`: `egress` defaults to `enforce`, adds `*.myqlocal.com` to `ALLOW`, denies secret-shaped egress to unlisted hosts in `enforce` mode, and keeps `advise` mode warning in context and journal.
+  3. `harness/src/adapters/opencode-plugin.ts`: registers `ctx.shell.hook("create.before")` when present to delete 12 leaked API/cloud secret env vars from `e.env` while keeping `PATH`, `HOME`, `STARSHIP_SESSION_KEY`, `REX_AGENT_RESTORE_SHELL_TOKEN`, and `SSH_AUTH_SOCK`.
+  4. `harness/src/proof/verify.ts`: detects `repoVerify` from `base` when `base` exists, restores executable `verify` from `base` unless listed in `testsIntended`, scrubs secret env vars and `SSH_AUTH_SOCK` from `runCommand`, and wraps `runCommand` in `bwrap` on Linux (masking `.ssh`, `.aws`, `.gnupg`, `.config/gh`, `.config/opencode/.secrets`, `.netrc`, and `.claude/.credentials.json`).
+  5. Repo guardrails: added `.github/CODEOWNERS` and `REVIEW.md`.
+- **State:** Implemented on branch `best-practices-hardening` in `/home/ubuntu/.worktrees/skills/best-practices-hardening`; not merged or applied live yet.
+- **Check:**
+  - `cd harness && bun test tests/auto-merge.test.ts tests/sec-l09-serve.test.ts tests/sec-l05-adapters.test.ts tests/opencode-guard.test.ts tests/verify-base.test.ts tests/proof.test.ts tests/verify-infra.test.ts tests/verify-new-tests.test.ts tests/verify-docs-only.test.ts` (expect 0 fail).
+  - `rg -n '@acastro2' .github/CODEOWNERS && rg -n 'file:line' REVIEW.md && python3 ~/.agents/skills/alex-voice/scripts/voice_check.py REVIEW.md --register docs` (expect exit 0, no BLOCKER).
+- **Do not:** touch `~/.local/state/harness/ledger.db` during tests, or re-enable `allowDepsAndDocker` for `bt-*` repos.
 
 ## 2026-12-18: Fix Jev timeouts and prompts in deploy.gate and auto-merge
 

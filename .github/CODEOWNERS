@@ -1,0 +1,6 @@
+# Repository code owners (2026-12-18, Alex).
+# Sensitive paths require an explicit review from @acastro2.
+* @acastro2
+/.github/ @acastro2
+/harness/ @acastro2
+/scripts/ @acastro2
