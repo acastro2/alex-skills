@@ -10,6 +10,7 @@ import { guardContextCeiling } from "./contextceiling.ts"
 import { guardEgress } from "./egress.ts"
 import { guardExecute, guardPath, guardShell } from "./guard.ts"
 import { guardMcp } from "./mcp.ts"
+import { guardNewSurface } from "./newsurface.ts"
 import { guardPagePort } from "./pageport.ts"
 import { guardPoll } from "./poll.ts"
 import { guardPrBody } from "./prbody.ts"
@@ -18,6 +19,7 @@ import { guardSpawn } from "./spawn.ts"
 import { guardTurnBudget } from "./turnbudget.ts"
 import { hit, type Env, type Out } from "./util.ts"
 import { guardPush, recordWorker } from "./worker.ts"
+import { guardWorkstreamCap } from "./workstreamcap.ts"
 import { guardWorktree } from "./worktree.ts"
 
 export { STOP_CHECKS } from "./stop.ts"
@@ -69,7 +71,9 @@ function guardPrStack(env: Env): Out | null {
 export const GUARDS: Guard[] = [
   { name: "shell", kinds: ["shell"], rules: ["recursive-delete", "merge-in-shell", "github-delete", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "local-iac", "long-wait", "opaque-exec"], run: guardShell },
   { name: "path", kinds: ["edit"], rules: ["ledger-write", "harness-config-write"], run: guardPath },
+  { name: "new-surface", kinds: ["edit"], rules: ["new-surface"], run: guardNewSurface },
   { name: "spawn", kinds: ["subagent"], rules: ["spawn-model", "spawn-lane", "spawn-acceptance"], run: spawn },
+  { name: "workstream-cap", kinds: ["subagent"], rules: ["workstream-cap"], run: guardWorkstreamCap },
   { name: "round-cap", kinds: ["subagent"], rules: ["round-cap"], run: guardRoundCap },
   { name: "mcp", kinds: ["harness"], rules: ["mcp-session"], run: guardMcp },
   { name: "page-port", kinds: ["shell", "browse", "fetch"], rules: ["page-port"], run: guardPagePort },

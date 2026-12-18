@@ -295,17 +295,18 @@ async function finishCheck(c: StopCtx): Promise<Check | null> {
       c.env.turn,
     )?.prompt_text ?? ""
   ).trim()
-  const objective = (
-    q1<{ objective: string | null }>(
-      c.env.db,
-      "select objective from workstreams where owner_session_id = ? and coalesce(state, '') != 'done' and objective is not null and trim(objective) != '' order by updated_at desc, id desc limit 1",
-      c.env.ev.session,
-    )?.objective ?? ""
-  ).trim()
-  const hasGoalContext = Boolean(objective || turnPrompt)
+  const ws = q1<{ objective: string | null; non_goals: string | null }>(
+    c.env.db,
+    "select objective, non_goals from workstreams where owner_session_id = ? and coalesce(state, '') != 'done' order by updated_at desc, id desc limit 1",
+    c.env.ev.session,
+  )
+  const objective = (ws?.objective ?? "").trim()
+  const nonGoals = (ws?.non_goals ?? "").trim()
+  const hasGoalContext = Boolean(objective || nonGoals || turnPrompt)
   const state = hasGoalContext
     ? [
         ...(objective ? [`Workstream objective: ${objective.slice(0, 400)}`] : []),
+        ...(nonGoals ? [`Non-goals: ${nonGoals.slice(0, 400)}`] : []),
         ...(turnPrompt ? [`User request: ${turnPrompt.slice(0, 500)}`] : []),
         `Agent reply:\n${replyTail}`,
       ].join("\n\n")

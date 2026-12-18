@@ -221,6 +221,7 @@ export interface WorkstreamUpdate {
   workstreamId?: string
   title?: string
   objective?: string
+  nonGoals?: string
   state?: string
   steps?: { add?: string[]; done?: string[]; reorder?: string[] }
 }
@@ -237,6 +238,7 @@ function cleanObjective(o: string | undefined): string | undefined {
 
 export function workstreamUpdate(db: Database, a: WorkstreamUpdate) {
   const objective = cleanObjective(a.objective)
+  const nonGoals = a.nonGoals === undefined ? undefined : a.nonGoals.trim() || null
   const id = db.transaction(() => {
     touch(db, a.session)
     const now = Date.now()
@@ -267,6 +269,7 @@ export function workstreamUpdate(db: Database, a: WorkstreamUpdate) {
     }
     if (a.title !== undefined) db.query("update workstreams set title = ? where id = ?").run(a.title, ws)
     if (objective !== undefined) db.query("update workstreams set objective = ? where id = ?").run(objective, ws)
+    if (nonGoals !== undefined) db.query("update workstreams set non_goals = ? where id = ?").run(nonGoals, ws)
     if (a.state !== undefined) db.query("update workstreams set state = ? where id = ?").run(a.state, ws)
 
     const own = new Set((db.query("select id from workstream_steps where workstream_id = ?").all(ws) as { id: string }[]).map((r) => r.id))
@@ -289,20 +292,21 @@ export function workstreamUpdate(db: Database, a: WorkstreamUpdate) {
       ;[...new Set(a.steps.reorder), ...rest].forEach((s, i) => db.query("update workstream_steps set position = ? where id = ?").run(i + 1, s))
     }
     db.query("update workstreams set updated_at = ? where id = ?").run(now, ws)
-    append(db, { session_id: a.session, event: "workstream.updated", data: { workstream_id: ws, title: a.title, objective, state: a.state, steps: a.steps } })
+    append(db, { session_id: a.session, event: "workstream.updated", data: { workstream_id: ws, title: a.title, objective, nonGoals, state: a.state, steps: a.steps } })
     return ws!
   }).immediate()
 
-  const row = db.query("select id, title, objective, state, repo from workstreams where id = ?").get(id) as {
+  const row = db.query("select id, title, objective, non_goals, state, repo from workstreams where id = ?").get(id) as {
     id: string
     title: string | null
     objective: string | null
+    non_goals: string | null
     state: string | null
     repo: string | null
   }
   if (row.repo) writeLive(db, row.repo)
   const steps = db.query("select id, position, text, state from workstream_steps where workstream_id = ? order by position, id").all(id)
-  return { id: row.id, title: row.title, objective: row.objective, state: row.state, steps }
+  return { id: row.id, title: row.title, objective: row.objective, nonGoals: row.non_goals, state: row.state, steps }
 }
 
 export function closeSessionWorkstreams(db: Database, session: string): string[] {

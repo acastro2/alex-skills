@@ -6,6 +6,7 @@ import { latestTodos, q1, shortArg, type Env } from "./util.ts"
 
 const RULE = "compact-state"
 const CAP = 1500
+const COMPACT_RESET_AT = 10
 
 export const isCompact = (env: Env): boolean => env.ev.event === "session.start" && (env.ev.source ?? env.ev.input?.source) === "compact"
 
@@ -22,14 +23,15 @@ export function compactState(env: Env): { text: string; ruleId: string } | null 
     for (const t of todos.slice(0, 12)) lines.push(`- [${t.status || "pending"}] ${clip(t.content, 120)}`)
   }
 
-  const ws = q1<{ id: string; title: string | null; state: string | null }>(
+  const ws = q1<{ id: string; title: string | null; state: string | null; non_goals: string | null }>(
     db,
-    "select id, title, state from workstreams where owner_session_id = ? and coalesce(state, '') != 'done' order by updated_at desc, id desc limit 1",
+    "select id, title, state, non_goals from workstreams where owner_session_id = ? and coalesce(state, '') != 'done' order by updated_at desc, id desc limit 1",
     ev.session,
   )
   if (ws) {
     lines.push(`Workstream: ${clip(ws.title ?? ws.id, 100)} (${ws.state ?? "active"})`)
     lines.push(objectiveLine(db, ev.session)!)
+    if (ws.non_goals?.trim()) lines.push(`Non-goals (do not build): ${clip(ws.non_goals.trim(), 300)}`)
     const steps = db
       .query("select text from workstream_steps where workstream_id = ? and coalesce(state, '') != 'done' order by position, id limit 5")
       .all(ws.id) as { text: string }[]
@@ -49,6 +51,11 @@ export function compactState(env: Env): { text: string; ruleId: string } | null 
   if (procs.length) {
     lines.push("Running processes you own:")
     for (const p of procs) lines.push(`- pid ${p.pid}${p.port ? ` port ${p.port}` : ""}: ${shortArg(p.command ?? "", 80)}`)
+  }
+
+  const compactions = q1<{ c: number }>(db, "select count(*) as c from journal where session_id = ? and rule_id = ?", ev.session, RULE)?.c ?? 0
+  if (compactions >= COMPACT_RESET_AT) {
+    lines.push(`Warning: this session has compacted ${compactions} times. Update HANDOFF.md and start a fresh session instead of continuing here.`)
   }
 
   if (!lines.length) return null
