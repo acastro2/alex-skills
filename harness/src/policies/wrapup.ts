@@ -20,7 +20,7 @@ const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 const ULID_TIME_PREFIX = /^[0-9A-HJKMNP-TV-Z]{10}/
 const REAL_WORK_SHELL = /\bgit\s+(?:-C\s+\S+\s+)?push\b|\bgh\s+pr\s+(?:create|merge)\b|harness_apply|\btofu\s+apply\b/
 const REAL_WORK_TOOL = /^(?:mcp:harness:)?(?:harness_apply|approve_command|verify)$/
-const OUTCOME_TIMEOUT_MS = 3000
+const OUTCOME_TIMEOUT_MS = 10_000
 const OUTCOME_REFUSE_AT = 0.2
 const OUTCOME_Q =
   "Does this proof show the outcome the user asked for, live in production and observed there (the deployed service, the applied change, the merged and live config, checked with a real call, a log of the user's own request, or the user's confirmation)? For a repo that has no production server, such as a skills, docs or local-tooling repo, production means: merged to the default branch on the remote, pulled into the live checkout the tools read (same commit as origin), and the changed thing run from that live checkout. Answer no if the work is only local, only in a branch or an open PR, only in dev, merged but not in the live checkout, or the proof only reads code, config or resource state. A service that deploys somewhere is never a no-production-server repo."
@@ -37,9 +37,9 @@ const DOCS_MISSING_MSG =
 const VERIFIER_MISSING_MSG =
   "Verifier gate: a worker returned a green verdict in this session without a `verifier` subagent spawned after it. Spawn the `verifier` agent with the OBJECTIVE, ACCEPTANCE, and worktree path, or pass `no_verifier_reason` for an L1 trivial change."
 const DOCS_PEOPLE_Q =
-  "Would a busy engineer reading only this doc learn what changed and why within the first lines, in short plain sentences, with a diagram where structure matters, and no stale or contradictory text?"
+  "Does `docs_diff` clearly explain what changed and why in plain, concise language without stale or contradictory text? A clear changelog, README, or HANDOFF update that states what changed and why does not need a diagram (answer near 1). Vague, filler, or contradictory doc edits answer near 0."
 const DOCS_AGENTS_Q =
-  "Could an agent with no memory act on this doc alone: exact file paths and commands, current state and rules that must hold, how to verify, what not to do, and links to the code?"
+  "Does `docs_diff` give an agent with no prior context concrete, actionable facts for the change (such as exact file paths, current branch/live state, or verification commands)? A focused changelog or HANDOFF entry with exact paths, state, and a check command does not need every doc element at once (answer near 1). Missing paths/commands or hand-wavy summaries answer near 0."
 const DOCS_COVERS_Q = "Does the doc diff describe the shipped change in the summary?"
 const NO_DOCS_Q =
   "Is it true that this work changed nothing a doc describes (no behavior, rule, interface, command, or process change)?"
@@ -682,7 +682,7 @@ export async function wrapUp(
       ...(verifiedDocs.length > 0 ? { docs_diff: docsDiff } : { no_docs_reason: noDocsReason }),
     }),
     // The doc diff is up to 6000 chars; the default 1500-char state cut would hide most of it (2026-12-05).
-    { timeoutMs: OUTCOME_TIMEOUT_MS, failFast: true, maxState: 7000 },
+    { timeoutMs: OUTCOME_TIMEOUT_MS, failFast: false, maxState: 7000 },
   )
 
   let docsScores: Record<string, number> | null = null

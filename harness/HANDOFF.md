@@ -1,6 +1,16 @@
 # HANDOFF: harness
 
-Updated: 2026-12-18, targeted harness hardening (`best-practices-hardening`) ready in PR #104
+Updated: 2026-12-18, fixed Jev timeouts, failFast breaker cascades, and prompts in `ci.gate`, `review.gate`, `wrap_up`, `miner`, and `canary`
+
+## 2026-12-18: Fix Jev timeouts, failFast, and prompts in remaining gates and jobs
+
+- **Why:** `ci.gate`, `review.gate`, `wrap_up`, `miner`, and `canary` still used the 3 s timeout and/or `failFast: true`, causing timeouts and shared circuit-breaker cascades. `ci.gate`, `review.gate`, and `wrap_up` docs checks also used broad or compound prompts that penalized clean PRs and concise HANDOFF/changelog updates.
+- **What changed:**
+  - `harness/src/worktree/command.ts`: raised `CI_JUDGE_TIMEOUT_MS` to `10_000`, set `failFast: false` for all `evalGateBand` calls (keeping `maxState: DEPLOY_MAX_STATE_CHARS` on `deploy.gate`), and sharpened `CI_MATTERS_Q`, `CI_FACTORS` (`covers`, `flaky`, `prod`), `REVIEW_RISK_Q`, and `REVIEW_FACTORS` (`ci`, `incomplete`, `drift`, `secret`) to reference exact `state` fields (`title`, `files`, `failing`, `pending`, `passing`, `workflows`, `no_checks_ran`, `ci_unknown`) and anchor clean/unrelated cases near 0.
+  - `harness/src/policies/wrapup.ts`: raised `OUTCOME_TIMEOUT_MS` to `10_000`, passed `failFast: false` (keeping `maxState: 7000`) to `judge(...)`, and simplified `DOCS_PEOPLE_Q` and `DOCS_AGENTS_Q` to score `docs_diff` without penalizing concise HANDOFF/changelog entries.
+  - `harness/src/jobs/miner.ts` and `harness/src/jobs/canary.ts`: added optional `opts` to `Judge`, defined `MINER_JUDGE_TIMEOUT_MS = 10_000` and `CANARY_JUDGE_TIMEOUT_MS = 10_000`, and passed `{ timeoutMs, failFast: false }` to `judge(...)` in `collect()` and `runCanary()`.
+- **State:** Implemented on branch `fix-jev-remaining-gates` in worktree `/home/ubuntu/.worktrees/skills/fix-jev-remaining-gates`; not yet merged or applied live.
+- **Check:** `cd harness && bun test tests/approval-gates.test.ts tests/merge-ci-gate.test.ts tests/gate-report.test.ts tests/deploy-auto.test.ts` and `cd harness && bun test tests/wrap-up.test.ts tests/sec-l08-jobs.test.ts`.
 
 ## 2026-12-18: Targeted harness hardening (`best-practices-hardening`)
 
