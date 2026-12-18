@@ -2,7 +2,7 @@
 // journal, and a tool.after whose output names no port does not spawn `ss`. Both are what keeps tool.after and
 // prompt under the 200 ms budget on a 25k-row session with 22 workers (measured 2026-11-30).
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import type { Database } from "bun:sqlite"
+import { Database } from "bun:sqlite"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -49,13 +49,27 @@ test("append stores the worker's last activity and staleWorkers reads it back", 
 
 test("an old ledger gains the columns and backfills them on the first read", () => {
   const at = Date.now() - 20 * MIN
-  append(db, { session_id: "child", time: at, event: "tool.before", data: { tool: "shell", arg: "ls" } })
-  // Rewind the ledger to the state before migration 004: no columns, version 3, the row still null.
-  db.exec("drop index if exists workers_session")
-  db.exec("alter table workers drop column last_active_at")
-  db.exec("alter table workers drop column last_active_event")
-  db.query("update schema_meta set value = '3' where key = 'schema_version'").run()
+  // Build a fresh v3 ledger (migrations 001-003 only) so openLedger() runs 004..latest cleanly.
   db.close()
+  for (const suffix of ["", "-wal", "-shm"]) rmSync(join(dir, `ledger.db${suffix}`), { force: true })
+  const migDir = join(import.meta.dir, "..", "src", "ledger", "migrations")
+  const old = new Database(join(dir, "ledger.db"), { create: true })
+  for (const f of ["001_init.sql", "002_workstream_objective.sql", "003_hot_indexes.sql"]) {
+    old.exec(readFileSync(join(migDir, f), "utf8"))
+  }
+  old.query("insert or replace into schema_meta(key, value) values('schema_version', '3')").run()
+  old.query("insert into sessions(id, tool, started_at) values(?, ?, ?)").run("parent", "claude", at - 20 * MIN)
+  old.query("insert into sessions(id, tool, parent_session_id, started_at) values(?, ?, ?, ?)").run("child", "claude", "parent", at - 20 * MIN)
+  old.query("insert into workers(id, parent_session_id, worker_session_id, last_activity) values(?,?,?,?)").run(ulid(at - 20 * MIN), "parent", "child", null)
+  old.query("insert into journal(time, session_id, event, data_json, prev_hash, row_hash) values(?,?,?,?,?,?)").run(
+    at,
+    "child",
+    "tool.before",
+    JSON.stringify({ tool: "shell", arg: "ls" }),
+    "0".repeat(64),
+    "1".repeat(64),
+  )
+  old.close()
   db = openLedger()
   const cols = (db.query("pragma table_info(workers)").all() as { name: string }[]).map((c) => c.name)
   expect(cols).toContain("last_active_at")
