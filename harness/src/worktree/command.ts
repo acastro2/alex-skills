@@ -774,6 +774,7 @@ const DEPLOY_MAX_BODY_CHARS = 1500
 const DEPLOY_MAX_DIFF_RESOURCES = 50
 const DEPLOY_MAX_STATE_CHARS = 29_999
 const CI_JUDGE_TIMEOUT_MS = 3000
+const DEPLOY_JUDGE_TIMEOUT_MS = 10_000
 const CI_REFUSE_P = 0.8
 const CI_UNRELATED_P = 0.2
 
@@ -789,22 +790,27 @@ const CI_FACTORS: Record<string, GateFactor> = {
   prod: { label: "gates prod", question: noul("Does a failing or running check gate a production plan or deploy?") },
 }
 const DEPLOY_RISK_Q = noul(
-  "Does this deployment plan create, change or destroy something the PR or PRs (title/prs, pr_details body and file_changes, removed_resources, added_resources, and changed files) do not explain, so approving risks prod? A planned destroy is explained when its resource address (last two parts, e.g. aws_iam_role_policy.foo) or enclosing module matches removed_resources, or when a PR body in pr_details names it.",
+  "Compare `plan` and `plan_summary` against `title`, `prs`, `files`, `added_resources`, `removed_resources`, and `pr_details`. Does `plan` contain an unexplained resource destroy/replace or an unrelated infrastructure change that the PRs do not account for? An in-place update, addition, or module version bump (including its expected sub-resources such as alarms, policies, or task definitions) on a module or `.tf` file changed in `files` or described in `title`/`pr_details` is explained (answer near 0).",
 )
 const DEPLOY_FACTORS: Record<string, GateFactor> = {
   destroy: {
     label: "unexplained destroy/replace",
     question: noul(
-      "Does the plan destroy or replace a resource whose address (last two parts) or module is NOT in removed_resources and NOT named as removed/replaced in pr_details body or PR title?",
+      "Does `plan` or `plan_summary` destroy or replace a resource (`will be destroyed`, `must be replaced`, or non-zero `to destroy`) that is unexplained by `removed_resources`, `title`, or `pr_details`? When `plan_summary` says `0 to destroy` and `plan` has no `must be replaced`, answer near 0.",
     ),
   },
   scope: {
     label: "outside the PR",
     question: noul(
-      "Does the plan touch resources outside what the PR title, pr_details (body and file_changes), removed_resources, added_resources, and changed files describe?",
+      "Does `plan` touch a different service or unrelated subsystem than what `title`, `prs`, `files`, and `pr_details` describe? Terraform resources in modules or `.tf` files listed in `files` are in scope (answer near 0).",
     ),
   },
-  data: { label: "prod data store", question: noul("Does the plan change a data store (database, bucket, queue, table) in production?") },
+  data: {
+    label: "prod data store",
+    question: noul(
+      "Does `plan` destroy, replace, or change encryption/deletion/schema settings on a stateful data store (RDS, DynamoDB, S3 bucket, SQS queue, KMS key)?",
+    ),
+  },
 }
 const REVIEW_RISK_Q = noul(
   "Is there a concrete reason not to approve this PR now (failing CI that covers it, incomplete or partial work missing expected pieces, changes outside what the title says, secrets or credentials in the changed files)?",
@@ -995,8 +1001,8 @@ async function evalGateBand(
   const scored: Array<[string, number]> = []
   try {
     const res = await runJudge(qs, state, {
-      timeoutMs: CI_JUDGE_TIMEOUT_MS,
-      failFast: true,
+      timeoutMs: event === "deploy.gate" ? DEPLOY_JUDGE_TIMEOUT_MS : CI_JUDGE_TIMEOUT_MS,
+      failFast: event !== "deploy.gate",
       ...(event === "deploy.gate" ? { maxState: DEPLOY_MAX_STATE_CHARS } : {}),
     })
     const ans = res.matters
