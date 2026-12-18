@@ -916,6 +916,19 @@ function formatCheckNames(names: string[], max = CI_MAX_NAMES): string {
   return `${names.slice(0, max).join(", ")}, +${names.length - max} more`
 }
 
+function formatCiCounts(failing: string[], pending: string[]): string {
+  const parts: string[] = []
+  if (failing.length > 0) parts.push(`${failing.length} failed`)
+  if (pending.length > 0) parts.push(`${pending.length} running`)
+  return `${parts.join(", ")} (${formatCheckNames([...failing, ...pending])})`
+}
+
+function formatCiStatusLine(failing: string[], pending: string[], none: boolean): string {
+  if (failing.length > 0) return `🔴 CI: ${formatCiCounts(failing, pending)}`
+  if (pending.length > 0) return `🔵 CI: ${formatCiCounts([], pending)}`
+  return none ? "🟡 CI: no checks ran" : "🟢 CI: OK"
+}
+
 function safeRunGh(repo: string | null, args: string[], run: Gh): { code: number; stdout: string; stderr: string } {
   try {
     return repo ? runGhForRepo(repo, args, run).r : run(args)
@@ -1164,8 +1177,7 @@ async function checkMergeCi(
     recordGate(db, session, "ci.gate", "refuse", { pr, repo, failing, pending, none, p: null, red: true }, msg)
     return { kind: "refuse", message: msg }
   }
-  const ciSummary = allNames.length > 0 ? `${allNames.length} red/running (${formatCheckNames(allNames)})` : "no checks ran"
-  const ciStatusLine = allNames.length > 0 ? `🔴 CI: ${ciSummary}` : "🟡 CI: no checks ran"
+  const ciStatusLine = formatCiStatusLine(failing, pending, none)
   const meta = parsePrMeta(safeRunGh(repo, ["pr", "view", prTarget, ...repoFlags, "--json", "title,files"], run))
   if (!meta) {
     recordGate(db, session, "ci.gate", "unsure", { pr, repo, failing, pending, none, p: null, unknown: true })
@@ -1850,14 +1862,7 @@ async function checkPrApproval(
   const pending = summary?.pending ?? []
   const none = summary?.none ?? false
   const allNames = [...failing, ...pending]
-  const ciStatusLine =
-    checks === null
-      ? "🟡 CI: state unknown"
-      : allNames.length > 0
-        ? `🔴 CI: ${allNames.length} red/running (${formatCheckNames(allNames)})`
-        : none
-          ? "🟡 CI: no checks ran"
-          : "🟢 CI: OK"
+  const ciStatusLine = checks === null ? "🟡 CI: state unknown" : formatCiStatusLine(failing, pending, none)
   if (failing.length > 0) {
     const msg = redCiMessage(pr, failing)
     recordGate(db, session, "review.gate", "refuse", { pr, repo: resolved.repo, failing, pending, none, p: null, red: true }, msg)
@@ -1868,7 +1873,7 @@ async function checkPrApproval(
     return { kind: "warn", statusLines: [ciStatusLine, "🟡 JEV: unsure (n/a)"] }
   }
 
-  const ciPart = checks === null ? "CI unknown" : allNames.length > 0 ? `CI ${allNames.length} red/running (${formatCheckNames(allNames)})` : none ? "no checks ran" : "CI green"
+  const ciPart = checks === null ? "CI unknown" : allNames.length > 0 ? `CI ${formatCiCounts(failing, pending)}` : none ? "no checks ran" : "CI green"
   const reviewSummary = `${ciPart}, ${meta.files.length} files`
   const state = JSON.stringify({
     title: meta.title,
