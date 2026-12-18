@@ -232,7 +232,7 @@ test("pending checks + Jev 0.1 proceeds to question with 'unrelated', caps names
   expect(out.needs_question).toBe(true)
   const q = out.questions![0]!.question
   expect(q.split("\n")[0]).toBe("🔀 WHAT: Merge o/r#1095 (SQUASH)")
-  expect(q).toContain("🔴 CI: 6 red/running")
+  expect(q).toContain("🔵 CI: 6 running")
   expect(q).toContain("c1")
   expect(q).toContain("c5")
   expect(q).not.toContain("c6-overflow")
@@ -323,7 +323,7 @@ test("pending check + mid Jev (0.5) warns with score; gh error falls back to CI 
   expect(midOut.needs_question).toBe(true)
   const midQ = midOut.questions![0]!.question
   expect(midQ.split("\n")[0]).toBe("🔀 WHAT: Merge o/r#77 (MERGE COMMIT)")
-  expect(midQ).toContain("🔴 CI: 1 red/running (e2e)")
+  expect(midQ).toContain("🔵 CI: 1 running (e2e)")
   expect(midQ).toContain("🟡 JEV: unsure — check before you tap Yes (0.50)")
 
   // 2. gh pr checks error -> CI state unknown (unsure path), never crashes, Jev not called.
