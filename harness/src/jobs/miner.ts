@@ -1,6 +1,6 @@
 // Correction miner (D57), weekly job (D69). Reads the last 7 days of the journal, finds the moments Alex
 // pushed back on a rule or a root session hit anomaly thresholds, verifies proposals offline, and opens ONE draft PR.
-import type { Database } from "bun:sqlite"
+import { Database } from "bun:sqlite"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
@@ -261,13 +261,17 @@ function hasWorkstreamSpawn(dataJson: string | null): boolean {
   }
 }
 
-function defaultSessionCost(sessionId: string): number | null {
+function defaultSessionCost(sessionId: string, onUnavailable?: (dbPath: string) => void): number | null {
+  const dbPath = process.env.HARNESS_OPENCODE_DB ?? defaultOpenCodeDbPath()
+  if (!existsSync(dbPath)) {
+    onUnavailable?.(dbPath)
+    return null
+  }
   try {
-    const dbPath = process.env.HARNESS_OPENCODE_DB ?? defaultOpenCodeDbPath()
-    if (!existsSync(dbPath)) return null
     const tree = readSessionTreeCost(sessionId, dbPath)
     return tree ? tree.total_usd : null
   } catch {
+    onUnavailable?.(dbPath)
     return null
   }
 }
@@ -302,7 +306,39 @@ export function collectAnomalies(
     if (r.rule_id) st.rules.set(r.rule_id, (st.rules.get(r.rule_id) ?? 0) + 1)
   }
 
-  const sessionCost = opts?.sessionCost ?? defaultSessionCost
+  let loggedDbUnavailable = false
+  const onDbUnavailable = (dbPath: string) => {
+    if (loggedDbUnavailable) return
+    loggedDbUnavailable = true
+    append(db, { session_id: null, event: "job.note", reason: "opencode-db-unavailable", data: { job: "correction-miner", dbPath } })
+  }
+
+  let sessionCost: (sessionId: string) => number | null
+  if (opts?.sessionCost) {
+    sessionCost = opts.sessionCost
+  } else if (stats.size === 0) {
+    sessionCost = () => null
+  } else {
+    const dbPath = process.env.HARNESS_OPENCODE_DB ?? defaultOpenCodeDbPath()
+    let dbOk = false
+    if (!existsSync(dbPath)) {
+      onDbUnavailable(dbPath)
+    } else {
+      let probe: Database | undefined
+      try {
+        probe = new Database(dbPath, { readonly: true })
+        probe.query("select 1 from sqlite_master limit 1").get()
+        dbOk = true
+      } catch {
+        onDbUnavailable(dbPath)
+      } finally {
+        try {
+          probe?.close()
+        } catch {}
+      }
+    }
+    sessionCost = dbOk ? (sessionId: string) => defaultSessionCost(sessionId, onDbUnavailable) : () => null
+  }
   const out: Anomaly[] = []
   for (const [session, st] of stats) {
     let costUsd: number | null = null

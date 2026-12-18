@@ -27,6 +27,7 @@ beforeEach(() => {
 afterEach(() => {
   db.close()
   delete process.env.HARNESS_STATE_DIR
+  delete process.env.HARNESS_OPENCODE_DB
   rmSync(dir, { recursive: true, force: true })
 })
 
@@ -210,4 +211,47 @@ test("runMiner skips a rule rejected within 14 days, and still proposes for one 
   } as miner.MinerOpts)
   expect(asked).toEqual(["spawn-model"])
   expect(plans.join("\n")).toContain("skipped long-wait")
+})
+
+test("runMiner proposes for a rule rejected 5 days ago and re-adopted 2 days ago", async () => {
+  for (let i = 0; i < 2; i++) append(db, { session_id: null, event: "harness.wrong", rule_id: "long-wait", time: NOW - DAY + i })
+  const path = join(dir, "EXPERIENCE.md")
+  writeFileSync(
+    path,
+    [
+      `## ${day(5)} | long-wait | rejected\n- **cue:** c\n- **lesson:** l\n- **evidence:** e\n`,
+      `## ${day(2)} | long-wait | adopted\n- **cue:** c\n- **lesson:** l\n- **evidence:** e\n`,
+    ].join("\n"),
+  )
+  const asked: string[] = []
+  const plans: string[] = []
+  await miner.runMiner(db, {
+    now: NOW,
+    dry: true,
+    judge: async () => ({}),
+    experiencePath: path,
+    print: (s) => plans.push(s),
+    run: async (c) => {
+      const rule = /Rule "([^"]+)"/.exec(c.prompt)?.[1] ?? "?"
+      asked.push(rule)
+      return { text: PROPOSAL(rule), cost: 0, model: "stub" }
+    },
+  } as miner.MinerOpts)
+  expect(asked).toEqual(["long-wait"])
+  expect(plans.join("\n")).not.toContain("skipped long-wait")
+})
+
+test("collectAnomalies with an unreadable OpenCode DB does not throw and logs one job.note for the run, not one per session", () => {
+  process.env.HARNESS_OPENCODE_DB = join(dir, "missing-opencode.db")
+  for (const id of ["r1", "r2"]) {
+    upsertSession(db, { id, tool: "opencode" })
+    compactions(id, 1)
+  }
+  let out: ReturnType<typeof miner.collectAnomalies> | undefined
+  expect(() => (out = miner.collectAnomalies(db, NOW))).not.toThrow()
+  expect(out).toEqual([])
+  const notes = db.query("select reason, data_json from journal where event = 'job.note'").all() as { reason: string; data_json: string }[]
+  expect(notes.length).toBe(1)
+  expect(notes[0]!.reason).toBe("opencode-db-unavailable")
+  expect(notes[0]!.data_json).toContain('"job":"correction-miner"')
 })
