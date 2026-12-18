@@ -66,7 +66,7 @@ typography:
 
 # Design
 
-The look of the harness dashboard (the home route) and the 8 working views behind it. Source of truth is `ui/app/app.css`. The palette and type match the anatomy office figure (O12).
+The look of the harness dashboard (the home route) and the 10 working views behind it. Source of truth is `ui/app/app.css`. The palette and type match the anatomy office figure (O12).
 
 ## Register
 

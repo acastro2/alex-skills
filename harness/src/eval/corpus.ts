@@ -145,6 +145,7 @@ export async function extractClaude(dir: string, sinceMs: number): Promise<Corpu
 
 export function extractOpenCode(dbPath: string, sinceMs: number): CorpusCall[] {
   const db = new Database(dbPath, { readonly: true })
+  db.exec("PRAGMA busy_timeout = 300")
   try {
     const rows = db
       .query(

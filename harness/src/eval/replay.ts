@@ -214,6 +214,7 @@ export function latencyTable(rows: { event: string; ms: number }[], overMs = 250
 
 function latency(dbPath: string): LatencyRow[] {
   const db = new Database(dbPath, { readonly: true })
+  db.exec("PRAGMA busy_timeout = 300")
   try {
     const rows = db.query("select event, json_extract(data_json, '$.ms') as ms from journal where json_extract(data_json, '$.ms') is not null").all() as { event: string; ms: number }[]
     return latencyTable(rows)

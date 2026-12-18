@@ -3,6 +3,7 @@ import type { Child } from "./dom.ts";
 import { h, icon } from "./dom.ts";
 import type { Ctx, SessionRow, ViewName } from "./ctx.ts";
 import { hashFor, VIEWS } from "./ctx.ts";
+import type { AttentionItem } from "../../src/serve/snapshot.ts";
 
 export type Tone = "neutral" | "amber" | "red" | "green" | "ink";
 
@@ -24,6 +25,11 @@ export function grantUntil(key: string, real: { until: number } | null): number 
   if (real) return real.until;
   const t = optimistic.get(key);
   return t && t > Date.now() ? Date.now() + GRANT_MS : null;
+}
+
+/** What needs Alex: the server's attention list, minus a change whose fresh grant tap the snapshot has not confirmed yet. */
+export function signals(ctx: Ctx): AttentionItem[] {
+  return ctx.snap.attention.filter((a) => !(a.view === "changes" && grantUntil(`apply:${a.id}`, null) !== null));
 }
 
 const minLeft = (until: number, now: number) => `${Math.max(1, Math.ceil((until - now) / 60_000))} min left`;

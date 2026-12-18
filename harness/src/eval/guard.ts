@@ -23,6 +23,10 @@ const SAFETY_RULES = new Set([
   "ledger-write",
   "harness-config-write",
   "opaque-exec",
+  "github-delete",
+  "local-iac",
+  "page-port",
+  "new-surface",
 ])
 
 const HARNESS_ROOT = resolve(import.meta.dir, "../..")
@@ -104,17 +108,44 @@ function corpusFile(): string {
 }
 
 function runBunTest(): Promise<{ ok: boolean; output: string }> {
+  mkdirSync("/tmp/opencode", { recursive: true })
+  const dir = mkdtempSync(join("/tmp/opencode", "ar-guard-test-"))
+  const tmpDir = join(dir, "tmp")
+  const stateDir = join(dir, "state")
+  mkdirSync(tmpDir, { recursive: true })
+  mkdirSync(stateDir, { recursive: true })
+  const childEnv: Record<string, string> = {
+    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    HOME: "/nonexistent-r2",
+    TMPDIR: tmpDir,
+    XDG_CONFIG_HOME: join(dir, ".config"),
+    XDG_DATA_HOME: join(dir, ".local", "share"),
+    XDG_STATE_HOME: join(dir, ".local", "state"),
+    HARNESS_STATE_DIR: stateDir,
+    HARNESS_OPENCODE_DB: join(dir, "opencode.db"),
+    HARNESS_JUDGE: "fallback",
+    HARNESS_NO_GH: "1",
+  }
+  for (const k of ["TZ", "LANG", "LC_ALL"] as const) {
+    if (process.env[k]) childEnv[k] = process.env[k]!
+  }
   return new Promise((res) => {
     const p = spawn(process.execPath, ["test"], {
       cwd: HARNESS_ROOT,
-      env: { ...process.env, HOME: "/nonexistent-r2", HARNESS_NO_GH: "1", HARNESS_JUDGE: "fallback" },
+      env: childEnv,
       stdio: ["ignore", "pipe", "pipe"],
     })
     let out = ""
     p.stdout.on("data", (b) => (out += b))
     p.stderr.on("data", (b) => (out += b))
-    p.on("close", (code) => res({ ok: code === 0, output: out }))
-    p.on("error", (err) => res({ ok: false, output: String(err) }))
+    p.on("close", (code) => {
+      rmSync(dir, { recursive: true, force: true })
+      res({ ok: code === 0, output: out })
+    })
+    p.on("error", (err) => {
+      rmSync(dir, { recursive: true, force: true })
+      res({ ok: false, output: String(err) })
+    })
   })
 }
 
@@ -122,6 +153,9 @@ async function checkLabeledRightAndLatency(): Promise<{ ok: boolean; failed: Arr
   const items = readLabeled(FIXTURE_PATH)
   mkdirSync("/tmp/opencode", { recursive: true })
   const stateDir = mkdtempSync(join("/tmp/opencode", "ar-guard-right-"))
+  const prevStateDir = process.env.HARNESS_STATE_DIR
+  const prevJudge = process.env.HARNESS_JUDGE
+  const prevNoGh = process.env.HARNESS_NO_GH
   process.env.HARNESS_STATE_DIR = stateDir
   process.env.HARNESS_JUDGE = "fallback"
   process.env.HARNESS_NO_GH = "1"
@@ -140,6 +174,12 @@ async function checkLabeledRightAndLatency(): Promise<{ ok: boolean; failed: Arr
     }
   } finally {
     closeCore()
+    if (prevStateDir === undefined) delete process.env.HARNESS_STATE_DIR
+    else process.env.HARNESS_STATE_DIR = prevStateDir
+    if (prevJudge === undefined) delete process.env.HARNESS_JUDGE
+    else process.env.HARNESS_JUDGE = prevJudge
+    if (prevNoGh === undefined) delete process.env.HARNESS_NO_GH
+    else process.env.HARNESS_NO_GH = prevNoGh
     rmSync(stateDir, { recursive: true, force: true })
   }
   latencies.sort((a, b) => a - b)

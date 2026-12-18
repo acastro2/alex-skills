@@ -1,6 +1,6 @@
 # HANDOFF: harness
 
-Updated: 2026-12-18, added 3-phase Harness² offline miner retrofit (anomaly trigger, offline verify gate, `EXPERIENCE.md` memory)
+Updated: 2026-12-18, PRs #104–#109 merged to `main` (#110 `ci-status-circle` tracked separately)
 
 ## 2026-12-18: Miner offline retrofit (`harness-miner-retrofit`)
 
@@ -13,7 +13,7 @@ Updated: 2026-12-18, added 3-phase Harness² offline miner retrofit (anomaly tri
     - Follow-up: `collectAnomalies()` logs at most one `job.note` (`opencode-db-unavailable`) per run when the OpenCode DB is missing or unreadable, and `tests/miner-retrofit.test.ts` adds the re-adopted rule test (7 pass).
   - `harness/EXPERIENCE.md`: seeded with the 2026-12-18 adopted entries from `ses_dbcfa8dc4ffe` (`new-surface`, `workstream-cap`, `compact-state`).
   - `harness/README.md`: updated the `correction-miner` job entry to document the anomaly trigger, offline verify gate, and `EXPERIENCE.md`.
-- **State:** Implemented on branch `harness-miner-retrofit` in worktree `/home/ubuntu/.worktrees/skills/harness-miner-retrofit`; not merged or applied live yet.
+- **State:** Merged to `main` in PR #108 (`f84bcdd0`) and PR #109 (`3b05f50d`).
 - **Check:** `cd harness && bun test tests/miner-retrofit.test.ts` (7 pass, 0 fail) and `cd harness && bun test tests/sec-l08-jobs.test.ts` (7 pass, 0 fail).
 - **Do not:** touch `~/.local/state/harness/ledger.db` during tests or probes, or allow `miner.ts` `applyEdits()` to edit files outside `harness/src/`.
 
@@ -26,7 +26,7 @@ Updated: 2026-12-18, added 3-phase Harness² offline miner retrofit (anomaly tri
   - `harness/src/policies/compact.ts`, `harness/src/policies/stop.ts`: `compactState()` injects `Non-goals (do not build): ...` under the workstream objective and appends a reset warning (`HANDOFF.md` + fresh session) once the session has 10 or more `compact-state` journal rows; `finishCheck()` includes `Non-goals: ...` in the `GOAL_GAP_Q` state when set.
   - `harness/src/policies/newsurface.ts`, `harness/src/ledger/registry.ts`, `harness/src/policies/table.ts`: `new-surface` (`tool.before`, `edit`, default `enforce`) denies writes into untracked top-level `services/<name>/`, `apps/<name>/`, `.sre/tf/<name>/`, `terraform/<name>/`, or `infra/<name>/` directories unless `question.answered` appears after the latest `prompt`.
   - `harness/src/policies/workstreamcap.ts`, `harness/src/ledger/registry.ts`, `harness/src/policies/table.ts`: `workstream-cap` (`tool.before`, `subagent`, default `enforce`) caps new `general` / `general-purpose` spawns at 8 since the latest `prompt` or `question.answered` row (ignoring `sessionID` follow-ups and non-general agents).
-- **State:** Implemented on branch `anti-overengineering-guards` in worktree `/home/ubuntu/.worktrees/skills/anti-overengineering-guards`; not merged or applied live yet.
+- **State:** Merged to `main` in PR #107 (`e6a037f5`).
 - **Check:** `cd harness && bun test tests/anti-overengineering.test.ts` (12 pass, 0 fail) and `cd harness && bun test tests/smart-stop.test.ts tests/ledger.test.ts` (0 fail).
 - **Do not:** touch `~/.local/state/harness/ledger.db` during tests or probes.
 
@@ -37,7 +37,7 @@ Updated: 2026-12-18, added 3-phase Harness² offline miner retrofit (anomaly tri
   - `harness/src/worktree/command.ts`: raised `CI_JUDGE_TIMEOUT_MS` to `10_000`, set `failFast: false` for all `evalGateBand` calls (keeping `maxState: DEPLOY_MAX_STATE_CHARS` on `deploy.gate`), and sharpened `CI_MATTERS_Q`, `CI_FACTORS` (`covers`, `flaky`, `prod`), `REVIEW_RISK_Q`, and `REVIEW_FACTORS` (`ci`, `incomplete`, `drift`, `secret`) to reference exact `state` fields (`title`, `files`, `failing`, `pending`, `passing`, `workflows`, `no_checks_ran`, `ci_unknown`) and anchor clean/unrelated cases near 0.
   - `harness/src/policies/wrapup.ts`: raised `OUTCOME_TIMEOUT_MS` to `10_000`, passed `failFast: false` (keeping `maxState: 7000`) to `judge(...)`, and simplified `DOCS_PEOPLE_Q` and `DOCS_AGENTS_Q` to score `docs_diff` without penalizing concise HANDOFF/changelog entries.
   - `harness/src/jobs/miner.ts` and `harness/src/jobs/canary.ts`: added optional `opts` to `Judge`, defined `MINER_JUDGE_TIMEOUT_MS = 10_000` and `CANARY_JUDGE_TIMEOUT_MS = 10_000`, and passed `{ timeoutMs, failFast: false }` to `judge(...)` in `collect()` and `runCanary()`.
-- **State:** Implemented on branch `fix-jev-remaining-gates` in worktree `/home/ubuntu/.worktrees/skills/fix-jev-remaining-gates`; not yet merged or applied live.
+- **State:** Merged to `main` in PR #106 (`10ccaa34`).
 - **Check:** `cd harness && bun test tests/approval-gates.test.ts tests/merge-ci-gate.test.ts tests/gate-report.test.ts tests/deploy-auto.test.ts` and `cd harness && bun test tests/wrap-up.test.ts tests/sec-l08-jobs.test.ts`.
 
 ## 2026-12-18: Targeted harness hardening (`best-practices-hardening`)
@@ -48,7 +48,7 @@ Updated: 2026-12-18, added 3-phase Harness² offline miner retrofit (anomaly tri
   2. `harness/src/policies/egress.ts`: adds `*.myqlocal.com` to `ALLOW`; `egress` stays in `advise` mode so legitimate API/CLI calls are never blocked.
   3. `harness/src/proof/verify.ts`: detects `repoVerify` from `base` when `base` exists (`repoVerifyAtRev`) and restores executable `verify` from `base` unless listed in `testsIntended`.
   4. Repo guardrails: added `.github/CODEOWNERS` and `REVIEW.md`.
-- **State:** Implemented on branch `best-practices-hardening` in `/home/ubuntu/.worktrees/skills/best-practices-hardening` (PR #104); not merged or applied live yet.
+- **State:** Merged to `main` in PR #104 (`151dc11b`).
 - **Check:**
   - `cd harness && bun test tests/auto-merge.test.ts tests/sec-l09-serve.test.ts tests/verify-base.test.ts tests/proof.test.ts tests/verify-infra.test.ts tests/verify-new-tests.test.ts tests/verify-docs-only.test.ts` (expect 0 fail).
   - `rg -n '@acastro2' .github/CODEOWNERS && rg -n 'file:line' REVIEW.md && python3 ~/.agents/skills/alex-voice/scripts/voice_check.py REVIEW.md --register docs` (expect exit 0, no BLOCKER).
@@ -60,7 +60,7 @@ Updated: 2026-12-18, added 3-phase Harness² offline miner retrofit (anomaly tri
 - **What changed:**
   - `harness/src/worktree/command.ts`: added `DEPLOY_JUDGE_TIMEOUT_MS = 10_000` (kept `CI_JUDGE_TIMEOUT_MS = 3000` for `ci.gate` and `review.gate`); updated `evalGateBand` so `deploy.gate` passes `timeoutMs: DEPLOY_JUDGE_TIMEOUT_MS` and `failFast: false` (keeping `maxState: DEPLOY_MAX_STATE_CHARS`); sharpened `DEPLOY_RISK_Q` and `DEPLOY_FACTORS` (`destroy`, `scope`, `data`) to score unexplained changes and stateful data-store impact.
   - `harness/src/worktree/auto-merge.ts`: passed `failFast: false` to `runJudge(...)` in `evaluateAutoMerge` (keeping `AUTO_MERGE_JUDGE_TIMEOUT_MS = 10_000` and `AUTO_MERGE_MAX_STATE_CHARS = 6000`); sharpened `AUTO_MERGE_QUESTIONS` (`risk`, `blast_radius`, `logic_change`, `reversibility`, `complete`) without changing thresholds.
-- **State:** Committed on branch `fix-jev-auto-approve-prompts` (`/home/ubuntu/.worktrees/skills/fix-jev-auto-approve-prompts`).
+- **State:** Merged to `main` in PR #105 (`46044b70`).
 - **Check:** `cd harness && bun test tests/approval-gates.test.ts tests/deploy-auto.test.ts tests/merge-ci-gate.test.ts tests/gate-report.test.ts` and `cd harness && bun test tests/auto-merge.test.ts`.
 
 ## 2026-12-16: Self-evaluation report (`self_eval`)

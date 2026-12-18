@@ -10,7 +10,7 @@ Design history lives in `docs/specs/harness-evolution.md`. Safety targets, invar
 Both Claude Code hooks and the OpenCode plugin translate host events into one `HarnessEvent` shape (`harness/src/types.ts`) and call `decide(event)` (`harness/src/core.ts`).
 Every call appends one hash-chained row to `~/.local/state/harness/ledger.db`.
 Agents use the `harness` MCP server (`harness/src/mcp/agent.ts`) for explicit actions such as creating worktrees, verifying diffs, requesting approvals, and messaging other sessions.
-A local background service (`harness-serve`) runs the dashboard on `127.0.0.1:4317` and executes 10 scheduled jobs.
+A local background service (`harness-serve`) runs the dashboard on `127.0.0.1:4317` and executes 12 scheduled jobs.
 
 ## 2. Architecture
 
@@ -43,7 +43,7 @@ flowchart LR
 | `harness/src/adapters/` | `claude.ts`, `opencode-plugin.ts`, and `normalize.ts` |
 | `harness/src/shell/` | Structural shell parser (`parse.ts`), rule checks (`rules.ts`), path matching (`paths.ts`), context (`ctx.ts`) |
 | `harness/src/policies/` | Policy modules for guards, stops, workers, prompts, cgroups, janitor, wrap-up, and inter-agent messages |
-| `harness/src/ledger/` | SQLite open/migrate (`db.ts`), hash-chained `journal.ts`, `registry.ts`, `authority.ts`, `integrity.ts`, `killaudit.ts`, `ulid.ts`, and migrations `001` to `019` |
+| `harness/src/ledger/` | SQLite open/migrate (`db.ts`), hash-chained `journal.ts`, `registry.ts`, `authority.ts`, `integrity.ts`, `killaudit.ts`, `ulid.ts`, and migrations `001` to `021` |
 | `harness/src/mcp/` | Stdio MCP server (`agent.ts`), fixed ledger reports (`query.ts`), `roster.ts`, and approval offers (`confirm.ts`) |
 | `harness/src/proof/` | `verify.ts`, `run-verify.ts`, `bundle.ts`, `gate.ts`, `apply.ts`, and `config-apply.ts`. During worker verify, `verify.ts` restores base test files and drops undeclared test files added at head unless listed in `TESTS-CHANGED`. A green worker verdict (except `docs only`) ends with a `Next:` line that tells the parent to spawn the read-only `verifier` agent (`~/.config/opencode/agents/verifier.md`) with only the OBJECTIVE, ACCEPTANCE and worktree path; `wrap_up` enforces this as a gate unless `no_verifier_reason` is given. |
 | `harness/src/worktree/` | `lifecycle.ts` (`worktree_new`, `workstream_update`, `keep_process`, `land`), `command.ts` (`approve_command`), `merge.ts`, `handoff.ts` |
@@ -57,9 +57,9 @@ flowchart LR
 | `harness/eval-fixtures/` | Labeled guard fixtures (`labeled.jsonl`, `labeled-v2.jsonl`), `reviewed-relaxations.jsonl`, `prices.json` |
 | `harness/tests/` | Bun test files covering guards, ledger, approvals, verify, apply, jobs, roster, and resource limits |
 
-## 4. All 33 rules
+## 4. All 37 rules
 
-`harness/src/ledger/registry.ts` defines the 33 rules seeded into the `rules` table.
+`harness/src/ledger/registry.ts` defines the 37 rules seeded into the `rules` table.
 
 | Rule ID | Event(s) | Module | Default | What it does | Why |
 | --- | --- | --- | --- | --- | --- |
@@ -69,6 +69,7 @@ flowchart LR
 | `opaque-exec` | `tool.before` | `destructive` | `enforce` | Denies pipe-to-shell, `eval`, and unparsed dynamic execution | Stops shell guards from being bypassed by hidden commands |
 | `local-iac` | `tool.before` | `shell` | `enforce` | Denies local `tofu` and `terraform` runs | Prevents heavy IaC runs from stalling the Mac |
 | `github-delete` | `tool.before` | `shell` | `enforce` | Denies dangerous GitHub DELETE calls in shell | Routes destructive GitHub API deletes through `approve_command` |
+| `pr-stack` | `tool.before` | `shell` | `enforce` | Denies unstacked `gh pr create` to `main` in `bt-hub` when changed units overlap an open PR | Prevents competing PRs on the same service |
 | `long-wait` | `tool.before` | `shell` | `enforce` | Denies foreground `sleep > 60` s, `--watch`, `gh run watch`, and `tail -f` | Keeps sessions moving instead of blocking |
 | `poll-loop` | `tool.before` | `poll` | `enforce` | Denies root polling loops (3rd poll in 10 min) and loop sleeps `>= 30` s | Stops root sessions from burning tokens on poll loops |
 | `push-gate` | `tool.before` | `worker` | `enforce` | Checks that a green `verify` bundle covers pushes to the default branch | Prevents unverified code from landing on main |
@@ -161,15 +162,25 @@ Migrations are forward-only SQL files in `harness/src/ledger/migrations/`:
 | `006_worker_session_index.sql` | Adds `workers_session(worker_session_id)` |
 | `007_token_target.sql` | Adds `tokens.target` for scoped grants |
 | `008_non_journal_indexes.sql` | Keeps `journal` fixed at 7 indexes (including primary/unique) and adds 5 non-journal indexes (`bundles_head_sha`, `workers_parent`, `worktrees_session_state`, `workstreams_owner_updated`, `workstream_steps_ws_pos`) |
+| `009_worker_cost_usd.sql` | Adds `workers.cost_usd` |
+| `010_worker_duration_ms.sql` | Adds `workers.duration_ms` |
+| `011_worker_finished_at.sql` | Adds `workers.finished_at` |
+| `012_worker_tokens_json.sql` | Adds `workers.tokens_json` (JSON-validated) |
+| `013_worker_complexity.sql` | Adds `workers.complexity` |
+| `014_worker_task_kind.sql` | Adds `workers.task_kind` |
+| `015_worker_retry_of.sql` | Adds `workers.retry_of_worker_id` |
+| `016_worker_outcomes_view.sql` | Adds `workers_retry_of` index and `worker_outcomes` view joining workers, worktrees, latest bundles, and journal |
 | `017_den_transfer.sql` | Adds `transfers_source`, `transfers_stage`, and `transfer_freezes` for per-session transfer between independent Den VM ledgers, including local transfer signing keys, destination challenges, and the bound release confirmation |
 | `018_den_lease.sql` | Adds `transfer_leases` with one 15-minute ownership lease per activated destination session, its current epoch, expiry time, and renewal/reclaim timestamps |
 | `019_worker_agent.sql` | Adds nullable `workers.agent` so every subagent spawn records its agent name |
+| `020_sync.sql` | Adds `sync_state`, `sync_outbox`, triggers for journal and state tables, and initial backfill for cloud sync |
+| `021_workstream_nongoals.sql` | Adds `workstreams.non_goals` for explicit non-goals injected on compaction and checked on stop |
 
 `sweepTick()` (`harness/src/jobs/sweep.ts`) runs `PRAGMA analysis_limit = 1000; PRAGMA optimize;` every 30 minutes to keep query planner stats current without blocking hooks.
 
 ## 9. MCP server (`harness/src/mcp/agent.ts`)
 
-The stdio MCP server exposes 18 tools.
+The stdio MCP server exposes 19 tools.
 `HARNESS_SESSION` overrides any `session` argument so a model cannot spoof another session ID (`mcp-session`).
 On every `list_tools` and `call_tool` request, `liveTools()` resolves `~/.local/state/harness/current/harness/src/mcp/agent.ts` so long-lived sessions run newly applied code without restarting; a 5-second poller sends `tools/list_changed` when `current` moves.
 `harness_request` and `harness_apply` spawn a fresh `bun` process (`viaFresh`) so they never run with stale in-memory imports.
@@ -202,7 +213,7 @@ Verify with `cd harness && bun /tmp/opencode/self-eval-check.ts`.
 | `worktree_new` | Creates a git worktree at `~/.worktrees/<repo>/<name>` from `origin/HEAD` and records it |
 | `workstream_update` | Updates title, one-line objective, `non_goals`, state, and ordered steps in the live handoff |
 | `keep_process` | Marks a PID to survive (`keep=true`) or die with (`keep=false`) session end |
-| `harness_status` | Returns kill switch, all 33 rule modes, open grants, live sessions, `chainOk`, and `integrity` |
+| `harness_status` | Returns kill switch, all 37 rule modes, open grants, live sessions, `chainOk`, and `integrity` |
 | `harness_query` | Fixed read-only reports (`verdicts`, `rule_hits`, `session`, `shipped`, `self_eval`, `status`), text scrubbed |
 | `wrapups` | Read-only alias over `harness_query(report='shipped')` with optional `target_session` filter |
 | `verify` | Runs acceptance commands against a clean diff and records a signed proof `bundle` |
@@ -210,7 +221,7 @@ Verify with `cd harness && bun /tmp/opencode/self-eval-check.ts`.
 | `harness_apply` | Applies an approved harness commit to `applied/<sha>`, flips `current`, and restarts `harness-serve` |
 | `config_request` | Validates and journals a unified diff for live `~/.config/opencode` or `~/.claude` config |
 | `config_apply` | Applies an approved config diff, commits, and pushes to `origin HEAD:main` |
-| `jobs_status` | Lists all 10 scheduled jobs with schedule, `last_run_at`, and `last_result` |
+| `jobs_status` | Lists all 12 scheduled jobs with schedule, `last_run_at`, and `last_result` |
 | `job_run_now` | Journals a `job.requested` row so `harness-serve` runs that job within ~10 s |
 | `approve_command` | Runs a shell-denied `gh` command or force git branch/worktree delete after Alex approves, or deletes a dangling symlink under `$HOME` via `rm <abs-path>` with no tap |
 | `wrap_up` | Verifies production proof and committed docs, closes workstreams, and records `session.wrapup` |
@@ -247,15 +258,17 @@ Verify with `cd harness && bun /tmp/opencode/self-eval-check.ts`.
 When `harness-tls` has issued a `mkcert` cert under `~/.config/harness/tls/`, the server runs HTTPS.
 The UI (`harness/ui/app/` and `harness/ui/office/`) streams snapshots over SSE (`/api/events`) and exposes authenticated read/action endpoints (`/api/snapshot`, `/api/journal`, `/api/approvals`, `/api/action/<name>`). Working views: Inbox, Approvals (`#/approvals` — read-only history of approved, declined, and auto-approved decisions with reasons), Sessions, Worktrees, Proof bundles, Rules, Journal, Changes, Jobs, and Machine. High-risk actions require a fresh passkey tap.
 
-`startJobs()` (`harness/src/jobs/jobs.ts`) runs 10 built-in cron jobs (local timezone) and polls every 10 s for `job_run_now` requests and missed-schedule catch-up:
+`startJobs()` (`harness/src/jobs/jobs.ts`) runs 12 built-in cron jobs (local timezone) and polls every 10 s for `job_run_now` requests and missed-schedule catch-up:
 
 | Job | Schedule | Purpose |
 | --- | --- | --- |
-| `prune` | `0 3 * * *` | Prunes `journal` rows older than 90 days and runs `PRAGMA incremental_vacuum` |
+| `prune` | `0 3 * * *` | Prunes `journal` rows older than 14 days and runs `PRAGMA incremental_vacuum` |
 | `waker` | `*/2 * * * *` | Polls open watches (PR merges, stalls, conflicts) and wakes owning sessions |
 | `janitor` | `*/2 * * * *` | Kills runaway or orphaned test/build/dev processes |
 | `sweep` | `*/30 * * * *` | Closes sessions idle `>= 6` h, removes clean pushed orphan worktrees, and runs `PRAGMA optimize` |
 | `lease` | `*/5 * * * *` | Renews current unexpired unfrozen Den destination leases; marks overdue leases expired without reviving them |
+| `sync` | `* * * * *` | Pushes pending `sync_outbox` journal and state batches to the cloud Worker when configured |
+| `conflicts` | `*/5 * * * *` | Checks active worktrees for merge conflicts against the default branch (`checkConflicts`) |
 | `correction-miner` | `0 9 * * 1` | Mines weekly `correction` rows and root-session anomalies (`>= 10` compactions, `>= 15` spawns, or `>= USD 50`), skips rules whose latest `harness/EXPERIENCE.md` entry is `rejected` within 14 days, and verifies proposals offline (eval test + `<= 5` replay flips using `HARNESS_EVAL_CORPUS` or the latest `~/.local/state/harness/replay/corpus-*.jsonl`, skipped honestly if absent) before opening a draft PR |
 | `canary` | `0 10 * * 1` | Runs bypass probes against the active guard rules and checks model routing |
 | `gate-report` | `0 18 * * 5` | Writes weekly gate stats, 72 h GitHub outcomes, and nudge rate to `$HARNESS_STATE_DIR/reports/gate-YYYY-MM-DD.md` |

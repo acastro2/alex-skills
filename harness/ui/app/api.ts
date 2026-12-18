@@ -11,7 +11,7 @@ export class ApiError extends Error {
   }
 }
 
-export const FRESH_ACTIONS = new Set(["merge", "apply", "off", "on", "rollback"]);
+export const FRESH_ACTIONS = new Set(["apply", "off", "on", "rollback"]);
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
@@ -72,7 +72,7 @@ export interface ActionOk {
   [k: string]: unknown;
 }
 
-/** Run an action. merge, apply, off, on and rollback first get a fresh passkey assertion bound to these arguments. */
+/** Run an action. apply, off, on and rollback first get a fresh passkey assertion bound to these arguments. */
 export async function act(action: string, args: Record<string, unknown>): Promise<ActionOk> {
   if (!FRESH_ACTIONS.has(action)) return postJSON<ActionOk>(`/api/action/${action}`, { args });
   const { challengeId, options } = await postJSON<{ challengeId: string; options: never }>("/api/auth/challenge", { action, args });

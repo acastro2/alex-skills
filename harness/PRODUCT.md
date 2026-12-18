@@ -33,7 +33,7 @@ Every number and moving part on the page comes from the harness's own ledger and
 
 - Source of truth: `~/.local/state/harness/ledger.db` (schema in `docs/specs/harness-ledger.erd.json`). The page reads it only through the harness modules.
 - First view is an isometric office floor (anatomy figure, Hero size). Up to 8 desks; more sessions go on a "+N" rack. Workers sit at a smaller desk beside their parent.
-- Eight working views: Inbox, Sessions and workers, Worktrees and conflicts, Proof bundles, Rules, Journal and replay, Harness changes, Jobs.
+- Ten working views: Inbox, Approvals, Sessions and workers, Worktrees and conflicts, Proof bundles, Rules, Journal and replay, Harness changes, Jobs, Machine.
 - Agents must never be able to act on the page: the guard denies agent shell calls to its port and `browse` access to it (D61).
 - Local only: no phone access (O9 in `docs/specs/harness-safety.md`).
 
@@ -46,7 +46,7 @@ None beyond the anatomy figure style (isometric, solid parts, one lit accent) an
 - The harness spec: `docs/specs/harness-evolution.md`.
 - The ledger schema: `docs/specs/harness-ledger.erd.json`.
 - Steering counts from 2026-11-19 to 2026-11-25 (in the spec's Why section).
-- No production data yet: the harness is not built.
+- Live ledger data recorded in `~/.local/state/harness/ledger.db` on Mac and Linux hosts.
 
 ## Product Principles
 

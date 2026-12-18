@@ -422,7 +422,7 @@ function skipReason(r: RedRow): string | null {
 }
 
 export function realEdges(): Edges {
-  const redDir = join(homedir(), ".agents", "skill-workspace", "alex-skills", "harness", "redteam")
+  const redDir = process.env.HARNESS_REDTEAM_DIR || join(homedir(), ".agents", "skill-workspace", "alex-skills", "harness", "redteam")
   return {
     journalctl: (s, u) => {
       const p = Bun.spawnSync(["journalctl", "--user", "--no-pager", "-q", "--since", `@${Math.floor(s / 1000)}`, "--until", `@${Math.ceil(u / 1000)}`], { stdout: "pipe", stderr: "ignore", maxBuffer: 200 * 1024 * 1024 })
@@ -496,6 +496,7 @@ if (import.meta.main) {
   const until = flag("until") ? Date.parse(flag("until")!) : Date.now()
   const since = flag("since") ? Date.parse(flag("since")!) : until - DAY
   const db = new Database(join(stateDir(), "ledger.db"), { readonly: true })
+  db.exec("PRAGMA busy_timeout = 300")
   const shadowSince = shadowStart(db, flag("shadow-sha") ?? "af415748")
   const days = Math.ceil((Date.now() - Math.min(since, shadowSince ?? since)) / DAY) + 1
   const corpus = await buildCorpus({ days, claudeDir: join(homedir(), ".claude", "projects"), opencodeDb: join(homedir(), ".local", "share", "opencode", "opencode.db") })
