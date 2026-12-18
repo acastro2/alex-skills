@@ -55,12 +55,12 @@ export function cgroupRoot(): string | null {
   }
 }
 
-// The agent process of the running hook: HARNESS_AGENT_PID, else the parent when it is claude or opencode, else
-// this process when the OpenCode plugin runs inside the server. 0 means unknown.
+// The agent process of the running hook: HARNESS_AGENT_PID, else the parent when it is claude or opencode.
+// When running in-process inside the shared OpenCode server, return 0 so sessions do not share one agent_pid.
 export function agentPidOfHook(): number {
   const env = Number(process.env.HARNESS_AGENT_PID)
   if (Number.isInteger(env) && env > 1) return env
-  if (AGENT.test(commOf(process.pid))) return process.pid
+  if (AGENT.test(commOf(process.pid))) return 0
   return process.ppid > 1 && AGENT.test(commOf(process.ppid)) ? process.ppid : 0
 }
 

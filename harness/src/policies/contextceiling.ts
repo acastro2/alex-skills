@@ -56,7 +56,7 @@ export function denyMessage(ctx: number, effectiveHard: number): string {
 
 export function guardContextCeiling(env: Env): Out | null {
   const { db, ev } = env
-  if (ev.event !== "tool.before" || !ev.session) return null
+  if (ev.event !== "tool.before" || !ev.session || ev.tool !== "opencode") return null
   const m = mode(db, RULE)
   if (m === "off" || isWorker(env)) return null
 

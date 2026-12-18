@@ -54,7 +54,7 @@ const commOf = (all: Sample[], pid: number) => all.find((s) => s.pid === pid)?.c
 // session. The in-process OpenCode server hosts many sessions, so it is never the agent of one session.
 export function agentPid(all: Sample[]): number {
   const n = Number(process.env.HARNESS_AGENT_PID)
-  if (Number.isInteger(n) && n > 1) return n
+  if (Number.isInteger(n) && n > 1) return AGENT.test(commOf(all, n)) ? n : 0
   if (AGENT.test(commOf(all, process.pid))) return 0 // in-process (the OpenCode plugin)
   return process.ppid > 1 && AGENT.test(commOf(all, process.ppid)) ? process.ppid : 0
 }

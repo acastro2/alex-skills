@@ -14,6 +14,8 @@ const RECENT_MS = 120_000 // a registered process must have started this close t
 const WINDOW_MARGIN_MS = 1000 // a silent background process may start this long before the call's time stamp
 export const START_TOL_MS = 1500 // two reads of one process's start time differ by clock jitter and, on macOS, whole seconds
 export const KILL_GRACE_MS = 1500 // spec says 2 s; the adapters time the core out at 2.5 s, so SIGKILL must come earlier
+export const SESSION_END_BUDGET_MS = 1700 // total bound for session.end cleanup so journaling completes under DECIDE_TIMEOUT_MS (2.5 s)
+export const SWEEP_VICTIM_CAP = 25 // FMEA K2: refuse sweep when too many victims match
 
 const SWEEP_GRACE_MS = 500
 const BG_CMD = /\b(nohup|setsid|disown)\b|(?<![&>|])&(?![&>])/
@@ -430,6 +432,7 @@ interface Victim {
 export interface EndSessionOpts {
   probe?: (pid: number) => Proc | null
   graceMs?: number
+  deadlineMs?: number
 }
 
 // SIGTERM each victim, SIGKILL what is left after the grace time. Each signal is journaled first. Returns the victims signalled.
@@ -518,26 +521,95 @@ export async function endSessionProcesses(
     }
     kill.push({ pid: row.pid, cur, id: row.id, extra: { port: row.port } })
   }
-  const sent = await terminate(db, session, time, all, kill.length ? agentPid(all) : 0, via, opts.graceMs ?? KILL_GRACE_MS, kill, opts.probe)
+  const baseGrace = opts.graceMs ?? KILL_GRACE_MS
+  const grace =
+    opts.deadlineMs !== undefined
+      ? Math.max(0, Math.min(baseGrace, opts.deadlineMs - Date.now() - (sweep ? SWEEP_GRACE_MS : 0)))
+      : baseGrace
+  const sent = await terminate(db, session, time, all, kill.length ? agentPid(all) : 0, via, grace, kill, opts.probe)
   for (const v of sent) db.query("update processes set ended_at = ? where id = ?").run(time, v.id)
   const killed = sent.map((v) => v.pid)
-  if (sweep) killed.push(...(await sweepAgentChildren(db, session, time)))
+  if (sweep) {
+    const sweepGrace =
+      opts.deadlineMs !== undefined ? Math.max(0, Math.min(SWEEP_GRACE_MS, opts.deadlineMs - Date.now())) : SWEEP_GRACE_MS
+    killed.push(...(await sweepAgentChildren(db, session, time, sweepGrace)))
+  }
   return killed
+}
+
+function cgroupPath(pid: number): string | null {
+  if (!isLinux) return null
+  try {
+    const line = readFileSync(`/proc/${pid}/cgroup`, "utf8")
+      .split("\n")
+      .find((l) => l.startsWith("0::"))
+    return line ? line.slice(3).trim() : null
+  } catch {
+    return null
+  }
+}
+
+function sameOrChildCgroup(agentCg: string, victimCg: string): boolean {
+  if (victimCg === agentCg) return true
+  if (agentCg === "/") return victimCg.startsWith("/")
+  return victimCg.startsWith(`${agentCg}/`)
 }
 
 // session.end sweep: what is left below the agent process (hung shells, grep, tail from tool runs). Never the agent,
 // the hook or its callers, a kept process, or anything below one. The hook's parent may be claude itself.
-async function sweepAgentChildren(db: Database, session: string, time: number): Promise<number[]> {
+async function sweepAgentChildren(db: Database, session: string, time: number, graceMs = SWEEP_GRACE_MS): Promise<number[]> {
   const all = sampleProcesses()
+  const envAgent = Number(process.env.HARNESS_AGENT_PID)
   const agent = agentPid(all)
-  if (agent <= 1) return []
+  if (agent <= 1) {
+    if (Number.isInteger(envAgent) && envAgent > 1) {
+      try {
+        append(db, {
+          session_id: session,
+          time,
+          event: "sweep.refused",
+          reason: `HARNESS_AGENT_PID ${envAgent} is not claude or opencode`,
+          data: { agent: envAgent, comm: commName(all.find((s) => s.pid === envAgent)?.comm) },
+        })
+      } catch {}
+    }
+    return []
+  }
   const skip = new Set([...selfAndAncestors(all), ...keptPids(db, all), agent])
+  const agentCg = cgroupPath(agent)
   const victims: Victim[] = []
   for (const pid of [...descendants(all, agent)].filter((p) => !skip.has(p))) {
+    if (agentCg !== null) {
+      const victimCg = cgroupPath(pid)
+      if (victimCg !== null && !sameOrChildCgroup(agentCg, victimCg)) {
+        try {
+          append(db, {
+            session_id: session,
+            time,
+            event: "sweep.refused",
+            reason: "victim in another cgroup",
+            data: { pid, agent, agentCgroup: agentCg, victimCgroup: victimCg },
+          })
+        } catch {}
+        continue
+      }
+    }
     const cur = procInfo(pid)
     if (cur) victims.push({ pid, cur })
   }
-  return (await terminate(db, session, time, all, agent, "sweep", SWEEP_GRACE_MS, victims)).map((v) => v.pid)
+  if (victims.length > SWEEP_VICTIM_CAP) {
+    try {
+      append(db, {
+        session_id: session,
+        time,
+        event: "sweep.refused",
+        reason: `sweep victim count ${victims.length} exceeds cap ${SWEEP_VICTIM_CAP}`,
+        data: { agent, count: victims.length, cap: SWEEP_VICTIM_CAP, pids: victims.slice(0, 30).map((v) => v.pid) },
+      })
+    } catch {}
+    return []
+  }
+  return (await terminate(db, session, time, all, agent, "sweep", graceMs, victims)).map((v) => v.pid)
 }
 
 // session.start: one line for the kept processes still running in this repo. Each is reported once.
