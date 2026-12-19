@@ -116,6 +116,7 @@ const EVENTS = [
   "cleanup.auto",
   "question.answered",
   "harness.apply",
+  "config.applied",
   "config.apply",
 ] as const;
 
@@ -322,7 +323,7 @@ function parseRepoPrRun(
   let repo = validRepo(str(data.repo));
   let pr = num(data.pr);
   let run_id = num(data.run_id);
-  let branch: string | null = null;
+  let branch = str(data.branch);
   const env = str(data.env);
 
   const src = `${command ?? ""}\n${message ?? ""}`;
@@ -364,7 +365,7 @@ function parseRepoPrRun(
     if (m) run_id = Number(m[1]);
   }
 
-  if (command) {
+  if (!branch && command) {
     const refDel = command.match(/git\/refs\/heads\/([^\s'"]+)/);
     if (refDel) branch = refDel[1];
     const brDel = command.match(/\bgit\b.*\bbranch\s+-[dD]\s+([^\s'"]+)/);
@@ -377,13 +378,22 @@ function parseRepoPrRun(
   return { repo, pr, run_id, branch, env };
 }
 
+const APPROVAL_KINDS = new Set<ApprovalKind>(["merge", "deploy", "cleanup", "review", "harness", "other"]);
+
+function validActionKind(v: unknown): ApprovalKind | null {
+  return typeof v === "string" && APPROVAL_KINDS.has(v as ApprovalKind) ? (v as ApprovalKind) : null;
+}
+
 function classifyKind(
   command: string | null,
   grantKind: string | null,
   cleanupKind: string | null,
   target: string | null,
   message: string | null,
+  actionKind?: unknown,
 ): ApprovalKind {
+  const structured = validActionKind(actionKind);
+  if (structured) return structured;
   if (grantKind === "harness" || target?.startsWith("harness-apply") || target?.startsWith("config-apply")) return "harness";
   if (cleanupKind) return "cleanup";
   const c = (command ?? "").trim();
@@ -657,7 +667,7 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
       }
     } else if (ev === "command.declined" || ev === "elicit.declined") {
       if (p.row.time >= since) explicitDeclines.push(p);
-    } else if (ev === "harness.apply" || ev === "config.apply") {
+    } else if (ev === "harness.apply" || ev === "config.applied" || ev === "config.apply") {
       const rid = str(p.data.request_id);
       if (rid) applyByRequest.set(rid, p);
     } else if (ev === "question.answered" && p.row.time >= since && isDeclinedQuestionOffer(p.data)) {
@@ -831,8 +841,8 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
   function offerStructMeta(o: Parsed): { kind: ApprovalKind; repo: string | null; pr: number | null; run_id: number | null } {
     const target = str(o.data.target);
     const cmd = stripCmdTarget(target);
-    // Classify kind and extract pr/run_id ONLY from the structured command/target, never free message text.
-    const kind = classifyKind(cmd, str(o.data.kind), null, target, null);
+    // Classify kind and extract pr/run_id ONLY from structured fields and command/target, never free message text.
+    const kind = classifyKind(cmd, str(o.data.kind), null, target, null, o.data.action_kind);
     const m = parseCommandMeta(cmd, o.data);
     return { kind, ...m };
   }
@@ -954,10 +964,12 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     const offer = offerId ? offersById.get(offerId) ?? null : null;
     const tokenId = str(g.data.token_id);
     const approved = tokenId ? approvedByToken.get(tokenId) ?? null : null;
-    const requestId = str(g.data.request_id) ?? str(offer?.data.request_id);
-    const applied = requestId ? applyByRequest.get(requestId) ?? null : null;
-
     const target = str(offer?.data.target) ?? str(g.data.target);
+    const requestId =
+      str(g.data.request_id) ??
+      str(offer?.data.request_id) ??
+      (target?.startsWith("config-apply ") ? target.split(/\s+/)[1] ?? null : null);
+    const applied = requestId ? applyByRequest.get(requestId) ?? null : null;
     const offerCmd = stripCmdTarget(str(offer?.data.target));
     const approvedCmd = str(approved?.data.command);
     const command =
@@ -968,8 +980,9 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     const approvedMsg = str(approved?.data.message);
     const message = offerQuestion ?? approvedMsg;
 
-    const meta = parseRepoPrRun(command, message, { ...g.data, ...offer?.data, ...approved?.data }, sessionRepoOf(g.row.session_id));
-    const kind = classifyKind(command, str(g.data.kind), null, target, message);
+    const mergedData: JsonObj = { ...g.data, ...offer?.data, ...approved?.data };
+    const meta = parseRepoPrRun(command, message, mergedData, sessionRepoOf(g.row.session_id));
+    const kind = classifyKind(command, str(g.data.kind), null, target, message, mergedData.action_kind);
     const whatText = extractWhatFromText(message);
     const why = str(approved?.data.reason) ?? extractWhyFromText(offerQuestion) ?? extractWhyFromText(approvedMsg) ?? str(g.row.reason);
 
@@ -1040,6 +1053,7 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
       cleanupKind,
       null,
       message,
+      combined.action_kind,
     );
 
     const proofCode =
@@ -1156,7 +1170,7 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     const command = str(d.data.command) ?? stripCmdTarget(str(d.data.target));
     const message = str(d.data.message);
     const meta = parseRepoPrRun(command, message, d.data, sessionRepoOf(d.row.session_id));
-    const kind = classifyKind(command, d.data.action === "harness-apply" ? "harness" : null, null, str(d.data.target), message);
+    const kind = classifyKind(command, d.data.action === "harness-apply" ? "harness" : null, null, str(d.data.target), message, d.data.action_kind);
     const skip = findUnclaimedSkipForDecline(d.row.session_id, d.row.time, kind, parseCommandMeta(command, d.data));
     const skipCode = str(skip?.data.reason);
     const jevP = num(skip?.data.p);
@@ -1230,7 +1244,7 @@ export function approvalsPage(db: Database, q: ApprovalsQuery = {}): ApprovalsPa
     const meta = parseRepoPrRun(command, question, matchedOffer?.data ?? {}, sessionRepoOf(sid));
     const header = str(matchedOffer?.data.header) ?? argStr?.match(OFFER_HEADER_RE)?.[1] ?? null;
     const grantKind = str(matchedOffer?.data.kind) ?? (header === "Apply patch" || header === "Apply config" ? "harness" : null);
-    const kind = classifyKind(command, grantKind, null, target, question);
+    const kind = classifyKind(command, grantKind, null, target, question, matchedOffer?.data.action_kind);
     const rawSkip =
       matchedOffer && (kind === "merge" || kind === "deploy") ? skipByOfferSeq.get(matchedOffer.row.seq) ?? null : null;
     const skip = rawSkip && !usedOfferSkipSeqs.has(rawSkip.row.seq) ? rawSkip : null;

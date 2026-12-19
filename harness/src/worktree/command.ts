@@ -8,7 +8,7 @@ import { judge, type NoulQuestion } from "../judgment.ts"
 import { consume, holds } from "../ledger/authority.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { mode, seed } from "../ledger/registry.ts"
-import { createQuestionOffer, elicitConfirm, questionToolClient, type OfferQuestion } from "../mcp/confirm.ts"
+import { approvalMetaFields, confirmOrOffer, sanitizeLine, type ApprovalMeta, type OfferQuestion } from "../mcp/confirm.ts"
 import { homedir, tmpdir } from "node:os"
 import { shellCtx } from "../shell/ctx.ts"
 import { checkShell } from "../shell/rules.ts"
@@ -21,20 +21,14 @@ const MAX_COMMAND_LEN = 1000
 const MAX_REASON_LEN = 300
 // Reject shell metacharacters, backslashes, newlines, control chars (incl. ANSI ESC/BS), and Unicode bidi overrides before quote parsing.
 const FORBIDDEN_RAW = /[;&|`$<>()\\\r\n\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/
-const REASON_ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/g
-const REASON_UNSAFE_RE = /[\x00-\x1f\x7f\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 
 export function sanitizeReason(raw: string | undefined): string | undefined {
-  if (!raw) return undefined
-  const cleaned = raw.replace(REASON_ANSI_RE, "").replace(REASON_UNSAFE_RE, " ").replace(/\s+/g, " ").trim()
-  if (!cleaned) return undefined
-  return cleaned.length > MAX_REASON_LEN ? cleaned.slice(0, MAX_REASON_LEN).trimEnd() : cleaned
+  return sanitizeLine(raw, MAX_REASON_LEN)
 }
 
 function cleanSingleLine(raw: unknown): string | undefined {
   if (typeof raw !== "string" || !raw) return undefined
-  const cleaned = raw.replace(REASON_ANSI_RE, "").replace(REASON_UNSAFE_RE, " ").replace(/\s+/g, " ").trim()
-  return cleaned || undefined
+  return sanitizeLine(raw, Number.POSITIVE_INFINITY)
 }
 
 function formatPrWhat(
@@ -2276,6 +2270,7 @@ function runRmDanglingLink(
     event: "command.approved",
     outcome: "allow",
     data: {
+      action_kind: "cleanup",
       command: tok.trimmed,
       argv: tok.argv,
       auto: true,
@@ -2682,55 +2677,120 @@ export async function approveCommand(
     return false
   }
 
-  const clientName = server?.getClientVersion()?.name
-  if (questionToolClient(clientName)) {
-    let target = makeTarget(trimmed)
-    let token = holds(db, { kind: "merge", session: a.session, target })
-    let matchedStripped = false
-    let strippedArgs: string[] | undefined
-    let strippedArgv: string[] | undefined
-    let strippedTrimmed: string | undefined
-    let strippedTarget: string | undefined
-    if (!token && isMerge && gh?.flags.has("--delete-branch")) {
-      strippedArgs = stripDeleteBranch(args)
-      strippedArgv = ["gh", ...strippedArgs]
-      strippedTrimmed = formatCommand(strippedArgv)
-      strippedTarget = makeTarget(strippedTrimmed)
-      const strippedToken = holds(db, { kind: "merge", session: a.session, target: strippedTarget })
-      if (strippedToken) {
-        token = strippedToken
-        matchedStripped = true
+  const buildApprovalMeta = (opts?: { gate?: CiGateResult; envLabel?: string }): ApprovalMeta => {
+    if (isGit && gitParsed) {
+      return {
+        action_kind: "cleanup",
+        repo: gitParsed.repo,
+        ...(gitParsed.action === "branch-delete" ? { branch: gitParsed.branch } : {}),
       }
     }
-    let consumed = false
-    if (token) {
-      if (matchedStripped && strippedArgs && strippedArgv && strippedTrimmed && strippedTarget) {
+    const prFromTarget = (t: string | null | undefined): number | null => {
+      if (!t) return null
+      if (/^\d+$/.test(t)) return Number.parseInt(t, 10)
+      const u = PR_URL_RE.exec(t)
+      return u ? Number.parseInt(u[2]!, 10) : null
+    }
+    if (args[0] === "pr" && gh?.prSubcmd === "merge") {
+      const pr = opts?.gate?.kind === "green" && opts.gate.pr != null ? opts.gate.pr : prFromTarget(gh.prTarget)
+      const effectiveRepo = (opts?.gate?.kind === "green" ? opts.gate.repo : null) ?? repo
+      return { action_kind: "merge", repo: effectiveRepo, pr }
+    }
+    if (args[0] === "pr" && gh?.prSubcmd === "review") {
+      return { action_kind: "review", repo, pr: prFromTarget(gh.prTarget) }
+    }
+    if (args[0] === "api") {
+      const deploy = parseDeployApproval(args)
+      if (deploy) {
+        const runIdNum = Number.parseInt(deploy.runId, 10)
+        return {
+          action_kind: "deploy",
+          repo: deploy.repo,
+          run_id: Number.isFinite(runIdNum) ? runIdNum : null,
+          env: autoDeployed?.env ?? opts?.envLabel ?? null,
+        }
+      }
+      const remoteDel = parseRemoteBranchDelete(args)
+      if (remoteDel) {
+        return { action_kind: "cleanup", repo: remoteDel.repo, branch: remoteDel.branch }
+      }
+      const api = parseGhApiArgs(args)
+      if (API_WRITE_METHODS.has(api.effectiveMethod) && api.path) {
+        const prMerge = REST_PR_MERGE_RE.exec(api.path)
+        if (prMerge) return { action_kind: "merge", repo: prMerge[1]!, pr: Number.parseInt(prMerge[2]!, 10) }
+        const prReview = REST_PR_REVIEW_RE.exec(api.path)
+        if (prReview) return { action_kind: "review", repo: prReview[1]!, pr: Number.parseInt(prReview[2]!, 10) }
+      }
+    }
+    return { action_kind: "other", repo }
+  }
+
+  let matchedStripped = false
+  let strippedArgs: string[] | undefined
+  let strippedArgv: string[] | undefined
+  let strippedTrimmed: string | undefined
+  let lastGate: CiGateResult | undefined
+  let lastEnvLabel: string | undefined
+
+  const confirmOut = await confirmOrOffer(server, db, a.session, {
+    kind: "merge",
+    header: "Run command",
+    yesLabel: "Yes, run it",
+    yesDescription: "Runs this exact command once, now.",
+    toolName: "approve_command",
+    retryArg: "command",
+    mintGrant: false,
+    declineEvent: "command.declined",
+    failEvent: "command.failed",
+    extraEventData: () => ({ command: trimmed, argv }),
+    checkGrant: (isQuestion) => {
+      if (!isQuestion) return null
+      const target = makeTarget(trimmed)
+      const direct = holds(db, { kind: "merge", session: a.session, target })
+      if (direct) return direct
+      if (isMerge && gh?.flags.has("--delete-branch")) {
+        strippedArgs = stripDeleteBranch(args)
+        strippedArgv = ["gh", ...strippedArgs]
+        strippedTrimmed = formatCommand(strippedArgv)
+        const strippedToken = holds(db, { kind: "merge", session: a.session, target: makeTarget(strippedTrimmed) })
+        if (strippedToken) {
+          matchedStripped = true
+          return strippedToken
+        }
+      }
+      return null
+    },
+    useGrant: async (token) => {
+      if (matchedStripped && strippedArgs && strippedArgv && strippedTrimmed) {
         args = strippedArgs
         argv = strippedArgv
         trimmed = strippedTrimmed
         gh = parseGhArgs(args)
         repo = gh.repo
         approvedMessage = buildPrompt([])
-        target = strippedTarget
       }
       if (!isGit) {
         const gate = await runApprovalGate(db, a.session, args, gh, repo, run, runJudge)
+        lastGate = gate
         if (gate.kind === "refuse") return { ok: false, message: gate.message }
+        lastEnvLabel = gate.envLabel
         approvedMessage = buildPrompt(gate.statusLines ?? [], gate.envLabel)
       }
-      consumed = consume(db, token)
-    }
-    if (!consumed) {
+      if (!consume(db, token)) return { ok: false, retryOffer: true }
+      return { ok: true, message: approvedMessage }
+    },
+    prepare: async () => {
       let autoApproved = false
       const extraLines: string[] = []
       let envLabel: string | undefined
       if (!isGit) {
         const gate = await runApprovalGate(db, a.session, args, gh, repo, run, runJudge)
-        if (gate.kind === "refuse") return { ok: false, message: gate.message }
+        lastGate = gate
+        if (gate.kind === "refuse") return { status: "invalid", message: gate.message }
         envLabel = gate.envLabel
+        lastEnvLabel = envLabel
         if (gate.stripDeleteBranch) {
           extraLines.push(applyStrip(gate.stripDeleteBranch))
-          target = makeTarget(trimmed)
         }
         if (gate.statusLines?.length) extraLines.push(...gate.statusLines)
         autoApproved = (await tryAutoMerge(gate, extraLines)) || (await tryAutoDeploy(gate, extraLines))
@@ -2738,79 +2798,34 @@ export async function approveCommand(
       if (!autoApproved) {
         autoApproved = await tryAutoCleanup(extraLines, envLabel)
       }
-      if (!autoApproved) {
-        const claude = /^claude/i.test(clientName ?? "")
-        return createQuestionOffer(db, {
-          session: a.session,
-          kind: "merge",
-          target,
-          header: "Run command",
-          question: buildPrompt(extraLines, envLabel),
-          options: [
-            { label: "Yes, run it", description: "Runs this exact command once, now." },
-            { label: "No", description: "Nothing runs." },
-          ],
-          ...(claude ? { multiSelect: false as const } : {}),
-          message: claude
-            ? "Pass `questions` verbatim to AskUserQuestion, then call approve_command again with the same command."
-            : "Pass `questions` verbatim to the question tool, then call approve_command again with the same command.",
-        })
+      if (autoApproved) return { status: "auto", message: approvedMessage }
+      return {
+        status: "ready",
+        target: makeTarget(trimmed),
+        message: buildPrompt(extraLines, envLabel),
+        meta: buildApprovalMeta({ gate: lastGate, envLabel }),
       }
-    }
-    if (token) tokenId = token
-  } else {
-    let autoApproved = false
-    const extraLines: string[] = []
-    let envLabel: string | undefined
-    if (!isGit) {
-      const gate = await runApprovalGate(db, a.session, args, gh, repo, run, runJudge)
-      if (gate.kind === "refuse") return { ok: false, message: gate.message }
-      envLabel = gate.envLabel
-      if (gate.stripDeleteBranch) {
-        extraLines.push(applyStrip(gate.stripDeleteBranch))
+    },
+    revalidate: () => {
+      if (!state.tag) return { ok: true }
+      const afterState = computeStateBinding({ isGit, gitParsed, args, gh, repo }, run, runGit)
+      if (!afterState.ok || afterState.tag !== state.tag) {
+        return { ok: false, reason: "Refused: target state changed while waiting for confirmation. Inspect and ask again." }
       }
-      if (gate.statusLines?.length) extraLines.push(...gate.statusLines)
-      autoApproved = (await tryAutoMerge(gate, extraLines)) || (await tryAutoDeploy(gate, extraLines))
-    }
-    if (!autoApproved) {
-      autoApproved = await tryAutoCleanup(extraLines, envLabel)
-    }
-    if (!autoApproved) {
-      const res = await elicitConfirm(server, buildPrompt(extraLines, envLabel), "Yes, run it")
-      const manualFallback = `Could not ask Alex directly. He can run it himself: ! ${trimmed}`
+      return { ok: true }
+    },
+  })
 
-      if (res.status === "unsupported") return { ok: false, message: manualFallback }
-      if (res.status === "failed") {
-        upsertSession(db, { id: a.session, tool: "unknown" })
-        append(db, {
-          session_id: a.session,
-          event: "command.failed",
-          outcome: "deny",
-          reason: res.error,
-          data: { command: trimmed, argv, message: res.message, ...(res.response ? { response: res.response } : {}) },
-        })
-        return { ok: false, message: manualFallback }
-      }
-      if (res.status === "declined") {
-        upsertSession(db, { id: a.session, tool: "unknown" })
-        append(db, {
-          session_id: a.session,
-          event: "command.declined",
-          outcome: "deny",
-          reason: res.reason,
-          data: { command: trimmed, argv, message: res.message, response: res.response },
-        })
-        return { ok: false, message: "Alex said No. Nothing was run." }
-      }
-      if (state.tag) {
-        const afterState = computeStateBinding({ isGit, gitParsed, args, gh, repo }, run, runGit)
-        if (!afterState.ok || afterState.tag !== state.tag) {
-          return { ok: false, message: "Refused: target state changed while waiting for confirmation. Inspect and ask again." }
-        }
-      }
-      approvedMessage = res.message
-    }
+  if (confirmOut.status === "offer") return confirmOut.response
+  if (confirmOut.status === "invalid") return { ok: false, message: confirmOut.message }
+  if (confirmOut.status === "declined") return { ok: false, message: "Alex said No. Nothing was run." }
+  if (confirmOut.status === "unsupported" || confirmOut.status === "failed") {
+    return { ok: false, message: `Could not ask Alex directly. He can run it himself: ! ${trimmed}` }
   }
+  if (confirmOut.status === "held") tokenId = confirmOut.tokenId
+  if (confirmOut.status === "granted") approvedMessage = confirmOut.message
+
+  const approvalMeta = buildApprovalMeta({ gate: lastGate, envLabel: lastEnvLabel })
 
   upsertSession(db, { id: a.session, tool: "unknown" })
   append(db, {
@@ -2819,6 +2834,7 @@ export async function approveCommand(
     outcome: "allow",
     prompt_text: approvedMessage,
     data: {
+      ...approvalMetaFields(approvalMeta),
       command: trimmed,
       argv,
       message: approvedMessage,

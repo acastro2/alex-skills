@@ -24,7 +24,8 @@ import type { Deliver } from "../waker/deliver.ts"
 import { query, REPORTS } from "./query.ts"
 import { AGENT_STATUSES, listAgents } from "./roster.ts"
 import { openChats } from "../open/chats.ts"
-import { elicitGrant, offerHarnessApply, questionToolClient } from "./confirm.ts"
+import { confirmOrOffer } from "./confirm.ts"
+import { applyFresh, getApplyRequest, harnessApplySpec, requestFresh } from "../proof/apply.ts"
 import { handleConfigApply, requestConfig } from "../proof/config-apply.ts"
 
 type Args = Record<string, unknown>
@@ -95,19 +96,6 @@ async function viaOptional(rel: string, fn: string, notYet: string, call: (f: (.
   const f = ((await import(file)) as Record<string, unknown>)[fn]
   if (typeof f !== "function") return { ok: false, message: `${rel} does not export ${fn}()` }
   return call(f as (...a: unknown[]) => unknown)
-}
-
-// The harness-change path runs in a fresh process each call. This server lives as long as its session, and
-// Bun keeps the modules it first loaded, so an in-process call would review and apply with stale code
-// (seen live 2026-11-25: a review diffed against the wrong base after an apply).
-function viaFresh(rel: string, fn: string, args: unknown): unknown {
-  const file = join(import.meta.dir, "..", rel)
-  const ledger = join(import.meta.dir, "..", "ledger", "db.ts")
-  const code = `const m = await import(${JSON.stringify(file)}); const { openLedger } = await import(${JSON.stringify(ledger)});
-const db = openLedger(); try { console.log(JSON.stringify(await m[${JSON.stringify(fn)}](db, JSON.parse(process.env.HARNESS_ARGS)))) } finally { db.close() }`
-  const p = Bun.spawnSync([process.execPath, "-e", code], { env: { ...process.env, HARNESS_ARGS: JSON.stringify(args) }, stdout: "pipe", stderr: "pipe" })
-  if (p.exitCode !== 0) throw new Error(p.stderr.toString().trim().split("\n").slice(-3).join(" ") || `${rel} ${fn} failed`)
-  return JSON.parse(p.stdout.toString().trim().split("\n").pop() || "null")
 }
 
 export const TOOLS: Tool[] = [
@@ -287,7 +275,7 @@ export const TOOLS: Tool[] = [
     ),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     run: (a, c) =>
-      viaFresh("proof/apply.ts", "request", {
+      requestFresh({
         session: c.session,
         sha: str(a, "sha", true),
         cwd: str(a, "cwd"),
@@ -309,32 +297,46 @@ export const TOOLS: Tool[] = [
     run: async (a, c) => {
       const requestId = str(a, "request_id", true)
       const cwd = str(a, "cwd")
-      const req = c.db.query("select id, session_id, sha, state from requests where id = ?").get(requestId) as {
-        id: string
-        session_id: string | null
-        sha: string
-        state: string
-      } | null
+      const req = getApplyRequest(c.db, requestId)
       if (!req) return { ok: false, reason: "unknown request" }
       if (req.state !== "open") return { ok: false, reason: `request is ${req.state}` }
 
-      if (!holds(c.db, { kind: "harness", session: req.session_id ?? "", requestId: req.id })) {
-        const clientName = c.server?.getClientVersion()?.name
-        if (questionToolClient(clientName)) {
-          return offerHarnessApply(c.db, c.session, { request_id: requestId, cwd }, clientName)
-        }
-        const res = await elicitGrant(c.server, c.db, c.session, { request_id: requestId, cwd })
-        if (res.status === "declined") return { ok: false, message: "Alex said No. Nothing was done." }
-        if (res.status === "invalid") return { ok: false, message: res.message }
-        if (res.status !== "granted") {
-          const why = res.status === "unsupported" ? "client does not support elicitation" : res.error
-          return {
-            ok: false,
-            message: `No grant for this request. Could not ask Alex directly (${why}); Alex can approve on the harness page or run \`harness approve ${req.sha.slice(0, 8)}\` in a terminal.`,
+      const out = await confirmOrOffer(c.server, c.db, c.session, {
+        kind: "harness",
+        action: "harness-apply",
+        requestId: req.id,
+        header: "Apply patch",
+        yesLabel: "Yes, apply",
+        yesDescription: "Applies this harness change once, now.",
+        toolName: "harness_apply",
+        retryArg: "request_id",
+        checkCapabilityBeforePrepare: true,
+        checkGrant: () => holds(c.db, { kind: "harness", session: req.session_id ?? "", requestId: req.id }),
+        prepare: () => {
+          const spec = harnessApplySpec(c.db, { request_id: requestId, cwd })
+          if (!spec.ok) return { status: "invalid", message: spec.message }
+          return { status: "ready", target: spec.target, message: spec.message, requestId: spec.requestId, meta: { action_kind: "harness" } }
+        },
+        revalidate: () => {
+          const latest = getApplyRequest(c.db, req.id)
+          if (latest?.state !== "open") {
+            return { ok: false, reason: `request is ${latest?.state ?? "unknown"}`, journalFail: true }
           }
+          return { ok: true }
+        },
+      })
+
+      if (out.status === "offer") return out.response
+      if (out.status === "declined") return { ok: false, message: "Alex said No. Nothing was done." }
+      if (out.status === "invalid") return { ok: false, message: out.message }
+      if (out.status === "unsupported" || out.status === "failed") {
+        const why = out.status === "unsupported" ? "client does not support elicitation" : out.error
+        return {
+          ok: false,
+          message: `No grant for this request. Could not ask Alex directly (${why}); Alex can approve on the harness page or run \`harness approve ${req.sha.slice(0, 8)}\` in a terminal.`,
         }
       }
-      return viaFresh("proof/apply.ts", "apply", { requestId, cwd })
+      return applyFresh({ requestId, cwd })
     },
   },
   {
