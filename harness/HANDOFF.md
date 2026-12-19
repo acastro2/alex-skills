@@ -1,6 +1,6 @@
 # HANDOFF: harness
 
-Updated: 2026-12-19, `later-fixes` (HANDOFF cleanup, macOS service restart, journal/sync row limits)
+Updated: 2026-12-19, `later-restart-gate` (gate live service restart to the default state dir)
 
 ## 2026-12-19: Later fixes (`later-fixes`)
 
@@ -12,6 +12,7 @@ Updated: 2026-12-19, `later-fixes` (HANDOFF cleanup, macOS service restart, jour
   - `harness/src/ledger/journal.ts`: non-verbatim `prompt_text` and `reason` are capped at 200,000 UTF-8 bytes with a `\n…[truncated]` marker; non-verbatim `data_json` over 200,000 bytes is stored as valid JSON `{truncated, bytes, sha256, preview}` (preview about 10,000 bytes). Verbatim rows (`verbatim: true` or `grant.offer`) are never truncated; a row whose sync wire size exceeds 5,500,000 bytes throws before any insert. Small rows stay byte-identical.
   - `harness/src/sync/client.ts`: `buildBatch()` rejects any serialized row above `SYNC_MAX_BODY_BYTES - 4096` (5,995,904 bytes) with the outbox seq and size, and rejects a final batch over `SYNC_MAX_BODY_BYTES` (6,000,000 bytes). The 900,000-byte soft batch target and the single large row path are unchanged.
   - `docs/specs/harness-cloud-sync.md`, `harness/README.md`: documented the 6 MB worker body limit, per-row hard/soft batch limits, single large row up to the body limit, and journal row caps.
+- **Service restart gate:** `apply()` and `harness-rollback` restart the live service only when the state dir is the default `~/.local/state/harness`, so tests and probes with a temp `HARNESS_STATE_DIR` never restart it.
 - **Check:** `cd harness && bun test tests/sync.test.ts tests/ledger.test.ts tests/apply-safety.test.ts`; `cd harness && bun test tests/sec-l07-apply.test.ts tests/sec-l08-jobs.test.ts`; `cd harness/cloud && npx --no-install wrangler deploy --dry-run`; `bash -n harness/bin/harness-rollback`.
 - **Do not:** truncate verbatim journal rows, raise row/batch limits above 6 MB without checking the Durable Object SQLite 8 MB row limit, or touch `~/.local/state/harness` during tests.
 
