@@ -783,7 +783,7 @@ async function evalGateBand(
   data: Record<string, unknown>,
   passDecision: string,
   fmt: {
-    refuse: (p: number) => string
+    warn: (p: number, jevLine: (summary: string) => string) => string[]
     pass: (p: number, jevLine: (summary: string) => string) => string[]
     unsure: (score: string, jevLine: (summary: string) => string) => string[]
   },
@@ -815,16 +815,16 @@ async function evalGateBand(
 
   scored.sort((a, b) => b[1] - a[1])
   const scoreStr = p !== null ? p.toFixed(2) : "n/a"
-  const whyLine = scored.length
-    ? `Why ${scoreStr}: ${scored.map(([label, v]) => `${label} ${v.toFixed(2)}`).join(", ")}`
-    : null
   const rowData = scored.length ? { ...data, p, factors: factorValues } : { ...data, p }
 
   if (p !== null && p >= CI_REFUSE_P) {
-    const base = fmt.refuse(p)
-    const msg = whyLine ? `${base}\n${whyLine}` : base
-    recordGate(db, session, event, "refuse", rowData, msg)
-    return { kind: "refuse", message: msg }
+    recordGate(db, session, event, "warn", rowData)
+    return {
+      kind: "warn",
+      statusLines: fmt.warn(p, (summary) => formatJevLine("🔴", summary, p!.toFixed(2), scored)),
+      jevP: p,
+      jevSource,
+    }
   }
   if (p !== null && p <= CI_UNRELATED_P) {
     recordGate(db, session, event, passDecision, rowData)
@@ -936,7 +936,7 @@ async function checkMergeCi(
   const label = allNames.length > 0 ? formatCheckNames(allNames) : "no checks ran"
   return withStrip(
     await evalGateBand(db, session, "ci.gate", CI_MATTERS_Q, CI_FACTORS, state, runJudge, { pr, repo, failing, pending, none }, "unrelated", {
-      refuse: (p) => `Refused: CI ${label} covers this change (Jev ${p.toFixed(2)}). Fix it or wait for green, then ask again.`,
+      warn: (_p, jev) => [ciStatusLine, jev(`CI ${label} covers this change — check before you tap Yes`)],
       pass: (_p, jev) => [ciStatusLine, jev("unrelated to this change")],
       unsure: (_s, jev) => [ciStatusLine, jev("unsure — check before you tap Yes")],
     }),
@@ -1429,10 +1429,11 @@ export async function checkDeployApproval(
     },
     "match",
     {
-    refuse: (p) => `Refused: Plan (${planSummary}) has changes the PR does not explain (Jev ${p.toFixed(2)}). Check the plan before approving.`,
-    pass: (_p, jev) => [`🟢 PLAN: ${planSummary}`, jev("matches the PR")],
-    unsure: (_s, jev) => [`🟡 PLAN: ${planSummary}`, jev("unsure — check before you tap Yes")],
-  })
+      warn: (_p, jev) => [`🟡 PLAN: ${planSummary}`, jev("plan has changes the PR does not explain — check before you tap Yes")],
+      pass: (_p, jev) => [`🟢 PLAN: ${planSummary}`, jev("matches the PR")],
+      unsure: (_s, jev) => [`🟡 PLAN: ${planSummary}`, jev("unsure — check before you tap Yes")],
+    },
+  )
   return gate.kind === "refuse" ? gate : { ...gate, envLabel }
 }
 
@@ -1477,7 +1478,7 @@ async function checkPrApproval(
     files: meta.files,
   })
   return evalGateBand(db, session, "review.gate", REVIEW_RISK_Q, REVIEW_FACTORS, state, runJudge, { pr, repo: resolved.repo, failing, pending, none }, "clean", {
-    refuse: (p) => `Refused: PR #${pr} has a reason not to approve (${reviewSummary}, Jev ${p.toFixed(2)}). Check the PR before approving.`,
+    warn: (_p, jev) => [ciStatusLine, jev(`PR #${pr} has a reason not to approve (${reviewSummary}) — check before you tap Yes`)],
     pass: (_p, jev) => [ciStatusLine, jev("looks clean")],
     unsure: (_s, jev) => [ciStatusLine, jev("unsure — check before you tap Yes")],
   })

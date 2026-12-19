@@ -52,7 +52,17 @@ function gateRows(event: "ci.gate" | "deploy.gate" | "review.gate"): Array<{ out
   return rows.map((r) => ({ outcome: r.outcome, data: JSON.parse(r.data_json) }))
 }
 
-test("merge by PR URL extracts repo and PR number, runs CI gate, and refuses at 0.9", async () => {
+// Rule (Alex 2026-12-19): Jev >= 0.80 on ci/deploy/review gates warns and still asks Alex. Only deterministic checks hard-refuse.
+function jevWarnLine(out: { questions?: Array<{ question: string }> }): string | undefined {
+  return out.questions?.[0]?.question.split("\n").find((l) => l.startsWith("🔴"))
+}
+
+// No auto-merge / auto-deploy may fire on a warned gate.
+function autoEvents(): string[] {
+  return (db.query("select event from journal where event in ('merge.auto','deploy.auto')").all() as { event: string }[]).map((r) => r.event)
+}
+
+test("merge by PR URL extracts repo and PR number, runs CI gate, and warns and asks at 0.9", async () => {
   const seenCalls: string[][] = []
   const fakeJudge: typeof judge = async () => ({ matters: { value: 0.9, source: "jev" } })
   const fakeGh: Gh = (args) => {
@@ -84,20 +94,20 @@ test("merge by PR URL extracts repo and PR number, runs CI gate, and refuses at 
   )
 
   expect(out.ok).toBe(false)
-  expect(out.needs_question).toBeUndefined()
-  expect(out.message).toStartWith("Refused: CI ")
-  expect(out.message).toContain("0.90")
+  expect(out.needs_question).toBe(true)
+  expect(jevWarnLine(out)).toContain("0.90")
   expect(seenCalls.some((a) => a[0] === "pr" && a[1] === "checks" && a.includes("412") && a.includes("acme/app"))).toBe(true)
   expect(seenCalls.some((a) => a[0] === "pr" && a[1] === "merge")).toBe(false)
+  expect(autoEvents()).toEqual([])
 
   const rows = gateRows("ci.gate")
   expect(rows).toHaveLength(1)
-  expect(rows[0]!.outcome).toBe("deny")
-  expect(rows[0]!.data).toMatchObject({ pr: 412, repo: "acme/app", p: 0.9, decision: "refuse" })
+  expect(rows[0]!.outcome).toBe("allow")
+  expect(rows[0]!.data).toMatchObject({ pr: 412, repo: "acme/app", p: 0.9, decision: "warn" })
   expect(verifyChain(db).ok).toBe(true)
 })
 
-test("merge by branch name and no target resolve PR via gh pr view, refuse at 0.9, and warn when resolution fails", async () => {
+test("merge by branch name and no target resolve PR via gh pr view, warn at 0.9, and warn when resolution fails", async () => {
   const fakeJudge: typeof judge = async () => ({ matters: { value: 0.9, source: "jev" } })
   const fakeGh: Gh = (args) => {
     if (args[0] === "pr" && args[1] === "view" && args.includes("number")) {
@@ -130,8 +140,8 @@ test("merge by branch name and no target resolve PR via gh pr view, refuse at 0.
     fakeJudge,
   )
   expect(byBranch.ok).toBe(false)
-  expect(byBranch.needs_question).toBeUndefined()
-  expect(byBranch.message).toStartWith("Refused: CI ")
+  expect(byBranch.needs_question).toBe(true)
+  expect(jevWarnLine(byBranch)).toContain("0.90")
 
   // No target (current branch)
   const current = await approveCommand(
@@ -143,8 +153,8 @@ test("merge by branch name and no target resolve PR via gh pr view, refuse at 0.
     fakeJudge,
   )
   expect(current.ok).toBe(false)
-  expect(current.needs_question).toBeUndefined()
-  expect(current.message).toStartWith("Refused: CI ")
+  expect(current.needs_question).toBe(true)
+  expect(jevWarnLine(current)).toContain("0.90")
 
   // Failed resolution -> existing CI state unknown warn line
   const failGh: Gh = (args) => {
@@ -169,8 +179,8 @@ test("merge by branch name and no target resolve PR via gh pr view, refuse at 0.
 
   const rows = gateRows("ci.gate")
   expect(rows).toHaveLength(3)
-  expect(rows[0]!.data).toMatchObject({ pr: 518, repo: "acme/app", decision: "refuse" })
-  expect(rows[1]!.data).toMatchObject({ pr: 518, repo: null, decision: "refuse" })
+  expect(rows[0]!.data).toMatchObject({ pr: 518, repo: "acme/app", decision: "warn" })
+  expect(rows[1]!.data).toMatchObject({ pr: 518, repo: null, decision: "warn" })
   expect(rows[2]!.data).toMatchObject({ decision: "unsure", unknown: true })
   expect(verifyChain(db).ok).toBe(true)
 })
@@ -242,7 +252,7 @@ function makeDeployGh(opts: {
   }
 }
 
-test("deployment approval refuses at 0.9, passes with 'matches' and plan summary at 0.1, warns on missing plan, warns on judge timeout", async () => {
+test("deployment approval warns and asks at 0.9, passes with 'matches' and plan summary at 0.1, warns on missing plan, warns on judge timeout", async () => {
   const sampleLog = [
     "2026-12-05T10:00:01.1234567Z \x1b[1m# aws_s3_bucket.analytics will be created\x1b[0m",
     "2026-12-05T10:00:01.2234567Z \x1b[31m# aws_rds_cluster.prod will be destroyed\x1b[0m",
@@ -252,13 +262,18 @@ test("deployment approval refuses at 0.9, passes with 'matches' and plan summary
 
   const deployCmd = "gh api repos/acme/infra/actions/runs/9001/pending_deployments -f state=approved -F 'environment_ids[]=12'"
 
-  // 1. Refuse at 0.9 (also exercises pr list fallback when pull_requests is empty)
+  // 1. Warn and ask at 0.9, no POST yet (also exercises pr list fallback when pull_requests is empty)
   let seenState = ""
+  const inner = makeDeployGh({ planLog: sampleLog, pullRequests: [], prListNum: 88 })
+  const posts: string[][] = []
   const refuseOut = await approveCommand(
     makeQuestionServer("opencode"),
     db,
     { session: "s1", command: deployCmd },
-    makeDeployGh({ planLog: sampleLog, pullRequests: [], prListNum: 88 }),
+    (args) => {
+      if (args.some((a) => a.startsWith("state=")) || args.includes("-X")) posts.push(args)
+      return inner(args)
+    },
     undefined,
     async (_qs, state) => {
       seenState = state
@@ -266,10 +281,11 @@ test("deployment approval refuses at 0.9, passes with 'matches' and plan summary
     },
   )
   expect(refuseOut.ok).toBe(false)
-  expect(refuseOut.needs_question).toBeUndefined()
-  expect(refuseOut.message).toStartWith("Refused:")
-  expect(refuseOut.message).toContain("0.90")
-  expect(refuseOut.message).toContain("1 to add, 0 to change, 1 to destroy")
+  expect(refuseOut.needs_question).toBe(true)
+  expect(jevWarnLine(refuseOut)).toContain("0.90")
+  expect(refuseOut.questions![0]!.question).toContain("1 to add, 0 to change, 1 to destroy")
+  expect(posts).toEqual([])
+  expect(autoEvents()).toEqual([])
   const parsed = JSON.parse(seenState)
   expect(parsed.title).toBe("Add analytics S3 bucket")
   expect(parsed.files).toEqual(["infra/s3.tf"])
@@ -331,8 +347,8 @@ test("deployment approval refuses at 0.9, passes with 'matches' and plan summary
 
   const rows = gateRows("deploy.gate")
   expect(rows).toHaveLength(4)
-  expect(rows[0]!.outcome).toBe("deny")
-  expect(rows[0]!.data).toMatchObject({ repo: "acme/infra", run_id: 9001, decision: "refuse", p: 0.9 })
+  expect(rows[0]!.outcome).toBe("allow")
+  expect(rows[0]!.data).toMatchObject({ repo: "acme/infra", run_id: 9001, decision: "warn", p: 0.9 })
   expect(rows[1]!.outcome).toBe("allow")
   expect(rows[1]!.data).toMatchObject({ decision: "match", p: 0.1 })
   expect(rows[2]!.data).toMatchObject({ decision: "unsure", unknown: true, p: null })
@@ -430,8 +446,10 @@ test("non-approval gh api calls (state=rejected, GET) skip the deployment gate",
   expect(gateRows("deploy.gate")).toHaveLength(0)
 })
 
-test("PR approval refuses at 0.9, warns at 0.5, and journals review.gate", async () => {
+test("PR approval warns and asks at 0.9, warns at 0.5, and journals review.gate", async () => {
+  const reviewCalls: string[][] = []
   const fakeGh: Gh = (args) => {
+    reviewCalls.push(args)
     if (args[0] === "pr" && args[1] === "view") {
       return {
         code: 0,
@@ -452,7 +470,7 @@ test("PR approval refuses at 0.9, warns at 0.5, and journals review.gate", async
     return { code: 0, stdout: "", stderr: "" }
   }
 
-  // Refuse at 0.9
+  // Warn and ask at 0.9, no review submitted yet
   let seenState = ""
   const refuseOut = await approveCommand(
     makeQuestionServer("opencode"),
@@ -466,9 +484,9 @@ test("PR approval refuses at 0.9, warns at 0.5, and journals review.gate", async
     },
   )
   expect(refuseOut.ok).toBe(false)
-  expect(refuseOut.needs_question).toBeUndefined()
-  expect(refuseOut.message).toStartWith("Refused:")
-  expect(refuseOut.message).toContain("0.90")
+  expect(refuseOut.needs_question).toBe(true)
+  expect(jevWarnLine(refuseOut)).toContain("0.90")
+  expect(reviewCalls.some((a) => a[0] === "pr" && a[1] === "review")).toBe(false)
   const parsed = JSON.parse(seenState)
   expect(parsed.title).toBe("Update README typo")
   expect(parsed.files).toEqual(["README.md", ".env.prod"])
@@ -490,14 +508,14 @@ test("PR approval refuses at 0.9, warns at 0.5, and journals review.gate", async
 
   const rows = gateRows("review.gate")
   expect(rows).toHaveLength(2)
-  expect(rows[0]!.outcome).toBe("deny")
-  expect(rows[0]!.data).toMatchObject({ pr: 42, repo: "acme/app", decision: "refuse", p: 0.9 })
+  expect(rows[0]!.outcome).toBe("allow")
+  expect(rows[0]!.data).toMatchObject({ pr: 42, repo: "acme/app", decision: "warn", p: 0.9 })
   expect(rows[1]!.outcome).toBe("allow")
   expect(rows[1]!.data).toMatchObject({ pr: 42, repo: "acme/app", decision: "unsure", p: 0.5 })
   expect(verifyChain(db).ok).toBe(true)
 })
 
-test("gate factors render sorted Why line on unsure and refuse and journal factors", async () => {
+test("gate factors render sorted breakdown on unsure and on the red warn line, and journal factors", async () => {
   const fakeGh: Gh = (args) => {
     if (args[0] === "pr" && args[1] === "checks") {
       return {
@@ -552,14 +570,14 @@ test("gate factors render sorted Why line on unsure and refuse and journal facto
     }),
   )
   expect(refuseOut.ok).toBe(false)
-  expect(refuseOut.needs_question).toBeUndefined()
-  expect(refuseOut.message).toContain("Why")
-  expect(refuseOut.message.split("\n")[1]).toBe("Why 0.90: gates prod 0.95, covers the change 0.80, looks flaky/infra 0.10")
+  expect(refuseOut.needs_question).toBe(true)
+  expect(jevWarnLine(refuseOut)).toContain("0.90 — gates prod 0.95, covers the change 0.80, looks flaky/infra 0.10")
 
   const rows = gateRows("ci.gate")
   expect(rows).toHaveLength(2)
   expect(rows[0]!.data).toMatchObject({ p: 0.55, decision: "unsure", factors: { covers: 0.7, flaky: 0.4, prod: 0.9 } })
-  expect(rows[1]!.data).toMatchObject({ p: 0.9, decision: "refuse", factors: { covers: 0.8, flaky: 0.1, prod: 0.95 } })
+  expect(rows[1]!.outcome).toBe("allow")
+  expect(rows[1]!.data).toMatchObject({ p: 0.9, decision: "warn", factors: { covers: 0.8, flaky: 0.1, prod: 0.95 } })
   expect(verifyChain(db).ok).toBe(true)
 })
 
