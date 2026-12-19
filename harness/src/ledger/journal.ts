@@ -4,6 +4,34 @@ import { getMeta, setMeta } from "./db.ts"
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex")
 
+// Cap non-verbatim stored text so a new journal row cannot exceed the sync body limit (6 MB).
+const TRUNC_MARKER = "\n…[truncated]"
+const TEXT_MAX_BYTES = 200_000
+const DATA_JSON_MAX_BYTES = 200_000
+const DATA_PREVIEW_BYTES = 10_000
+// Verbatim rows (review diffs, grant offers) are never truncated; reject rows too large to sync.
+const VERBATIM_SYNC_ROW_MAX_BYTES = 5_500_000
+
+// Longest prefix of s that is at most maxBytes of UTF-8 and ends on a character boundary.
+function utf8Prefix(s: string, maxBytes: number): string {
+  const buf = Buffer.from(s, "utf8")
+  if (buf.length <= maxBytes) return s
+  let end = Math.max(0, maxBytes)
+  let i = end - 1
+  while (i >= 0 && (buf[i]! & 0xc0) === 0x80) i--
+  if (i >= 0) {
+    const b = buf[i]!
+    const need = b < 0x80 ? 1 : (b & 0xe0) === 0xc0 ? 2 : (b & 0xf0) === 0xe0 ? 3 : (b & 0xf8) === 0xf0 ? 4 : 1
+    if (end - i < need) end = i
+  }
+  return buf.subarray(0, end).toString("utf8")
+}
+
+function capText(s: string, maxBytes: number): string {
+  if (Buffer.byteLength(s, "utf8") <= maxBytes) return s
+  return utf8Prefix(s, maxBytes - Buffer.byteLength(TRUNC_MARKER, "utf8")) + TRUNC_MARKER
+}
+
 // Longest secret shapes first. Labelled forms keep their label so the row stays readable.
 const SECRETS: [RegExp, string][] = [
   [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/g, "Bearer [redacted]"],
@@ -93,11 +121,59 @@ function rowHash(prev: string, r: Stored): string {
 
 const anchor = (db: Database) => getMeta(db, "chain_anchor") ?? "genesis"
 
+// Estimated size of the sync wire row, matching the shape buildBatch() serializes.
+function syncRowBytes(r: Stored): number {
+  return Buffer.byteLength(
+    JSON.stringify({
+      outbox_seq: Number.MAX_SAFE_INTEGER,
+      seq: Number.MAX_SAFE_INTEGER,
+      session_id: r.session_id,
+      turn: r.turn,
+      time: r.time,
+      event: r.event,
+      rule_id: r.rule_id,
+      outcome: r.outcome,
+      reason: r.reason,
+      prompt_text: r.prompt_text,
+      args_hash: r.args_hash,
+      output_hash: r.output_hash,
+      data_json: r.data_json,
+      prev_hash: "0".repeat(64),
+      row_hash: "0".repeat(64),
+    }),
+    "utf8",
+  )
+}
+
 // Events that count as a worker's own activity. The harness's own rows (nudge, inject, wake.delivered) do not.
 const ACTIVITY = new Set(["prompt", "stop", "stop.sendback", "session.start"])
 
 export function append(db: Database, row: JournalRow): number {
   const verbatim = Boolean(row.verbatim || row.event === "grant.offer")
+  let reason = row.reason == null ? null : verbatim ? row.reason : scrub(row.reason)
+  let promptText = row.prompt_text == null ? null : verbatim ? row.prompt_text : scrub(row.prompt_text)
+  let dataJson: string | null = null
+  if (row.data !== undefined) {
+    if (verbatim) {
+      dataJson = JSON.stringify(row.data)
+    } else {
+      const json = JSON.stringify(scrubData(row.data))
+      const bytes = Buffer.byteLength(json, "utf8")
+      dataJson =
+        bytes > DATA_JSON_MAX_BYTES
+          ? JSON.stringify({
+              truncated: true,
+              bytes,
+              sha256: sha256(json),
+              preview: utf8Prefix(json, DATA_PREVIEW_BYTES),
+            })
+          : json
+    }
+  }
+  if (!verbatim) {
+    if (reason != null) reason = capText(reason, TEXT_MAX_BYTES)
+    if (promptText != null) promptText = capText(promptText, TEXT_MAX_BYTES)
+  }
   const stored: Stored = {
     session_id: row.session_id,
     turn: row.turn ?? null,
@@ -105,11 +181,19 @@ export function append(db: Database, row: JournalRow): number {
     event: row.event,
     rule_id: row.rule_id ?? null,
     outcome: row.outcome ?? null,
-    reason: row.reason == null ? null : verbatim ? row.reason : scrub(row.reason),
-    prompt_text: row.prompt_text == null ? null : verbatim ? row.prompt_text : scrub(row.prompt_text),
+    reason,
+    prompt_text: promptText,
     args_hash: row.args === undefined ? null : sha256(typeof row.args === "string" ? row.args : JSON.stringify(row.args)),
     output_hash: row.output == null ? null : sha256(row.output),
-    data_json: row.data === undefined ? null : JSON.stringify(verbatim ? row.data : scrubData(row.data)),
+    data_json: dataJson,
+  }
+  if (verbatim) {
+    const size = syncRowBytes(stored)
+    if (size > VERBATIM_SYNC_ROW_MAX_BYTES) {
+      throw new Error(
+        `journal row for event "${stored.event}" is ${size} bytes, exceeds the ${VERBATIM_SYNC_ROW_MAX_BYTES}-byte sync row limit`,
+      )
+    }
   }
   return db
     .transaction(() => {

@@ -90,4 +90,7 @@ STEP=commit "$BUN" -e "$JS"
 if [ "$(uname -s)" = "Linux" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet harness-serve 2>/dev/null; then
   systemctl --user restart harness-serve || echo "harness-rollback: restored, but harness-serve restart failed" >&2
 fi
+if [ "$(uname -s)" = "Darwin" ] && command -v launchctl >/dev/null 2>&1 && launchctl print "gui/$(id -u)/com.alex.harness-serve" >/dev/null 2>&1; then
+  launchctl kickstart -k "gui/$(id -u)/com.alex.harness-serve" || echo "harness-rollback: restored, but harness-serve restart failed" >&2
+fi
 echo "harness-rollback: restored $SHA"
