@@ -1,12 +1,10 @@
 // Claude Code command hook: `bun src/adapters/claude.ts <event> [--harness-id=<id>]`.
 // Reads the hook JSON on stdin, asks the core, prints the Claude output shape.
-import type { LiteCall } from "../../guard-lite.ts"
-import { decide } from "../core.ts"
-import { HOOK_BUSY_MS, setBusyTimeout } from "../ledger/db.ts"
+import { DECIDE_TIMEOUT_MS, decideWithFallback, failureCheck, setHookBusyTimeout, withTimeout } from "../core.ts"
 import type { Decision, EventName } from "../types.ts"
 import { claudeToolName, fromClaude } from "./normalize.ts"
 
-export const DECIDE_TIMEOUT_MS = 2500
+export { DECIDE_TIMEOUT_MS, failureCheck, withTimeout }
 const EVENTS: EventName[] = ["session.start", "prompt", "tool.before", "tool.after", "stop", "session.end"]
 
 export interface HookResult {
@@ -95,54 +93,20 @@ function toResult(name: EventName, stdin: any, d: Decision): HookResult {
   }
 }
 
-/**
- * Failure-mode check for a call the core could not decide: the pure rules of guard-lite.ts (destructive shell, ledger-write,
- * harness-self, harness-config-write, page-port, main-checkout-write, harness MCP, subagent spawn) and a push to the default branch.
- * Fails closed when guard-lite cannot run.
- */
-export async function failureCheck(call: LiteCall): Promise<string | null> {
-  try {
-    const { unavailableCheck } = await import("../../guard-lite.ts")
-    return await unavailableCheck(call)
-  } catch {
-    return "harness unavailable: fallback guard failed; retry after recovery."
-  }
-}
-
-/** Failure mode: pure rules, harness MCP, subagent spawns, and page-port fail closed; other events pass. */
-async function failureMode(name: EventName, stdin: any): Promise<HookResult> {
-  if (name !== "tool.before") return SILENT
-  try {
-    const { claudeCall } = await import("../../guard-lite.ts")
-    const call = claudeCall(stdin)
-    const msg = call ? await failureCheck(call) : null
-    return msg === null ? SILENT : denyOutput(msg)
-  } catch {
-    return denyOutput("harness unavailable: fallback guard failed; retry after recovery.")
-  }
-}
-
-export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`decide timed out after ${ms} ms`)), ms)
-    p.then(
-      (v) => (clearTimeout(t), resolve(v)),
-      (e) => (clearTimeout(t), reject(e)),
-    )
-  })
-}
-
 export async function handle(name: EventName, raw: string): Promise<HookResult> {
   let stdin: any = {}
   try {
     stdin = raw.trim() ? JSON.parse(raw) : {}
-    if (process.env.HARNESS_TEST_THROW === "1") throw new Error("HARNESS_TEST_THROW")
+  } catch {
+    return SILENT
+  }
+  try {
     const ev = fromClaude(name, stdin)
     // The compact-state rule needs to know why the session started. HarnessEvent has no field for it.
-    const d = await withTimeout(decide(ev), DECIDE_TIMEOUT_MS)
+    const d = await decideWithFallback(ev)
     return toResult(name, stdin, d)
   } catch {
-    return failureMode(name, stdin)
+    return name === "tool.before" ? denyOutput("harness unavailable: fallback guard failed; retry after recovery.") : SILENT
   }
 }
 
@@ -153,7 +117,7 @@ if (import.meta.main) {
     const raw = await Bun.stdin.text().catch(() => "")
     // A locked ledger must end in a fast core failure, so guard-lite decides. Only a tool call waits that short:
     // for the other events a skipped write would silently skip a rule that fails open anyway.
-    if (name === "tool.before") setBusyTimeout(HOOK_BUSY_MS)
+    if (name === "tool.before") setHookBusyTimeout()
     result = await handle(name, raw)
   }
   if (result.stdout) process.stdout.write(result.stdout + "\n")
