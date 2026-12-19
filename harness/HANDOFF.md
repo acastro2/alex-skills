@@ -1,6 +1,19 @@
 # HANDOFF: harness
 
-Updated: 2026-12-18, PRs #104–#109 merged to `main` (#110 `ci-status-circle` tracked separately)
+Updated: 2026-12-19, PRs #104–#111 merged to `main`; architecture deepening ready on `harness-arch-deepen`
+
+## 2026-12-19: Architecture deepening across 6 seams (`harness-arch-deepen`)
+
+- **Why:** Deepening review identified 6 shallow/duplicated seams across the highest-churn `harness/` modules: 3 duplicated confirmation state machines, 3 separate `gh`/`gh api` argv parsers + a circular import (`command.ts <-> deploy-auto.ts`), inverted adapter imports + fallback drift, duplicated process-kill loops, 6 diverging `isWorker` checks, and `ledger <-> proof` / `policies <-> proof` import cycles.
+- **What changed:**
+  1. **Confirmation, request-apply, and structured approvals:** unified the confirmation/grant state machine in `harness/src/mcp/confirm.ts`, moved apply review/formatting helpers into `harness/src/proof/apply.ts`, emitted structured approval metadata and fixed `"config.applied"` correlation in `harness/src/serve/approvals.ts`, and routed `harness/src/worktree/cleanup-auto.ts` through injected `Gh`/`Git` adapters.
+  2. **GitHub command classifier:** added pure in-process `harness/src/shell/gh.ts` shared by `harness/src/shell/rules.ts`, `harness/src/worktree/command.ts`, and `harness/src/worktree/deploy-auto.ts`, breaking the `command.ts <-> deploy-auto.ts` cycle.
+  3. **Tool-guard dispatch & fallback:** moved timeout + fail-closed fallback behind `harness/src/core.ts`, routed `guardExecute` and `harness/guard-lite.ts` through `harness/src/policies/table.ts`, removed `opencode-plugin.ts -> claude.ts` inversion, and closed `github-delete` / `poll-loop` fallback drift.
+  4. **Process runtime:** folded `harness/src/policies/resources.ts` (deleted) and shared `/proc`/cgroup/agent-root/two-phase-kill mechanics into `harness/src/policies/processes.ts`, leaving `janitor.ts` on classification rules and `cgroup.ts` on cgroup limits.
+  5. **Session context:** promoted `agentId`/`agentType` onto `HarnessEvent` (`harness/src/types.ts`), removed `adapters/normalize.ts -> policies/staleworker.ts`, and centralized `isWorker`/`nonRoot`/`sinceResumeSeq`/`hasPendingQuestion` in `harness/src/policies/root.ts`.
+  6. **Proof & read model:** moved `cdDir` into `harness/src/shell/parse.ts`, broke `ledger/integrity.ts <-> proof/bundle.ts` and `proof/run-verify.ts <-> policies/worker.ts` cycles, shared git base/doc-only helpers between `proof/verify.ts` and `proof/gate.ts`, centralized D70 active-grant SQL in `harness/src/ledger/authority.ts`, and deleted dead `harness/src/serve/db.ts`.
+- **Check:** `cd harness && bun test` (813 pass, 0 fail), `uv run --with pyyaml==6.0.4 python3 scripts/validate_skill_graph.py`, and `bun src/eval/replay.ts diff`.
+- **Do not:** touch `~/.local/state/harness/ledger.db` during tests or probes, or re-introduce imports from `policies/` into `adapters/` or from `proof/` into `ledger/`.
 
 ## 2026-12-18: Miner offline retrofit (`harness-miner-retrofit`)
 
