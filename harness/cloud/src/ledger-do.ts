@@ -234,13 +234,16 @@ export class LedgerDO extends DurableObject<Env> {
           rows.push(r)
         }
         // The R2 object is deleted after this, so never accept a short or damaged read:
-        // the object must hold exactly seq first..last once each, ending on the manifest hash.
+        // the object must hold exactly seq first..last once each, ending on the manifest hash,
+        // with an unbroken hash chain, and no row may name another machine or stream.
         rows.sort((a, b) => a.local_seq - b.local_seq)
         const first = Number(m.first_seq)
         const shapeOk =
           rows.length === Number(m.row_count) &&
           rows.length === Number(m.last_seq) - first + 1 &&
           rows.every((r, i) => r.local_seq === first + i) &&
+          rows.every((r) => (!r.machine_id || r.machine_id === m.machine_id) && (!r.stream_id || r.stream_id === m.stream_id)) &&
+          rows.every((r, i) => typeof r.row_hash === "string" && (i === 0 || r.prev_hash === rows[i - 1]!.row_hash)) &&
           rows[rows.length - 1]?.row_hash === m.last_hash
         if (!shapeOk) {
           try {
@@ -254,8 +257,8 @@ export class LedgerDO extends DurableObject<Env> {
               `INSERT OR IGNORE INTO journal(machine_id, stream_id, local_seq, session_id, turn, time, event, rule_id, outcome, reason,
                  prompt_text, args_hash, output_hash, data_json, prev_hash, row_hash, received_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              r.machine_id || m.machine_id,
-              r.stream_id || m.stream_id,
+              m.machine_id,
+              m.stream_id,
               r.local_seq,
               r.session_id ?? null,
               r.turn ?? null,
@@ -277,8 +280,8 @@ export class LedgerDO extends DurableObject<Env> {
             const got = this.sql
               .exec(
                 "SELECT row_hash FROM journal WHERE machine_id = ? AND stream_id = ? AND local_seq = ?",
-                r.machine_id || m.machine_id,
-                r.stream_id || m.stream_id,
+                m.machine_id,
+                m.stream_id,
                 r.local_seq,
               )
               .toArray()[0] as { row_hash: string } | undefined
