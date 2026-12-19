@@ -68,6 +68,7 @@ flowchart LR
 Journal rows are hot in the DO `journal` table and cold in R2 bucket `harness-sync-archive`.
 
 - `maybeArchive` runs after each ingest. When the hot `journal` table passes `ARCHIVE_MAX_ROWS` (default `500000`), it moves the oldest rows to R2.
+- The bucket has an R2 lock rule `journal-archive` on prefix `journal/` with indefinite retention (added 2026-12-18). Archived objects cannot be deleted or overwritten; new keys still write.
 - Archive keys are dated per machine, stream, and UTC day: `journal/<machine_id>/<stream_id>/<YYYY>/<MM>/<DD>/<first_seq>-<last_seq>.jsonl`. The object is JSONL with rows in `local_seq` order.
 - Archiving never rewrites an existing key. It calls `head` first and skips the put when the key exists.
 - The DO deletes hot rows only after every put succeeds. Manifest rows in `journal_batches` are inserted in the same transaction as the deletes.
