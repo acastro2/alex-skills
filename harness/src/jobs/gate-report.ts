@@ -142,7 +142,7 @@ function emptyGateSummary(): GateSummary {
 
 function bucketDecision(decision: string, outcome: string | null): GateBucket {
   if (decision === "refuse" || outcome === "deny") return "refuse"
-  if (decision === "unsure") return "unsure"
+  if (decision === "unsure" || decision === "warn") return "unsure"
   return "pass"
 }
 

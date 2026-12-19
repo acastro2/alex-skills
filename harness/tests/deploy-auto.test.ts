@@ -165,8 +165,8 @@ test("Given a BT prod deploy with a successful dev apply, equal summed plan coun
   expect(rows("command.approved").filter((r) => r.data.auto === true)).toHaveLength(1)
 })
 
-// One row per rule 1-8. `refuse` rows are Jev's existing hard refusal (p >= 0.80): no question, no POST.
-const SKIPS: Array<{ rule: string; change: (s: Scenario) => void; refuse?: boolean }> = [
+// One row per rule 1-8. All rows skip auto-deploy and ask Alex (including Jev >= 0.80, which warns and asks).
+const SKIPS: Array<{ rule: string; change: (s: Scenario) => void }> = [
   { rule: "1 not a Builder Tools repo", change: (s) => (s.repo = "acme/infra") },
   { rule: "2 environment is not prod", change: (s) => (s.env = "staging") },
   { rule: "3 dev apply failed", change: (s) => (job(s, 203).conclusion = "failure") },
@@ -178,7 +178,7 @@ const SKIPS: Array<{ rule: string; change: (s: Scenario) => void; refuse?: boole
   { rule: "6 prod counts differ from dev", change: (s) => (job(s, 301).log = plan(4, 1, 0)) },
   { rule: "7 Jev score above 0.20", change: (s) => (s.p = 0.35) },
   { rule: "7 Jev fallback", change: (s) => (s.source = "fallback") },
-  { rule: "7 Jev refuses at 0.90", change: (s) => (s.p = 0.9), refuse: true },
+  { rule: "7 Jev warns at 0.90", change: (s) => (s.p = 0.9) },
   { rule: "8 hourly cap reached (10 prior)", change: (s) => (s.priorAuto = 10) },
   // Plan evidence must be complete and unambiguous. Each row keeps dev/prod plans that match, so only the evidence gap differs.
   { rule: "evidence: extra plan job Plan_prod_eu (not classified as prod) destroys 9", change: (s) => s.jobs.push({ id: 401, name: "Plan_prod_eu", conclusion: "success", log: plan(0, 0, 9) }) },
@@ -205,19 +205,13 @@ const SKIPS: Array<{ rule: string; change: (s: Scenario) => void; refuse?: boole
 ]
 
 for (const c of SKIPS) {
-  test(`Given ${c.rule}, When approve_command runs, Then it ${c.refuse ? "refuses" : "asks Alex"}, runs no POST, and ${c.refuse ? "writes no deploy.auto row" : "journals why it skipped"}`, async () => {
+  test(`Given ${c.rule}, When approve_command runs, Then it asks Alex, runs no POST, and journals why it skipped`, async () => {
     const s = scenario()
     c.change(s)
     const { out, calls } = await run(s)
 
     expect(posts(calls)).toHaveLength(0)
     expect(autoRows()).toHaveLength(0)
-    if (c.refuse) {
-      expect(out.ok).toBe(false)
-      expect(out.needs_question).toBeUndefined()
-      expect(out.message).toStartWith("Refused:")
-      return
-    }
     expect(out.ok).toBe(false)
     expect(out.needs_question).toBe(true)
     expect(out.questions![0]!.question).toContain("🟡 AUTO:")

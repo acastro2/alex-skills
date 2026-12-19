@@ -63,6 +63,14 @@ test("runGateReport counts gate decisions, refusal factor means, and continue ra
       outcome: "allow",
       data: { decision: "unrelated", repo: "acastro2/alex-skills", pr: 13, p: 0.1 },
     })
+    // Jev >= 0.80 now warns and asks Alex (outcome allow): it is "unsure", never a pass and never a refusal.
+    append(db, {
+      session_id: "root-1",
+      time: now - 1 * DAY,
+      event: "ci.gate",
+      outcome: "allow",
+      data: { decision: "warn", repo: "acastro2/alex-skills", pr: 14, p: 0.9, factors: { covers: 0.9 } },
+    })
     append(db, {
       session_id: "root-1",
       time: now - 3 * DAY,
@@ -119,7 +127,7 @@ test("runGateReport counts gate decisions, refusal factor means, and continue ra
 
     const outDir = join(dir, "reports")
     const summary = await runGateReport(db, { now, outDir, noGh: true })
-    expect(summary).toContain("7 gate events")
+    expect(summary).toContain("8 gate events")
     expect(summary).toContain("3 refusals")
     expect(summary).toContain("continue 50.0%")
 
@@ -127,7 +135,7 @@ test("runGateReport counts gate decisions, refusal factor means, and continue ra
     expect(existsSync(reportFile)).toBe(true)
     const md = readFileSync(reportFile, "utf8")
     expect(md).toContain("Next run: Friday 2026-12-11 18:00 America/Chicago.")
-    expect(md).toContain("| `ci.gate` | 4 | 2 | 1 | 1 |")
+    expect(md).toContain("| `ci.gate` | 5 | 2 | 2 | 1 |")
     expect(md).toContain("| `deploy.gate` | 2 | 1 | 0 | 1 |")
     expect(md).toContain("| `review.gate` | 1 | 0 | 0 | 1 |")
     expect(md).toContain("covers=0.80 (n=2)")
@@ -146,6 +154,7 @@ test("runGateReport counts gate decisions, refusal factor means, and continue ra
     expect(row!.reason).toBe(reportFile)
     const data = JSON.parse(row!.data_json)
     expect(data.gates["ci.gate"].refuse).toBe(2)
+    expect(data.gates["ci.gate"].unsure).toBe(2)
     expect(data.gates["ci.gate"].refusalFactors.covers).toEqual({ mean: 0.8, n: 2 })
     expect(data.gates["deploy.gate"].refusalFactors.destroy).toEqual({ mean: 0.95, n: 1 })
     expect(data.nudge.current).toEqual({ nudges: 2, total: 4, rate: 0.5 })

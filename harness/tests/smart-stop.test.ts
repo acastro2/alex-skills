@@ -432,6 +432,51 @@ test("catches prose waits for GitHub Actions deployment/PR approvals via self_do
   }
 })
 
+// Rule (Alex 2026-12-19): only a `done` workstream skips stop-finish. `blocked` is a label the agent sets itself,
+// so it must not hide a prose wait on an approval the agent can send through approve_command.
+test("a blocked workstream still runs stop-finish; done skips it; a pending question still allows the stop", async () => {
+  const reply =
+    "Still waiting on you: approve `tf-production` on [run 48454545086](https://github.com/acme/infra/actions/runs/48454545086)."
+  const cases: { state: "blocked" | "done"; question?: boolean; outcome: "allow" | "deny" }[] = [
+    { state: "blocked", outcome: "deny" },
+    { state: "done", outcome: "allow" },
+    { state: "blocked", question: true, outcome: "allow" },
+  ]
+  for (let i = 0; i < cases.length; i++) {
+    const c = cases[i]!
+    const session = `s-ws-${i}`
+    const now = Date.now()
+    await decide(ev({ event: "prompt", session, prompt: "ship the deploy", time: now }))
+    db.query("insert into workstreams(id, owner_session_id, title, state, updated_at, objective) values(?, ?, ?, ?, ?, ?)").run(
+      `ws-${i}`,
+      session,
+      "Deploy",
+      c.state,
+      now,
+      "Ship the deploy",
+    )
+    if (c.question) {
+      await decide(
+        ev({
+          event: "tool.before",
+          session,
+          toolName: "askuserquestion",
+          input: { questions: [{ header: "Approve", question: "Approve prod?", options: [{ label: "Yes", description: "Go" }, { label: "No", description: "Cancel" }] }] },
+          time: now + 10,
+        }),
+      )
+    }
+    const d = await stop(reply, { session, time: now + 20 })
+    expect(d.outcome).toBe(c.outcome)
+    if (c.outcome === "deny") {
+      expect(d.ruleId).toBe("stop-finish")
+      expect(d.message).toBe(`[stop-finish] ${SELF_DO_MSG}`)
+    } else {
+      expect(lastStopData(session).self_do).toBeUndefined()
+    }
+  }
+})
+
 test("resets stop-finish nudge budget after wake.delivered or question.answered within the same turn", async () => {
   const s = "s-wake-reset"
   const now = Date.now()

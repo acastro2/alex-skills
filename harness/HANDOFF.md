@@ -1,6 +1,17 @@
 # HANDOFF: harness
 
-Updated: 2026-12-18, PR #113 (sync hot/cold storage) merged and live in production
+Updated: 2026-12-19, `harness-warn-gates-unblock` (Jev warn-and-ask gates, `warn` bucketing, `stop-finish` on `blocked` workstreams)
+
+## 2026-12-19: Jev warn-and-ask approval gates and `stop-finish` on `blocked` workstreams (`harness-warn-gates-unblock`)
+
+- **Why:** Jev scores at or above `0.80` on `ci.gate`, `deploy.gate`, and `review.gate` hard-refused commands that Alex still wanted to review and approve, and marking a workstream `blocked` skipped `stop-finish` even when the agent stopped in prose on an approval it could send through `approve_command`.
+- **What changed:**
+  - `harness/src/worktree/command.ts`: `evalGateBand` at `p >= CI_REFUSE_P` (`0.80`) now journals `recordGate(db, session, event, "warn", rowData)` (outcome `"allow"`, decision `"warn"`) and returns `{ kind: "warn", statusLines, jevP: p, jevSource }` instead of hard-refusing. All three callers (`ci.gate`, `deploy.gate`, `review.gate`) render the Jev warning via `formatJevLine("🔴", summary, p!.toFixed(2), scored)`. `deploy.gate` keeps `🟡 PLAN: ${planSummary}` so the `🔴` line carries the Jev score and sorted factors. Deterministic hard-refusals (red CI, merge conflicts, `--admin` with failing/pending CI, empty/mismatched `pending_deployments`, GraphQL/REST bypass, opaque `--input`/`@file`) and auto-merge/auto-deploy thresholds (`p <= 0.20`) are unchanged.
+  - `harness/src/jobs/gate-report.ts`: `bucketDecision` maps `decision === "warn"` to `"unsure"` (never `"pass"` and never `"refuse"`).
+  - `harness/src/policies/stop.ts`: renamed `workstreamClosedOrBlocked` to `workstreamClosed` so `stop-finish` runs on `blocked` workstreams and skips only when the latest owned workstream state is `"done"`. Pending questions and approvals still allow the stop via `hasPendingQuestionOrApproval`.
+  - `harness/README.md`: updated `stop-finish` descriptions to state that only `done` workstreams skip it.
+- **Check:** `cd harness && bun test tests/approval-gates.test.ts tests/gate-report.test.ts tests/smart-stop.test.ts tests/merge-ci-gate.test.ts tests/auto-merge.test.ts tests/deploy-auto.test.ts` (0 fail); `uv run --with pyyaml==6.0.4 python3 scripts/validate_skill_graph.py` (PASS).
+- **Do not:** touch `~/.local/state/harness/ledger.db` during tests, relax deterministic hard-refusals in `harness/src/worktree/command.ts`, or auto-approve warned gates (`p >= 0.80`).
 
 ## 2026-12-18: Sync hot/cold journal storage and export (`harness-sync-hot-cold`)
 

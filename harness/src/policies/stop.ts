@@ -263,14 +263,14 @@ function hasPendingQuestionOrApproval(db: Database, session: string, turn: numbe
   )
 }
 
-function workstreamClosedOrBlocked(db: Database, session: string): boolean {
+function workstreamClosed(db: Database, session: string): boolean {
   const row = q1<{ state: string | null }>(
     db,
     "select state from workstreams where owner_session_id = ? order by updated_at desc, id desc limit 1",
     session,
   )
   const st = (row?.state ?? "").trim().toLowerCase()
-  return st === "done" || st === "blocked"
+  return st === "done"
 }
 
 async function finishCheck(c: StopCtx): Promise<Check | null> {
@@ -415,7 +415,7 @@ export const STOP_CHECKS: StopCheck[] = [
   single(
     "stop-finish",
     (c) => finishCheck(c),
-    (c) => !c.worker && !wrappedThisTurn(c.env.db, c.env.ev.session, c.env.turn) && !workstreamClosedOrBlocked(c.env.db, c.env.ev.session),
+    (c) => !c.worker && !wrappedThisTurn(c.env.db, c.env.ev.session, c.env.turn) && !workstreamClosed(c.env.db, c.env.ev.session),
   ),
 ]
 
