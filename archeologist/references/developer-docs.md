@@ -5,7 +5,7 @@ configs, or other file types.
 
 **Path**: `~/Developer/`
 
-Search this in the secondary sweep (after transcripts + Cortex + Obsidian). Restrict to
+Search this in the secondary sweep (after transcripts + Cortex + Knowledge vault). Restrict to
 markdown files only.
 
 ## Strategy E1: Broad triage (.md files only)

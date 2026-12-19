@@ -112,5 +112,5 @@ Publish the web view on every real run through the artifact provider configured 
 - Run the full exclusion screen on `summary`, `stage_moves`, `shipped`, and `rows` before writing `view.json`.
 - Never write unapproved stage moves or unreviewed edits into the view or email.
 - `render_view.py` validates `http`/`https` URL schemes including `artifact_url` and `outlook_draft_url`, allowed stages, and `YYYY-MM-DD` dates. It never embeds raw `facts` and escapes all HTML and embedded JSON. Exit code `2` means fix the input JSON; never edit the script to bypass validation.
-- Save local copies to `config.reports.view`, defaulting to `$OBSIDIAN_VAULT/Reports/Portfolio/<YYYY-Www>.html` resolved from `$OBSIDIAN_VAULT` (never a literal path), along with its companion `.email.html` file.
+- Save local copies to `config.reports.view`, defaulting to `$(kb root)/Reports/Portfolio/<YYYY-Www>.html` resolved with `$(kb root)` (never a literal path), along with its companion `.email.html` file.
 - Hand Alex the direct `private` artifact link, plus the Outlook draft link if created, for review. Never switch visibility to shared or send email without his explicit yes.

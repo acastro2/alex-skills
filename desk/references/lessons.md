@@ -1,6 +1,6 @@
 # Lessons
 
-`desk`'s lessons pillar maintains Alex's personal knowledge base in Obsidian (`Bard/`), fed from
+`desk`'s lessons pillar maintains Alex's personal knowledge base in the knowledge vault (`Bard/`), fed from
 AI-coding session history, scribe meeting notes, and comms. It is NOT a brag doc, a PR machine,
 or a provenance-citation system. It is a knowledge base. One concept per note, flat folder
 (ideas and specs are the only subfolders), navigated by search / tags / graph / `Bard.base`.
@@ -10,11 +10,12 @@ Three frames govern it:
   required field. (https://cloud.google.com/blog/products/data-analytics/how-the-open-knowledge-format-can-improve-data-sharing)
 - **PKM** — Seek-Sense-Share; flat + search-first; capture by half-life and
   actively purge, do not hoard.
-- **Obsidian-native** — wikilinks, a frontmatter `up` hub backbone, one `Bard.base`.
+- **Vault-native** — wikilinks, a frontmatter `up` hub backbone, one `Bard.base`.
 
 ## Paths (verified)
 
-- Vault root: `$OBSIDIAN_VAULT`, or the vault the `obsidian` CLI reports. Never a literal path.
+- Vault root: `VAULT="$(kb root)"`, the local working copy. Every `<vault>` in desk's
+  references is under this root. Never a literal path.
 - KB folder: `<vault>/Bard/` (flat)
 - Ideas folder: `<vault>/Bard/Ideas/` (`type: idea` only; see [Ideas](lessons-ideas.md))
 - Specs folder: `<vault>/Bard/Specs/` (`type: spec` only; see [Specs](lessons-specs.md))
@@ -26,13 +27,12 @@ Three frames govern it:
 
 - On-demand only. No scheduler, no autonomous run.
 - **Sync the vault first, every run, every mode.** Before you read or write anything
-  in the vault, run the **Start sync** in **Vault sync**. Why: this pillar edits
-  `.bard-state.json` and notes in place. A copy that is behind the other devices gives
-  an old watermark and a sync conflict when both versions land.
-- Never `git`, never run a server, never commit. (User does that outside.) The
-  `obsidian sync on` and `sync:status` calls in **Vault sync** are allowed: they talk to
-  the already-running Obsidian app, they do not start a server. `obsidian reload` is
-  BANNED: it hangs and wedges the CLI (see **Vault sync**).
+  in the vault, run the `kb pull` in **Vault sync**. Why: this pillar edits
+  `.bard-state.json` and notes in place. A copy that is behind the bucket gives
+  an old watermark and a kb conflict when both versions land.
+- Never `git`, never run a server, never commit. (User does that outside.) Use only
+  `kb pull` at the start and `kb push` at the end, per **Vault sync**. Never force,
+  retry, or overwrite a conflict.
 - Write ONLY inside `Bard/` and `Evidence/`. Never edit a hub or an existing knowledge note
   during a sweep (note→hub direction means hubs never need rewriting). `Evidence/README.md`
   and the generated catalog files are the only existing files updated in place during a sweep.
@@ -71,15 +71,15 @@ so it is derived from real work and ratified by Alex.
 3. **Present the candidate hub list to Alex and STOP for approval/edits.** Do not
    proceed until ratified.
 4. On approval, scaffold:
-   - one minimal hub note per approved hub (see [Obsidian setup](lessons-obsidian-setup.md)),
-   - `Bard.base` (copy from [Obsidian setup](lessons-obsidian-setup.md)),
+   - one minimal hub note per approved hub (see [Vault setup](lessons-obsidian-setup.md)),
+   - `Bard.base` (copy from [Vault setup](lessons-obsidian-setup.md)),
    - leave `.bard-state.json` absent; the first `scripts/lessons/state.py record` creates it.
 5. Tell Alex to apply the one-time **graph color groups** (documented in
-   [Obsidian setup](lessons-obsidian-setup.md)) — never write `.obsidian/graph.json`.
+   [Vault setup](lessons-obsidian-setup.md)) — never write the graph config file.
 
 ### `/desk lessons` (or `/bard` — normal incremental sweep, the default)
 
-0. Run **Start sync** (see **Vault sync**). Read nothing in the vault before it passes.
+0. Run `kb pull` (see **Vault sync**). Read nothing in the vault before it passes.
 1. Read `Bard/.bard-state.json`. If absent or `watermark` is null → this is a first
    sweep; if no hubs exist, run **bootstrap** first.
 2. Gather context the generation prompt needs:
@@ -217,16 +217,14 @@ so it is derived from real work and ratified by Alex.
    the script happens to accept. It writes atomically and reads the file back, so the
    `noclobber` trap that once left an old watermark in place cannot happen (2026-09-04).
    `python3 ~/.agents/skills/desk/scripts/lessons/state.py show <path>` prints the current state.
-8. **Sync the vault** — Obsidian watches the filesystem, so on-disk writes are picked
-   up on their own. Run ONLY `obsidian sync:status vault=Alex` (see **Vault sync**
-   below) and report the status line. Do NOT run `obsidian reload`: it prints
-   `Reloading...` and never returns, and it leaves the CLI wedged so the `sync:status`
-   after it times out too (verified 2026-09-03 by scribe, again 2026-09-04 by bard).
+8. **Sync the vault** — after all writes, run `kb push` (see **Vault sync** below)
+   and report the result. On exit 2, list the conflict paths and stop; do not retry
+   or overwrite. On exit 1, report the error.
 9. **Report**: per note `created | updated | skipped` + reason, plus any
    `bard/unreviewed` flags raised (notes that found no fitting hub), every `Jev unsure`
    call, the coverage ledger (one line per source), a line for evidence files copied (N
-   added, and any PII files deliberately excluded), and the vault sync status. Alex
-   reviews in Obsidian via the `Bard.base` dashboard + health view.
+   added, and any PII files deliberately excluded), and the vault push status. Alex
+   reviews via the `Bard.base` dashboard + health view.
 
 > **First real sweep — prove the pipe before trusting it.** The discover→read-raw
 > path (step 3) is the load-bearing untested assumption. On the very first run,
@@ -310,7 +308,7 @@ Enrichment is optional and additive — skip it when nothing checkable is refere
 It must never slow a sweep into a research project; a few targeted lookups per note
 at most.
 
-### STEP 3 — FORMAT (OKF envelope + Obsidian Properties)
+### STEP 3 — FORMAT (OKF envelope + YAML Properties)
 
 Flat lowercase keys, no spaces, one consistent type per key across every note.
 
@@ -454,68 +452,34 @@ during a normal sweep. This is required capture, not a separate opt-in mode.
 
 ## Vault sync
 
-This pillar writes files straight to disk, outside the Obsidian app. Obsidian watches the
-filesystem, so it picks those writes up on its own. Talk to Obsidian Sync twice per
-run through the `obsidian` CLI (installed at `/usr/local/bin/obsidian`; the vault is
-named `Alex`): once at the start, once at the end.
+The R2 bucket is the source of truth; the local folder is a working copy. This pillar
+writes files in that working copy, so it runs `kb pull` at the start of every run and
+`kb push` after its writes.
 
 ### Start sync (before anything else, every mode)
 
-The CLI has no "sync now" command (checked against the official CLI docs,
-https://obsidian.md/help/cli, 2026-11-24). `sync on` is the closest: it resumes Sync
-if it is paused and does nothing if it already runs. So "force a sync" means: make
-sure Sync runs, then wait for it to catch up.
-
 ```bash
-obsidian vault=Alex sync on       # resume Sync if paused
-obsidian sync:status vault=Alex   # repeat every 10 s, up to 2 min, until "status: synced"
+kb pull
 ```
 
-- `synced` → start the run.
-- Still `syncing` after 2 min → start the run, and put the status line in the report.
-  A false `syncing` is known (2026-10-14, below), so do not block on it.
-- Paused, an error, `Command line interface is not enabled`, or a timeout (Obsidian not
-  running) → STOP. Ask Alex through the `question` tool: fix it and retry (recommended,
-  because a stale vault gives an old watermark and sync conflicts), or run on the local copy. Never launch
-  Obsidian yourself.
-
-**Headless host (Linux VM, no `obsidian` CLI).** The vault is synced by Obsidian
-Headless (`ob sync --continuous`), run as the systemd user service `obsidian-sync`
-(verified 2026-11-24). There is no `sync:status` there; the service journal is the status.
-
-```bash
-systemctl --user restart obsidian-sync.service   # Start sync: forces a fresh pull
-sleep 30; journalctl --user -u obsidian-sync.service --since "-2min" --no-pager | tail -15
-```
-
-- `Connection successful. Detecting changes...` then `Fully synced` → start the run.
-- Restarting the service is allowed here: Alex asked for it (2026-11-24), and it is the
-  only way to force a pull. It is not the banned `obsidian reload`.
-- End sync: wait about 30 s after the last write, then read the journal again. Expect
-  `Upload complete <file>` for each file written, then `Fully synced`. Report that line.
-- Service not active, or no `Fully synced` within 2 min → STOP and ask, as above.
+- Exit 0 → start the run.
+- Exit 2 (conflict: a file changed both locally and remotely; the local file was NOT
+  overwritten and nothing was overwritten remotely) → stop, show the conflict paths,
+  and ask Alex through the `question` tool. A person merges the files; never force or
+  retry.
+- Exit 1 (error: network, auth, or missing bucket) → stop, show the output, and ask
+  Alex through the `question` tool (or report the failure). Never continue on a stale
+  copy.
 
 ### End sync (after the writes)
 
 ```bash
-obsidian sync:status vault=Alex   # expect "status: synced"
+kb push
 ```
 
-- **Never run `obsidian reload`.** It prints `Reloading...` and never returns. Worse, it
-  wedges the CLI: a `sync:status` issued after it also times out, so the sweep ends with
-  no sync confirmation at all. Verified 2026-09-03 (scribe) and again 2026-09-04 (bard).
-  It is not needed — the filesystem watcher already indexes on-disk writes.
-- Wrap the call in a 20 s timeout (macOS has no `timeout` binary; use `python3 -c` with
-  `subprocess.run(..., timeout=20)`). A timeout means Obsidian is not running: say so
-  and skip sync, never try to launch it.
-- There is **no explicit "push now" command** — Obsidian Sync flushes automatically.
-  `sync:status` returning `synced` is the confirmation; if it shows pending/syncing,
-  report that rather than claiming it's done. `syncing` is not a failure: on 2026-10-14 it
-  read `syncing` for over 30 minutes while Alex confirmed the vault was in sync (other
-  sessions keep writing to it). Report the line and ask Alex to glance at the Sync icon.
-  The only retry loop is the bounded 2-minute wait in **Start sync**.
-- Never use `sync off` / `reload` / `restart` / destructive `sync:restore` in a sweep.
-  Only `sync on` (at the start) and `sync:status` are part of the flow.
+- Exit 0 → report the vault push is done.
+- Exit 2 → list the conflict paths and stop; do not retry or overwrite.
+- Exit 1 → report the error.
 
-See [Obsidian setup](lessons-obsidian-setup.md) for the one-time scaffolding: `Bard.base`,
+See [Vault setup](lessons-obsidian-setup.md) for the one-time scaffolding: `Bard.base`,
 the hub-note template, and the graph-color-group setup.

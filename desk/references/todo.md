@@ -33,7 +33,7 @@ in Slack.
    - `--direction mine` (default): Alex owes someone an action; `who` is the person waiting or promised.
    - `--direction waiting`: someone else owes Alex an action or deliverable (delegation); `who` is the person
      Alex is waiting on.
-   - `--source-url` accepts `http://`, `https://`, `vault://`, or `obsidian://`. For scribe meeting notes, use
+   - `--source-url` accepts `http://`, `https://`, or `vault://`. For scribe meeting notes, use
      `vault://Scribe/Meetings/Transcripts/<filename>`. Bare paths and other schemes are rejected.
    - Set `--due` only from words in the source ("by Friday", a meeting date); never invent one. A repeat of
      the same link returns the existing promise: that is the dedupe.

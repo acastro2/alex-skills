@@ -68,9 +68,9 @@ Overflow rolls to `open_items`, as today. Mark each entry either `rolled` (never
 
 ## 7. The daily report note
 
-Store the daily log as a note in the Obsidian vault, not a ledger list, so one source of truth prevents two copies from drifting apart.
+Store the daily log as a note in the knowledge vault, not a ledger list, so one source of truth prevents two copies from drifting apart.
 
-**Path:** use `reports.daily`, defaulting to `$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.md`. Resolve the vault from `$OBSIDIAN_VAULT` as desk lessons does, and never write a literal path.
+**Path:** use `reports.daily`, defaulting to `$(kb root)/Reports/Daily/<YYYY-MM-DD>.md`. Resolve the vault with `$(kb root)` as desk lessons does, and never write a literal path.
 
 **Write the note on every run, even when the review writes nothing.** Update that day's note in place on a same-day rerun by appending a `Rerun HH:MM` block; never create a second file.
 

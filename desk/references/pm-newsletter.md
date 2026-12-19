@@ -33,7 +33,7 @@ Store all publication and org settings under `config.newsletter`, `config.artifa
 | `config.newsletter.feedback_url` | Link in the footer for reader feedback and pitches for the next issue | `"https://chat.acme.test/channels/dev-tools"` |
 | `config.artifacts` | Required for real runs: canonical artifact publisher object with `create_tool`, `update_tool`, `visibility_preview`, `visibility_publish`, `retention`, and `content_type` | `{"create_tool": "...", "update_tool": "...", "visibility_preview": "private", "visibility_publish": "shared", "retention": "persistent", "content_type": "text/html"}` |
 | `config.outlook` | Optional Graph draft config holding `tenant`, an Entra domain or UUID for `outlook_draft.py` that defaults to `"organizations"` | `{"tenant": "acme.onmicrosoft.com"}` |
-| `config.reports.newsletter` | Local output directory pattern for issue JSON, rendered files, and the issue's `img/` and `scenes/` | `"$OBSIDIAN_VAULT/Reports/Newsletter/<YYYY-MM>"` |
+| `config.reports.newsletter` | Local output directory pattern for issue JSON, rendered files, and the issue's `img/` and `scenes/` | `"$(kb root)/Reports/Newsletter/<YYYY-MM>"` |
 
 If any required config key including `config.artifacts` is missing before the first real run, ask Alex once and save his answers to `curated.json`.
 
@@ -45,9 +45,9 @@ Start from the rolling changelog rather than re-gathering every PR from scratch.
 
 ```bash
 python3 desk/scripts/curator/render_changelog.py \
-  --input "$OBSIDIAN_VAULT/Reports/Newsletter/changelog.json" \
+  --input "$(kb root)/Reports/Newsletter/changelog.json" \
   --digest-since 2026-11-01 \
-  --out-digest "$OBSIDIAN_VAULT/Reports/Newsletter/2026-11/digest.json"
+  --out-digest "$(kb root)/Reports/Newsletter/2026-11/digest.json"
 ```
 
 2. Run every candidate in the digest (plus any direct tip or coming-soon pitch from Alex) through Steps A, B, and C below.

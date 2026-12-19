@@ -1,7 +1,7 @@
 ---
 name: scribe
 description: >-
-  Turn Alex's meetings into cleaned transcript notes in the Obsidian vault at
+  Turn Alex's meetings into cleaned transcript notes in the knowledge vault at
   Scribe/Meetings/Transcripts, from three sources: Microsoft Teams transcripts (via the
   Microsoft 365 connector — directly in Claude Code, or through the ask-claude
   subagent in OpenCode), HiDock P1 call recordings (pulled over USB), and Apple Voice
@@ -10,7 +10,7 @@ description: >-
   runs /scribe, asks to fetch, pull, clean, transcribe or save meeting transcripts,
   call recordings, voice memos or one recording, to add speaker labels or diarize a call,
   to sync the HiDock, or to prepare meeting notes for desk. Not for writing notes into
-  Obsidian, that is desk (lessons pillar), or searching past sessions, that is archeologist.
+  the vault, that is desk (lessons pillar), or searching past sessions, that is archeologist.
   On-demand only. Read-only on the device, Voice Memos, and Microsoft 365.
   Never commits, never runs a server.
 allowed-tools: Read, Write, Edit, Grep, Glob, Bash, Task, ToolSearch, mcp__claude_ai_Microsoft_365__outlook_calendar_search, mcp__claude_ai_Microsoft_365__read_resource
@@ -52,10 +52,8 @@ graph TD
 
 ## Paths (verified 2026-09-03)
 
-- Vault root, call it `$VAULT`: `$OBSIDIAN_VAULT`, or the `path` of the open vault in
-  `~/Library/Application Support/obsidian/obsidian.json` (verified 2026-11-23: it was
-  `~/Downloads/obsidian/Alex`, not `~/Developer/...`). The `obsidian` CLI answers only when Alex
-  has turned it on in Settings > General > Advanced. Never a literal path.
+- Vault root, call it `$VAULT`: `VAULT="$(kb root)"`. `kb root` prints the local
+  working-copy root (`$KNOWLEDGE_ROOT` if set). Never a literal path.
 - Notes: `<vault>/Scribe/Meetings/Transcripts/<YYYY-MM-DD HHMM> <title>.md`
 - Glossary: `<vault>/Scribe/Glossary.md` (`- wrong => Right` lines; scribe applies, you may append)
 - State: `<vault>/Scribe/.scribe-state.json`
@@ -89,6 +87,17 @@ at a time.
 huggingface.co on every network (Prisma), so models arrive by AirDrop of the cache folders,
 zipped with `ditto -c -k --keepParent` to keep the snapshot symlinks.
 
+## Sync the vault
+
+The R2 bucket is the source of truth; the local folder is a working copy. Before a run reads
+any vault file (including `/scribe status` and the existing-note check in Teams-first dedupe),
+run `kb pull` from the vault root. Exit 0 continues. On exit 2 (conflict: a file changed both
+locally and remotely; the local file was not overwritten and nothing was overwritten remotely)
+or exit 1 (network, auth, or missing bucket), stop, show the output, and ask Alex through the
+`question` tool (or report the failure) rather than running on a stale copy. The fix for a
+conflict is a person merging the files, never forcing or retrying. After writing vault files,
+step 7 of **Summary and write** runs `kb push`.
+
 ## Hard constraints (never violate)
 
 - **On-demand only.** No scheduler, no watcher, no autonomous run.
@@ -104,8 +113,8 @@ zipped with `ditto -c -k --keepParent` to keep the snapshot symlinks.
   becomes a note, in full, including turns about HR, compensation, performance, personal topics,
   and HR cases about named people. No recording is skipped on HR grounds and no note carries a
   `[Segment withheld ...]` marker; trimmed JSON copies are no longer produced. Alex's decision,
-  2026-09-24, replacing the segment-withholding rule of 2026-09-08. Notes sync (see **Sync the
-  vault**), so this content is intended to leave this Mac.
+  2026-09-24, replacing the segment-withholding rule of 2026-09-08. Notes go to the R2 bucket
+  (see **Sync the vault**), so this content is intended to leave this Mac.
 - **scribe does not curate.** Every work recording and every Teams transcript becomes a note,
   including standups, 1:1s, and calls that turn out to be personal. Deciding what matters is
   desk's lessons job, not scribe's. The Teams-wins dedup in Source B drops a HiDock copy that carries
@@ -119,8 +128,7 @@ zipped with `ditto -c -k --keepParent` to keep the snapshot symlinks.
   wrong commitment downstream. A garbled proper noun you cannot confirm stays described, not
   named. A transcript that ends mid-sentence gets a footer line saying so.
 - **Never `git`, never a server, never commit.** Alex reviews and signs every commit himself.
-  `obsidian sync:status vault=Alex` at the end is fine (see **Sync the vault**); `obsidian reload`
-  is not, it hangs.
+  `kb push` at the end is fine (see **Sync the vault**); never force or retry a conflict.
 
 ## Modes
 
@@ -302,19 +310,15 @@ One meeting, or no subagents on this host: run all eight steps serially.
    run on a host without M365 leaves the other cursor where it was. A shared cursor would let a missed
    day fall behind `--since` and never come back. When a source cursor is absent, use
    `last_run`.
-7. **Sync the vault**: Obsidian watches the filesystem, so new files show up on their own. Run
-   only `obsidian sync:status vault=Alex` (expect `status: synced`; if it prints `Command line interface is not enabled`, report that and
-   move on, it is a setting Alex controls, not a failed run). Do NOT run
-   `obsidian reload`: on 2026-09-03 it printed `Reloading...` and never returned. Wrap the CLI in
-   a 20 s timeout (macOS has no `timeout` binary; use `python3 -c` with `subprocess.run(...,
-   timeout=20)`), and report "Obsidian not running" if it times out.
+7. **Sync the vault**: run `kb push`. Exit 0 means the working copy is uploaded. On exit 2,
+   list the conflict paths and stop; do not retry or overwrite. On exit 1, report the error.
 8. **Report** in one table: source, meeting, date, duration, speakers, note path or skip reason.
    Reasons you assign: `teams-covers`, `no-transcript`, `not-ready` (the meeting was still
    running or ended less than 30 min before the run, so a missing transcript proves nothing yet;
    the next run retries it). Reasons the sync script prints
    (`already present`, `already transcribed`, `shorter than --min-seconds`, `older than --since`):
    quote them as printed.
-   Then one line for glossary lines added and one for the vault sync status.
+   Then one line for glossary lines added and one for the vault push status.
 
 ## State file shape
 

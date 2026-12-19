@@ -23,7 +23,7 @@ Keep org names, vault paths, and artifact IDs in gitignored `curated.json`.
 
 | Key | Location | Purpose | Default or example |
 |---|---|---|---|
-| `config.reports.changelog` | `curated.json` | Path to the rolling JSON store | `"$OBSIDIAN_VAULT/Reports/Newsletter/changelog.json"` |
+| `config.reports.changelog` | `curated.json` | Path to the rolling JSON store | `"$(kb root)/Reports/Newsletter/changelog.json"` |
 | `config.artifacts` | `curated.json` | Artifact publisher (`create_tool`, `update_tool`, `visibility_publish`, `retention`, `content_type`) | Same object used by [pm-newsletter.md](pm-newsletter.md) |
 | `config.newsletter` | `curated.json` | Publication `name`, `brand`, `feedback_url`, `slack_channel`, and `artifact_tags` | Shared with `--newsletter` |
 | `newsletter.slack_channel` | `curated.json` | Slack channel name Alex pastes changelog updates into (never sent automatically) | `"#dev-tools"` |
@@ -44,7 +44,7 @@ Keep org names, vault paths, and artifact IDs in gitignored `curated.json`.
    ```
    This writes `<issue-dir>/icons.json` and `<issue-dir>/scene.css` only when the 72 px audit has zero problems. Reference both files in top-level `icons` (`{"file": "icons.json", "css": "scene.css"}`) and set each entry's `icon` to its scene id. `render_changelog.py` parses every icon SVG against a strict element and attribute allowlist and re-serializes the tree, because denylists miss HTML injection and exotic SVG payloads.
 6. **Check voice and ask Alex ONCE through the `question` tool.** Before showing the batch to Alex, write the entry text and Slack message to a file and run `python3 ../alex-voice/scripts/voice_check.py <file> --register comms` (resolve from the skills root as `alex-voice/scripts/voice_check.py`). Fix every blocker and every length warning, and never hand over output that fails. Show the full batch with each proposed entry (`date`, `kind`, `tag`, `rank`, `icon`, `title`, `summary`, `url`, `ui_url`, `sources`). Offer three options: keep all (recommended), edit entries, or drop selected entries. If Alex edits any text, re-screen every edited field against Step 2 and re-run `voice_check.py` before writing. Never publish without Alex's explicit yes.
-7. **Append and render.** Append approved entries to `changelog.json` at `config.reports.changelog` (resolve `$OBSIDIAN_VAULT` the same way desk lessons does). Set top-level `updated` to today (`YYYY-MM-DD`). Render the standalone HTML page with `desk/scripts/curator/render_changelog.py`.
+7. **Append and render.** Append approved entries to `changelog.json` at `config.reports.changelog` (resolve `$(kb root)` the same way desk lessons does). Set top-level `updated` to today (`YYYY-MM-DD`). Render the standalone HTML page with `desk/scripts/curator/render_changelog.py`.
 8. **Publish to the same URL in place.**
    - **First run** (no `newsletter.changelog.artifact_id`): upload with `config.artifacts.create_tool` using `config.artifacts.visibility_publish`, `config.artifacts.retention`, `config.artifacts.content_type`, and `config.newsletter.artifact_tags`. Store the returned ID and URL in `newsletter.changelog.artifact_id` and `newsletter.changelog.artifact_url`.
    - **Later runs:** update `newsletter.changelog.artifact_id` in place so the shared URL never changes. Upload the file from disk with the CLI, not as inline base64 through an MCP call: the page with icons is about 77 KB (100 KB as base64), which costs context twice and timed out once.
@@ -53,7 +53,7 @@ Keep org names, vault paths, and artifact IDs in gitignored `curated.json`.
      ```
      `--url` goes before `artifact`; without it `bt` stops with `no hub URL`.
 9. **Verify live and move the cursor.** Read the artifact back and check three things: its `sha256` equals `sha256sum` of your local render, `revision` went up by one, and `scan_status` is `clean` with `preview_status` `ready` (both start `pending`; read again after a minute). Look at the page too: screenshot it with Playwright in light and dark at 1280 and 393 px (`colorScheme`, `reducedMotion: "reduce"`) and check the icons read, the `"Try these first"` panel leads, and nothing scrolls sideways. When no browser is connected, the screenshots of the same local render are the visual proof; say so. Only after verification, set `newsletter.changelog.last_run` to `window_to` (the time evidence reads started, never the time the run ended, so changes landing mid-run are not missed).
-10. **Build both paste-ready messages (Slack and Teams).** After the live page verifies, run `desk/scripts/curator/render_changelog.py` for the batch window with both `--out-slack` and `--out-teams` (`--slack-kind daily` or `--slack-kind weekly`; both default to `--slack-style list`, which writes up to 5 ranked-first emoji bullets with links, hooks, `slack_ask`, and the `Full list:` URL; pass `--slack-style sentence` only if Alex asks for a one-liner; `--page-url` set to `newsletter.changelog.artifact_url`). Save both outputs next to the daily report note (`$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.slack.md` and `.teams.txt`). Why two: Slack renders `[title](url)` Markdown links and backticks on paste, whereas Teams prints literal brackets and breaks URLs, so `--out-teams` emits `•` bullets with bare URLs on the next line and no backticks. Run `voice_check.py --register comms` on the saved Slack message and fix any blocker or length warning. Print **both** messages in your reply (Slack in a fenced `markdown` block, Teams in a fenced `text` block) so Alex can paste into `config.newsletter.slack_channel` and Teams. Never send them automatically.
+10. **Build both paste-ready messages (Slack and Teams).** After the live page verifies, run `desk/scripts/curator/render_changelog.py` for the batch window with both `--out-slack` and `--out-teams` (`--slack-kind daily` or `--slack-kind weekly`; both default to `--slack-style list`, which writes up to 5 ranked-first emoji bullets with links, hooks, `slack_ask`, and the `Full list:` URL; pass `--slack-style sentence` only if Alex asks for a one-liner; `--page-url` set to `newsletter.changelog.artifact_url`). Save both outputs next to the daily report note (`$(kb root)/Reports/Daily/<YYYY-MM-DD>.slack.md` and `.teams.txt`). Why two: Slack renders `[title](url)` Markdown links and backticks on paste, whereas Teams prints literal brackets and breaks URLs, so `--out-teams` emits `•` bullets with bare URLs on the next line and no backticks. Run `voice_check.py --register comms` on the saved Slack message and fix any blocker or length warning. Print **both** messages in your reply (Slack in a fenced `markdown` block, Teams in a fenced `text` block) so Alex can paste into `config.newsletter.slack_channel` and Teams. Never send them automatically.
 
 ## 4. Schema (`changelog.json`)
 
@@ -115,31 +115,31 @@ Render the rolling HTML page:
 
 ```bash
 python3 desk/scripts/curator/render_changelog.py \
-  --input "$OBSIDIAN_VAULT/Reports/Newsletter/changelog.json" \
-  --out "$OBSIDIAN_VAULT/Reports/Newsletter/changelog.html"
+  --input "$(kb root)/Reports/Newsletter/changelog.json" \
+  --out "$(kb root)/Reports/Newsletter/changelog.html"
 ```
 
 Build the monthly newsletter digest JSON from a date window:
 
 ```bash
 python3 desk/scripts/curator/render_changelog.py \
-  --input "$OBSIDIAN_VAULT/Reports/Newsletter/changelog.json" \
+  --input "$(kb root)/Reports/Newsletter/changelog.json" \
   --digest-since 2026-11-01 \
   --digest-until 2026-11-30 \
-  --out-digest "$OBSIDIAN_VAULT/Reports/Newsletter/2026-11/digest.json"
+  --out-digest "$(kb root)/Reports/Newsletter/2026-11/digest.json"
 ```
 
 Build both paste-ready Slack and Teams messages for a date window (both daily and weekly default to `--slack-style list`, which writes up to 5 ranked-first emoji bullets with links and requires `--page-url`; `--out-teams` emits plain-text `•` bullets with bare URLs and no Markdown syntax):
 
 ```bash
 python3 desk/scripts/curator/render_changelog.py \
-  --input "$OBSIDIAN_VAULT/Reports/Newsletter/changelog.json" \
+  --input "$(kb root)/Reports/Newsletter/changelog.json" \
   --slack-since 2026-12-15 \
   --slack-until 2026-12-15 \
   --slack-kind daily \
   --page-url "https://hub.acme.test/_a/art_12345" \
-  --out-slack "$OBSIDIAN_VAULT/Reports/Daily/2026-12-15.slack.md" \
-  --out-teams "$OBSIDIAN_VAULT/Reports/Daily/2026-12-15.teams.txt"
+  --out-slack "$(kb root)/Reports/Daily/2026-12-15.slack.md" \
+  --out-teams "$(kb root)/Reports/Daily/2026-12-15.teams.txt"
 ```
 
 Sample daily output (default `--slack-style list`):
@@ -160,12 +160,12 @@ Build the weekly Slack post (`--slack-kind weekly`, same default `list` style):
 
 ```bash
 python3 desk/scripts/curator/render_changelog.py \
-  --input "$OBSIDIAN_VAULT/Reports/Newsletter/changelog.json" \
+  --input "$(kb root)/Reports/Newsletter/changelog.json" \
   --slack-since 2026-12-07 \
   --slack-until 2026-12-11 \
   --slack-kind weekly \
   --page-url "https://hub.acme.test/_a/art_12345" \
-  --out-slack "$OBSIDIAN_VAULT/Reports/Daily/2026-12-11.weekly.slack.md"
+  --out-slack "$(kb root)/Reports/Daily/2026-12-11.weekly.slack.md"
 ```
 
 Sample weekly output (`--slack-style list`):
