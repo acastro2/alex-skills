@@ -4,7 +4,7 @@
 import { scrub } from "../ledger/journal.ts"
 import { mode } from "../ledger/registry.ts"
 import { parse } from "../shell/parse.ts"
-import { agentOf } from "./staleworker.ts"
+import { isWorker } from "./root.ts"
 import { allow, hit, q1, type Env, type Out } from "./util.ts"
 
 const RULE = "poll-loop"
@@ -655,15 +655,6 @@ export function hasLoopSleep(line: string, minSec = LOOP_SLEEP_SEC, depth = 0): 
   return false
 }
 
-function isWorker(env: Env): boolean {
-  if (env.ev.parentSession || agentOf(env.ev)) return true
-  if (!env.ev.session) return false
-  const s = q1<{ p: string | null }>(env.db, "select parent_session_id as p from sessions where id = ?", env.ev.session)
-  if (s?.p) return true
-  const w = q1<{ p: string | null }>(env.db, "select parent_session_id as p from workers where worker_session_id = ? limit 1", env.ev.session)
-  return !!w?.p
-}
-
 export function guardPoll(env: Env): Out | null {
   const i = env.ev.input ?? {}
   const command = String(i.command ?? "")
@@ -714,7 +705,7 @@ export function guardPoll(env: Env): Out | null {
 
   // A single sleep >= 30 s inside a loop denies on the 1st call for every session (root and worker alike).
   if (loopSleep) {
-    const worker = isWorker(env)
+    const worker = isWorker(env.db, env.ev)
     let count = 1
     if (!worker && env.ev.session) {
       const cutoff = env.ev.time - WINDOW_MS
@@ -740,7 +731,7 @@ export function guardPoll(env: Env): Out | null {
   }
 
   if (!targets.length && !curlUrls.length) return null
-  if (!env.ev.session || isWorker(env)) return null
+  if (!env.ev.session || isWorker(env.db, env.ev)) return null
 
   const cutoff = env.ev.time - WINDOW_MS
   const rows = env.db

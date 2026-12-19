@@ -2,7 +2,7 @@
 import { grant } from "../ledger/authority.ts"
 import { addWatch } from "../waker/waker.ts"
 import { toolKind } from "../turn.ts"
-import { agentOf } from "./staleworker.ts"
+import { hasPendingQuestion, isWorker } from "./root.ts"
 import { allow, q1, toolData, type Env, type Out } from "./util.ts"
 
 const PR_URL = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/
@@ -218,11 +218,7 @@ function grantFromQuestion(env: Env): { token_id: string; target: string; offer_
   if (ev.tool !== "claude" && ev.tool !== "opencode") return []
 
   // Only a root session may mint grants (never a worker or Claude subagent).
-  const isRoot =
-    !ev.parentSession &&
-    !agentOf(ev) &&
-    !q1<{ p: string | null }>(db, "select parent_session_id as p from sessions where id = ?", ev.session)?.p
-  if (!isRoot) return []
+  if (isWorker(db, ev)) return []
 
   const rawQs = Array.isArray((ev.input as any)?.questions) ? ((ev.input as any).questions as unknown[]) : []
   if (!rawQs.length) return []
@@ -334,12 +330,7 @@ export function afterTool(env: Env): Out {
       ? granted.map((g) => `harness: grant recorded for ${g.target}, valid 2 min, single use. Run the action now.`).join("\n")
       : undefined
     const decision = context ? { outcome: "allow" as const, context } : { outcome: "allow" as const }
-    const last = q1<{ event: string }>(
-      db,
-      "select event from journal where session_id = ? and event in ('question.asked', 'question.answered') order by seq desc limit 1",
-      ev.session,
-    )
-    if (last?.event === "question.asked") return { decision, event: "question.answered", data: base }
+    if (hasPendingQuestion(db, ev.session)) return { decision, event: "question.answered", data: base }
     return { decision, data: base }
   }
 

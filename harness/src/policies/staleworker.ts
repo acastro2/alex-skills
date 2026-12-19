@@ -10,9 +10,10 @@
 import type { Database } from "bun:sqlite"
 import { append } from "../ledger/journal.ts"
 import { mode } from "../ledger/registry.ts"
-import type { HarnessEvent } from "../types.ts"
+import type { AgentFields, HarnessEvent } from "../types.ts"
 import type { Injection } from "./inject.ts"
 import { endSessionProcesses, isRegisteredProcessAlive } from "./processes.ts"
+import { agentOf } from "./root.ts"
 import { firstLine, q1, shortArg, type Env } from "./util.ts"
 import { wrappedThisTurn } from "./wrapup.ts"
 
@@ -27,12 +28,9 @@ export const ABORT_AFTER_MS = 60 * 60_000 // OpenCode only: stale this long and 
 const LOOKBACK_MS = 24 * 3600_000
 const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
-// Set by the Claude adapter on events that fire inside a subagent. HarnessEvent has no field for it.
-export interface AgentFields {
-  agentId?: string
-  agentType?: string
-}
-export const agentOf = (ev: HarnessEvent): string | undefined => (ev as HarnessEvent & AgentFields).agentId
+// Re-exported for backwards compatibility (tests and out-of-scope policies still import from staleworker.ts).
+export { agentOf }
+export type { AgentFields }
 
 export function staleMs(): number {
   const n = Number(process.env.HARNESS_STALE_WORKER_MIN)

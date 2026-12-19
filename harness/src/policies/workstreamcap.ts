@@ -1,5 +1,6 @@
 // tool.before on subagent spawns: cap new general/general-purpose spawns per prompt or answered question.
 import { mode } from "../ledger/registry.ts"
+import { sinceResumeSeq } from "./root.ts"
 import { isGeneral } from "./spawn.ts"
 import { allow, hit, q1, type Env, type Out } from "./util.ts"
 
@@ -13,12 +14,7 @@ export function guardWorkstreamCap(env: Env): Out | null {
   if (typeof i.sessionID === "string" && i.sessionID) return null
   if (!isGeneral(i.agent)) return null
 
-  const sinceSeq =
-    q1<{ s: number | null }>(
-      env.db,
-      "select max(seq) as s from journal where session_id = ? and event in ('prompt', 'question.answered')",
-      env.ev.session,
-    )?.s ?? 0
+  const sinceSeq = sinceResumeSeq(env.db, env.ev.session)
 
   const count =
     q1<{ c: number }>(

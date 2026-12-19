@@ -2,7 +2,8 @@
 import { existsSync, realpathSync } from "node:fs"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { mode } from "../ledger/registry.ts"
-import { git, hit, q1, type Env, type Out } from "./util.ts"
+import { ownerSession, sinceResumeSeq } from "./root.ts"
+import { git, hit, type Env, type Out } from "./util.ts"
 
 const RULE = "new-surface"
 const SURFACE_RE = /^((?:services|apps|terraform|infra|\.sre\/tf)\/[^/]+)\//
@@ -57,25 +58,9 @@ export function guardNewSurface(env: Env): Out | null {
   const ls = git(["ls-files", "--", surface], topRoot)
   if (!ls.ok || ls.out.trim().length > 0) return null
 
-  const owner =
-    env.ev.parentSession ||
-    q1<{ p: string | null }>(env.db, "select parent_session_id as p from sessions where id = ?", env.ev.session)?.p ||
-    env.ev.session
-
-  const lastPromptSeq =
-    q1<{ s: number | null }>(
-      env.db,
-      "select max(seq) as s from journal where session_id = ? and event = 'prompt'",
-      owner,
-    )?.s ?? 0
-
-  const answered = q1(
-    env.db,
-    "select 1 as x from journal where session_id = ? and event = 'question.answered' and seq > ? limit 1",
-    owner,
-    lastPromptSeq,
-  )
-  if (answered) return null
+  const owner = ownerSession(env.db, env.ev)
+  const lastPromptSeq = sinceResumeSeq(env.db, owner, { events: ["prompt"] })
+  if (sinceResumeSeq(env.db, owner, { events: ["question.answered"] }) > lastPromptSeq) return null
 
   return hit(
     env,

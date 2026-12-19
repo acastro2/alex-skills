@@ -15,7 +15,8 @@ import { objectiveLine } from "./policies/objective.ts"
 import { rememberAgentPid } from "./policies/cgroup.ts"
 import { killedLine } from "./policies/janitor.ts"
 import { handlePrompt } from "./policies/prompt.ts"
-import { agentData, agentOf, lastProcId, runtimeInjections, staleInjections, workerStartData } from "./policies/staleworker.ts"
+import { agentOf, hasPendingQuestion } from "./policies/root.ts"
+import { agentData, lastProcId, runtimeInjections, staleInjections, workerStartData } from "./policies/staleworker.ts"
 import { focusInjections } from "./policies/focus.ts"
 import { agentMessageInjections, drainQueuedAgentMessages } from "./policies/agentmsg.ts"
 import { stopChecks } from "./policies/stop.ts"
@@ -319,12 +320,7 @@ async function route(env: Env, off: boolean): Promise<Out> {
         off ? null : objectiveLine(db, ev.session),
         off ? null : killedLine(db, ev.session, ev.time),
       ])
-      const pending = q1<{ event: string }>(
-        db,
-        "select event from journal where session_id = ? and event in ('question.asked', 'question.answered') order by seq desc limit 1",
-        ev.session,
-      )
-      const answered = pending?.event === "question.asked" && !out.event
+      const answered = hasPendingQuestion(db, ev.session) && !out.event
       return {
         decision: text ? { outcome: "modify", context: text, ruleId: out.ruleId ?? undefined } : ALLOW,
         ...out,
