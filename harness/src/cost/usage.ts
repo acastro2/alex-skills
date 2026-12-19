@@ -103,7 +103,7 @@ export function readSessionContextTokens(
   let db: Database | undefined
   try {
     db = new Database(opencodeDbPath, { readonly: true })
-    db.exec("PRAGMA busy_timeout = 2000")
+    db.exec("PRAGMA busy_timeout = 200")
     const rows = db
       .query(
         `select data

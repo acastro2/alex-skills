@@ -253,9 +253,9 @@ describe("cost-weekly job", () => {
     append(ledger, {
       session_id: "ses_b",
       time: t2 + 1000,
-      event: "command.approved",
+      event: "command.done",
       outcome: "allow",
-      data: { command: "gh pr merge https://github.com/acastro2/alex-skills/pull/103 --merge" },
+      data: { command: "gh pr merge https://github.com/acastro2/alex-skills/pull/103 --merge", code: 0, state: "MERGED" },
     })
 
     const res = await runCostWeekly(ledger, { now, opencodeDb, claudeDir, outDir: reportDir })

@@ -4,8 +4,7 @@
 import { h, timeEl } from "../dom.ts";
 import type { Ctx, Dash2, Dash2Bar, Dash2Cat, Dash2Edge, Dash2Item, Dash2Kpi, Dash2Node, Dash2Scope, Dash2Stage, Dash2Tone } from "../ctx.ts";
 import { hashFor } from "../ctx.ts";
-import { chip, grantUntil, type Tone } from "../parts.ts";
-import { signals } from "./office.ts";
+import { chip, grantUntil, signals, type Tone } from "../parts.ts";
 
 // ---------------------------------------------------------------- patching
 

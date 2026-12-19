@@ -12,7 +12,7 @@ import { RULES, seed, setMode } from "../src/ledger/registry.ts"
 import { approveCommand } from "../src/worktree/command.ts"
 import { spawnGit, type Gh } from "../src/worktree/merge.ts"
 
-const ENV_KEYS = ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"]
+const ENV_KEYS = ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "HARNESS_NO_GH"]
 
 let dir: string
 let db: Database
@@ -24,6 +24,7 @@ beforeEach(() => {
   process.env.HARNESS_STATE_DIR = dir
   delete process.env.HARNESS_DISABLE
   savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]))
+  delete process.env.HARNESS_NO_GH
   Object.assign(process.env, {
     GIT_AUTHOR_NAME: "t",
     GIT_AUTHOR_EMAIL: "t@example.com",

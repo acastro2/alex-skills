@@ -182,9 +182,9 @@ export async function judge(
         new Promise<never>((_, rej) => (timer = setTimeout(() => rej(new Error("jev timed out")), Math.max(1, deadline - Date.now())))),
       ])
       if (opts.failFast) clearBreaker()
-    } catch (e) {
+    } catch {
       jev = {}
-      if (opts.failFast && !(e instanceof Error && /timed out/i.test(e.message))) tripBreaker()
+      if (opts.failFast) tripBreaker()
     } finally {
       clearTimeout(timer)
     }

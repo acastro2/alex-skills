@@ -4,7 +4,7 @@ import type { Ctx, Route, Snapshot, UiState, UiViewId, ViewId, ViewName } from "
 import { hashFor, parseHash, VIEWS, viewLabel } from "./ctx.ts";
 import { clear, clock, h, icon, mmss, refreshTimes } from "./dom.ts";
 import { askPermission, notifyChanges, permission } from "./notify.ts";
-import { btn, skeleton } from "./parts.ts";
+import { btn, signals, skeleton } from "./parts.ts";
 import { renderBundles } from "./views/bundles.ts";
 import { renderChanges } from "./views/changes.ts";
 import { renderDashboard } from "./views/dashboard.ts";
@@ -13,7 +13,6 @@ import { renderInbox } from "./views/inbox.ts";
 import { emptyJournal, renderJournal } from "./views/journal.ts";
 import { renderJobs } from "./views/jobs.ts";
 import { renderMachine } from "./views/machine.ts";
-import { signals } from "./views/office.ts";
 import { renderRules } from "./views/rules.ts";
 import { renderSessions } from "./views/sessions.ts";
 import { renderWorktrees } from "./views/worktrees.ts";

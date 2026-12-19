@@ -140,14 +140,15 @@ test("startJobs drops stale job rows not in current definitions", () => {
   try {
     const now = Date.now()
     const seed = db.query("insert into jobs(name, schedule, last_run_at) values(?, ?, ?)")
-    for (const name of ["prune", "correction-miner", "canary", "conflicts", "new-model-evals"]) {
+    for (const name of ["prune", "correction-miner", "canary", "conflicts", "removed-legacy-job", "new-model-evals"]) {
       seed.run(name, "0 3 * * *", now)
     }
 
     handle = startJobs(db, { pollMs: 60_000 })
     const names = handle.status().map((j) => j.name)
-    expect(names).not.toContain("conflicts")
+    expect(names).not.toContain("removed-legacy-job")
     expect(names).not.toContain("new-model-evals")
+    expect(names).toContain("conflicts")
     expect(names).toContain("prune")
     expect(names).toContain("correction-miner")
     expect(names).toContain("canary")

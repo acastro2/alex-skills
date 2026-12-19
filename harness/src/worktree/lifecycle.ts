@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite"
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, join, resolve, sep } from "node:path"
+import { getMeta, setMeta } from "../ledger/db.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { ulid } from "../ledger/ulid.ts"
 import { writeLive } from "./handoff.ts"
@@ -161,7 +162,7 @@ export function land(
     log("worktree.landed", { branch: w.branch })
   }).immediate()
 
-  const ffSkipped = fastForwardMain(git, main, (reason) => log("landing.ff-skipped", { reason }))
+  const ffSkipped = fastForwardMain(db, git, main, (reason) => log("landing.ff-skipped", { reason }))
 
   let state: "removed" | "held" = "held"
   let branchKept: string | undefined
@@ -198,8 +199,10 @@ export function land(
   return { state, ...(ffSkipped ? { ffSkipped } : {}), ...(branchKept ? { branchKept } : {}) }
 }
 
+const LAND_FETCH_MS = 10 * 60_000
+
 // D26: the harness, not the agent, moves local main. Returns the skip reason, or undefined when it moved.
-function fastForwardMain(git: Git, main: string, skip: (reason: string) => unknown): string | undefined {
+function fastForwardMain(db: Database, git: Git, main: string, skip: (reason: string) => unknown): string | undefined {
   const bail = (reason: string) => (skip(reason), reason)
   const dirty = git(["status", "--porcelain"], main)
   if (!dirty.ok) return bail(`status failed: ${dirty.err}`)
@@ -210,8 +213,13 @@ function fastForwardMain(git: Git, main: string, skip: (reason: string) => unkno
   const cur = git(["symbolic-ref", "--short", "HEAD"], main)
   if (!cur.ok || `origin/${cur.out}` !== head.out) return bail(`main checkout is not on ${head.out.replace("origin/", "")}`)
 
-  const fetch = git(["fetch", "-q", "origin"], main)
-  if (!fetch.ok) return bail(`fetch failed: ${fetch.err}`)
+  const now = Date.now()
+  const fetchKey = `land_fetch:${main}`
+  if (now - Number(getMeta(db, fetchKey) ?? 0) >= LAND_FETCH_MS) {
+    const fetch = git(["fetch", "-q", "origin"], main)
+    if (!fetch.ok) return bail(`fetch failed: ${fetch.err}`)
+    setMeta(db, fetchKey, String(now))
+  }
   const ff = git(["merge", "--ff-only", head.out], main)
   return ff.ok ? undefined : bail(`ff-only merge failed: ${ff.err}`)
 }

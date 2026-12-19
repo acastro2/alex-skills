@@ -235,25 +235,27 @@ export default {
     // are raw. This evaluate check is the second line: it checks every piece and the pieces joined.
     const isShellTool = (t: unknown) => t === "shell" || t === "bash" || t === "Bash"
     const RAW_TTL_MS = 60_000
-    const rawSeen = new Map<string, { command: string; at: number }[]>()
-    function markRaw(sessionID: string, command: string) {
+    const rawSeen = new Map<string, { command: string; callId?: string; at: number }[]>()
+    function markRaw(sessionID: string, command: string, callId?: string) {
       const cutoff = Date.now() - RAW_TTL_MS
       const live = (rawSeen.get(sessionID) ?? []).filter((r) => r.at >= cutoff).slice(-49)
-      rawSeen.set(sessionID, [...live, { command, at: Date.now() }])
+      rawSeen.set(sessionID, [...live, { command, callId: callId || undefined, at: Date.now() }])
     }
-    // True when every piece is part of one raw command that execute.before already judged with its workdir.
-    // A piece of any other command is not covered, so it gets the full check.
-    function coveredByRaw(sessionID: string, pieces: string[]): boolean {
-      if (!pieces.length) return false
+    // True when this exact call ID or exact raw command was already judged by execute.before with its workdir.
+    // Never match loose substrings: a dangerous command inside an earlier quoted string or comment must not pass.
+    function coveredByRaw(sessionID: string, pieces: string[], callId?: string): boolean {
       const cutoff = Date.now() - RAW_TTL_MS
-      return (rawSeen.get(sessionID) ?? []).some((r) => r.at >= cutoff && pieces.every((p) => r.command.includes(p)))
+      const live = (rawSeen.get(sessionID) ?? []).filter((r) => r.at >= cutoff)
+      if (callId && live.some((r) => r.callId === callId)) return true
+      if (pieces.length !== 1) return false
+      return live.some((r) => r.command === pieces[0])
     }
 
     await ctx.permission.hook("evaluate", async (e: any) => {
       if (argsHidden(e.action)) return
       const strs: string[] = (Array.isArray(e.resources) ? e.resources : []).filter((r: unknown) => typeof r === "string")
       const shell = e.action === "shell"
-      if (shell && coveredByRaw(String(e.sessionID ?? ""), strs)) return
+      if (shell && coveredByRaw(String(e.sessionID ?? ""), strs, e.id ? String(e.id) : undefined)) return
       // Every resource is checked, never only the first. For a shell call the joined text is checked too.
       const targets = shell && strs.length > 1 ? [strs.join("\n"), ...strs] : strs
       const inputs: Record<string, unknown>[] = shell
@@ -306,6 +308,7 @@ export default {
       if (typeof input.timeout === "number" && Number.isFinite(input.timeout)) shellInput.timeout = input.timeout
       if (input.background === true) shellInput.background = true
       if (input.run_in_background === true) shellInput.run_in_background = true
+      const callId = e.id ? String(e.id) : undefined
       let d: Decision
       try {
         d = await ask("tool.before", { sessionID: e.sessionID, tool: "shell", input: shellInput })
@@ -313,12 +316,12 @@ export default {
         await syncCurrent()
         const msg = await activeFailureCheck({ tool: "shell", command, cwd: dir, background: shellInput.background === true, run_in_background: shellInput.run_in_background === true })
         if (msg !== null) throw new Error(msg)
-        markRaw(String(e.sessionID), command)
+        markRaw(String(e.sessionID), command, callId)
         return
       }
       if (d.outcome === "deny") throw new Error(d.message ?? "Blocked by the harness.")
       if (d.outcome === "ask") throw new Error(d.message ? `${ASK_PREFIX} ${d.message}` : ASK_PREFIX)
-      markRaw(String(e.sessionID), command)
+      markRaw(String(e.sessionID), command, callId)
       stash(e, "shell", d.context)
     }
 

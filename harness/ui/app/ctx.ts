@@ -59,7 +59,7 @@ export const VIEWS: { id: UiViewId; label: string; short: string; blurb: string 
   { id: "machine", short: "Machine", label: "Machine", blurb: "How hard this machine is working: CPU, memory, disk, pressure, top processes." },
 ];
 
-/** "office" is the route of the dashboard (the home page, #/ and #/office). The 8 views are its drill-down pages. */
+/** "office" is the route of the dashboard (the home page, #/ and #/office). The 10 views are its drill-down pages. */
 export type ViewName = "office" | UiViewId;
 
 export interface Route {

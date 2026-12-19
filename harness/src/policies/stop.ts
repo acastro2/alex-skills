@@ -85,7 +85,7 @@ function linksCheck(env: Env, reply: string): Check | null {
 // stop-finish: classify why a root session is stopping and send back a specific nudge at most
 // FINISH_NUDGES (1) time per turn. A question-tool call, a done reply, or a true Alex-only blocker ends the turn.
 export const FINISH_NUDGES = 1
-const FINISH_TIMEOUT_MS = 5000
+const FINISH_TIMEOUT_MS = 1800
 const FINISH_STATE_CHARS = 1500
 const FINISH_MAX_STATE_CHARS = 2500
 const SELF_DO_THRESHOLD = 0.8

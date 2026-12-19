@@ -9,12 +9,12 @@ import { compactState } from "./policies/compact.ts"
 import { repoOf } from "./policies/guard.ts"
 import { injections } from "./policies/inject.ts"
 import { afterTool } from "./policies/after.ts"
-import { endSessionProcesses, keptProcessLine, registerShellProcesses } from "./policies/processes.ts"
+import { endSessionProcesses, keptProcessLine, registerShellProcesses, SESSION_END_BUDGET_MS } from "./policies/processes.ts"
 import { objectiveLine } from "./policies/objective.ts"
 import { rememberAgentPid } from "./policies/cgroup.ts"
 import { killedLine } from "./policies/janitor.ts"
 import { handlePrompt } from "./policies/prompt.ts"
-import { agentData, agentOf, endWorkerProcesses, lastProcId, runtimeInjections, staleInjections, workerStartData } from "./policies/staleworker.ts"
+import { agentData, agentOf, lastProcId, runtimeInjections, staleInjections, workerStartData } from "./policies/staleworker.ts"
 import { focusInjections } from "./policies/focus.ts"
 import { agentMessageInjections, drainQueuedAgentMessages } from "./policies/agentmsg.ts"
 import { stopChecks } from "./policies/stop.ts"
@@ -275,7 +275,23 @@ async function route(env: Env, off: boolean): Promise<Out> {
       db.query("update sessions set ended_at = ? where id = ?").run(ev.time, ev.session)
       // D20: the unkept processes die with the session. The kill switch leaves them alone.
       // Its background workers die with it: their shells too (stale-worker). Claude never kills an agent from outside.
-      const killed = off ? [] : [...(await endSessionProcesses(db, ev.session, ev.time)), ...(await endWorkerProcesses(db, ev.session, ev.time))]
+      if (off) return allow()
+      const deadlineMs = Date.now() + SESSION_END_BUDGET_MS
+      const workerSessions = [
+        ...new Set(
+          (
+            db.query("select worker_session_id as s from workers where parent_session_id = ? and worker_session_id is not null").all(ev.session) as {
+              s: string
+            }[]
+          ).map((r) => r.s),
+        ),
+      ]
+      const killed = (
+        await Promise.all([
+          endSessionProcesses(db, ev.session, ev.time, true, "session.end", { deadlineMs }),
+          ...workerSessions.map((s) => endSessionProcesses(db, s, ev.time, false, "worker.end", { deadlineMs })),
+        ])
+      ).flat()
       return allow(killed.length ? { data: { killed } } : {})
     }
     case "tool.before": {

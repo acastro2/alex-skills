@@ -12,9 +12,6 @@ import type { TlsFiles } from "./tls.ts";
 
 const UI_DIR = join(import.meta.dir, "..", "..", "ui");
 const APP_DIR = join(UI_DIR, "app");
-const OFFICE_DIST = join(UI_DIR, "office", "dist", "office.js");
-const OFFICE_CSS = join(UI_DIR, "office", "dist", "office.css");
-const OFFICE_MODEL = join(import.meta.dir, "..", "ui", "office-model.ts");
 
 const POLL_MS = 500;
 const HEARTBEAT_MS = 5_000;
@@ -188,18 +185,6 @@ export function createApp(opts: AppOptions): App {
     return asset(bundle.text, "text/javascript; charset=utf-8");
   }
 
-  let officeModel: { text: string; mtime: number } | null = null;
-  async function officeModelBundle(): Promise<Response> {
-    const f = Bun.file(OFFICE_MODEL);
-    if (!(await f.exists())) return new Response("The office model is not built yet.", { status: 404 });
-    if (!officeModel || officeModel.mtime !== f.lastModified) {
-      const out = await Bun.build({ entrypoints: [OFFICE_MODEL], target: "browser" });
-      if (!out.success) return new Response(`Office model build failed:\n${out.logs.join("\n")}`, { status: 500 });
-      officeModel = { text: await out.outputs[0].text(), mtime: f.lastModified };
-    }
-    return asset(officeModel.text, "text/javascript; charset=utf-8");
-  }
-
   async function file(path: string, type: string): Promise<Response> {
     const f = Bun.file(path);
     return (await f.exists()) ? asset(f, type) : new Response("Not found", { status: 404 });
@@ -237,9 +222,6 @@ export function createApp(opts: AppOptions): App {
       if (path === "/app.css") return file(join(APP_DIR, "app.css"), "text/css; charset=utf-8");
       if (path === "/theme.js") return file(join(APP_DIR, "theme.js"), "text/javascript; charset=utf-8");
       if (path === "/favicon.svg") return file(join(APP_DIR, "favicon.svg"), "image/svg+xml");
-      if (path === "/office/office.js") return file(OFFICE_DIST, "text/javascript; charset=utf-8");
-      if (path === "/office/office.css") return file(OFFICE_CSS, "text/css; charset=utf-8");
-      if (path === "/office/model.js") return officeModelBundle();
     }
 
     if (!path.startsWith("/api/")) return new Response("Not found", { status: 404 });
