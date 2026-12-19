@@ -233,10 +233,18 @@ export class LedgerDO extends DurableObject<Env> {
           if (!r || typeof r !== "object" || typeof r.local_seq !== "number") continue
           rows.push(r)
         }
-        // The R2 object is deleted after this, so never accept a short or damaged read.
-        if (rows.length !== Number(m.row_count)) {
+        // The R2 object is deleted after this, so never accept a short or damaged read:
+        // the object must hold exactly seq first..last once each, ending on the manifest hash.
+        rows.sort((a, b) => a.local_seq - b.local_seq)
+        const first = Number(m.first_seq)
+        const shapeOk =
+          rows.length === Number(m.row_count) &&
+          rows.length === Number(m.last_seq) - first + 1 &&
+          rows.every((r, i) => r.local_seq === first + i) &&
+          rows[rows.length - 1]?.row_hash === m.last_hash
+        if (!shapeOk) {
           try {
-            this.setMeta("archive_error", `legacy object ${m.key} has ${rows.length} rows, manifest says ${m.row_count}`)
+            this.setMeta("archive_error", `legacy object ${m.key} does not match its manifest (${rows.length} rows, expected ${m.row_count})`)
           } catch {}
           continue
         }
@@ -264,6 +272,17 @@ export class LedgerDO extends DurableObject<Env> {
               r.row_hash,
               r.received_at ?? Date.now(),
             )
+            // INSERT OR IGNORE hides a skipped row. A throw here rolls the whole batch back,
+            // so the manifest and the R2 object stay.
+            const got = this.sql
+              .exec(
+                "SELECT row_hash FROM journal WHERE machine_id = ? AND stream_id = ? AND local_seq = ?",
+                r.machine_id || m.machine_id,
+                r.stream_id || m.stream_id,
+                r.local_seq,
+              )
+              .toArray()[0] as { row_hash: string } | undefined
+            if (!got || got.row_hash !== r.row_hash) throw new Error(`legacy row seq ${r.local_seq} of ${m.key} is not in the journal`)
           }
           this.sql.exec(
             "DELETE FROM journal_batches WHERE machine_id = ? AND stream_id = ? AND first_seq = ?",
