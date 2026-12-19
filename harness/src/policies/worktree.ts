@@ -3,8 +3,7 @@ import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSy
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve, sep } from "node:path"
 import { mode } from "../ledger/registry.ts"
-import { parse } from "../shell/parse.ts"
-import { cdDir } from "../proof/gate.ts"
+import { cdDir, parse } from "../shell/parse.ts"
 import { register, worktreesRoot } from "../worktree/lifecycle.ts"
 import { allow, git, hit, q1, type Env, type Out } from "./util.ts"
 

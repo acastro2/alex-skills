@@ -2,7 +2,7 @@
 import type { Database } from "bun:sqlite"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
-import { ghMergedPrMatches, provenMerged, resolveDefaultRef, squashPatchOnDefault } from "../shell/ctx.ts"
+import { squashPatchOnDefault } from "../shell/ctx.ts"
 import { REPO_RE, runGhForRepo, spawnGit, type Gh, type Git } from "./merge.ts"
 
 export const CLEANUP_AUTO_HOURLY_CAP = 30
@@ -135,6 +135,23 @@ function parseLsRemoteHeads(stdout: string): Map<string, string> {
   return heads
 }
 
+function resolveDefaultRefViaGit(repo: string, remote: string, runGit: Git): { def: string; defRef: string } | null {
+  const prefix = `refs/remotes/${remote}/`
+  const head = safeRunGit(["-C", repo, "symbolic-ref", "--quiet", `${prefix}HEAD`], runGit)
+  let def: string | null = null
+  if (head.code === 0 && head.stdout.trim().startsWith(prefix)) {
+    def = head.stdout.trim().slice(prefix.length)
+  } else if (safeRunGit(["-C", repo, "show-ref", "--verify", "--quiet", `${prefix}main`], runGit).code === 0) {
+    def = "main"
+  } else if (safeRunGit(["-C", repo, "show-ref", "--verify", "--quiet", `${prefix}master`], runGit).code === 0) {
+    def = "master"
+  }
+  if (!def) return null
+  const defRef = `${prefix}${def}`
+  if (safeRunGit(["-C", repo, "show-ref", "--verify", "--quiet", defRef], runGit).code !== 0) return null
+  return { def, defRef }
+}
+
 function evaluateBranchDelete(
   db: Database,
   input: Extract<CleanupAutoInput, { kind: "branch_delete" }>,
@@ -154,11 +171,25 @@ function evaluateBranchDelete(
   const fetchRes = runGitNetwork(["-C", repo, "fetch", "--prune", "--quiet", "origin"], runGit)
   if (fetchRes.code !== 0) return skip("fetch_failed")
 
-  const def = resolveDefaultRef(repo, "origin")
+  const def = resolveDefaultRefViaGit(repo, "origin", runGit)
   if (def && branch === def.def) return skip("protected_branch")
 
-  if (provenMerged(repo, "origin", `refs/heads/${branch}`, branch)) {
-    return approve("merged_in_default")
+  if (def) {
+    const tipRef = `refs/heads/${branch}`
+    if (safeRunGit(["-C", repo, "merge-base", "--is-ancestor", tipRef, def.defRef], runGit).code === 0) {
+      return approve("merged_in_default")
+    }
+    const ch = safeRunGit(["-C", repo, "cherry", def.defRef, tipRef], runGit)
+    if (ch.code === 0 && ch.stdout.trim()) {
+      const lines = ch.stdout.trim().split(/\r?\n/).filter(Boolean)
+      if (lines.length > 0 && lines.every((l) => l.startsWith("-"))) {
+        return approve("merged_in_default")
+      }
+    }
+    // squashPatchOnDefault pipes diff bytes to `git patch-id --stable` via stdin, which Git lacks; only run on real git.
+    if (runGit === spawnGit && squashPatchOnDefault(repo, def.defRef, tipRef)) {
+      return approve("merged_in_default")
+    }
   }
   if (mergedPrMatchesViaRun(repo, branch, tip, run, runGit)) {
     return approve("merged_pr")
@@ -237,7 +268,7 @@ function evaluateWorktreeRemove(
   const fetchRes = runGitNetwork(["-C", repo, "fetch", "--prune", "--quiet", "origin"], runGit)
   if (fetchRes.code !== 0) return skip("fetch_failed")
 
-  const def = resolveDefaultRef(repo, "origin")
+  const def = resolveDefaultRefViaGit(repo, "origin", runGit)
   if (def) {
     if (safeRunGit(["-C", repo, "merge-base", "--is-ancestor", head, def.defRef], runGit).code === 0) {
       return approve("head_in_default")
@@ -249,11 +280,11 @@ function evaluateWorktreeRemove(
         return approve("head_cherry_on_default")
       }
     }
-    if (squashPatchOnDefault(repo, def.defRef, head)) {
+    if (runGit === spawnGit && squashPatchOnDefault(repo, def.defRef, head)) {
       return approve("head_squash_on_default")
     }
     if (branchName && !PROTECTED_BRANCHES.has(branchName.toLowerCase()) && branchName !== def.def) {
-      if (ghMergedPrMatches(repo, branchName, head) || mergedPrMatchesViaRun(repo, branchName, head, run, runGit)) {
+      if (mergedPrMatchesViaRun(repo, branchName, head, run, runGit)) {
         return approve("head_merged_pr")
       }
     }

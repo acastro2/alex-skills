@@ -8,7 +8,8 @@ import { judge, type Question } from "../judgment.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
 import type { Turn } from "../turn.ts"
 import { closeSessionWorkstreams } from "../worktree/lifecycle.ts"
-import { procInfo } from "./processes.ts"
+import { liveKeptProcesses, liveUnkeptProcesses, type LiveProcess } from "./processes.ts"
+import { nonRoot } from "./root.ts"
 import { q1, shortArg } from "./util.ts"
 
 export const SUMMARY_MAX = 300
@@ -71,12 +72,6 @@ export interface LiveWorker {
   session: string
 }
 
-export interface LiveProcess {
-  pid: number
-  command: string | null
-  port: number | null
-}
-
 export type WrapUpResult = { ok: true; overview: string } | { ok: false; message: string }
 
 function ulidTime(id: string): number {
@@ -108,20 +103,6 @@ export function liveWorkers(db: Database, session: string, now: number): LiveWor
        order by id`,
     )
     .all(session, now - LIVE_WORK_MS) as LiveWorker[]
-}
-
-export function liveUnkeptProcesses(db: Database, session: string): LiveProcess[] {
-  const procs = db
-    .query("select pid, command, port from processes where session_id = ? and ended_at is null and coalesce(keep, 0) = 0 order by id")
-    .all(session) as { pid: number | null; command: string | null; port: number | null }[]
-  return procs.filter((p): p is LiveProcess => p.pid != null && procInfo(p.pid) !== null)
-}
-
-function liveKeptProcesses(db: Database, session: string): LiveProcess[] {
-  const procs = db
-    .query("select pid, command, port from processes where session_id = ? and ended_at is null and keep = 1 order by id")
-    .all(session) as { pid: number | null; command: string | null; port: number | null }[]
-  return procs.filter((p): p is LiveProcess => p.pid != null && procInfo(p.pid) !== null)
 }
 
 // True when the ledger sees live work owned by `session`: a non-stopped worker active within 30 min,
@@ -156,36 +137,6 @@ export function hasRealWorkThisTurn(db: Database, session: string, turn: number,
     if (workers.some((w) => ulidTime(w.id) >= bounds.time!)) return true
   }
   return false
-}
-
-function nonRootReason(db: Database, session: string): string | null {
-  const sess = q1<{ p: string | null }>(db, "select parent_session_id as p from sessions where id = ?", session)
-  if (sess?.p) return `wrap_up is only for root sessions (${session} is a child of ${sess.p}).`
-  const worker = q1<{ p: string | null }>(db, "select parent_session_id as p from workers where worker_session_id = ? limit 1", session)
-  if (worker) return `wrap_up is only for root sessions (${session} is a worker session).`
-  // Claude subagents share the parent's session_id; PreToolUse logs data.agent_id before the MCP call runs.
-  const before = q1<{ seq: number; agent: string | null }>(
-    db,
-    `select seq, json_extract(data_json, '$.agent_id') as agent from journal
-     where session_id = ? and event = 'tool.before' and json_extract(data_json, '$.tool') = 'mcp:harness:wrap_up'
-     order by seq desc limit 1`,
-    session,
-  )
-  if (before?.agent) {
-    const done = q1(
-      db,
-      `select 1 as x from journal
-       where session_id = ? and event = 'tool.after' and seq > ?
-         and json_extract(data_json, '$.tool') = 'mcp:harness:wrap_up'
-         and json_extract(data_json, '$.agent_id') = ?
-       limit 1`,
-      session,
-      before.seq,
-      before.agent,
-    )
-    if (!done) return `wrap_up is only for root sessions (called from subagent ${before.agent}).`
-  }
-  return null
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -440,8 +391,8 @@ export async function wrapUp(
   raw: Record<string, unknown>,
   now: number = Date.now(),
 ): Promise<WrapUpResult> {
-  const nonRoot = nonRootReason(db, session)
-  if (nonRoot) return { ok: false, message: nonRoot }
+  const why = nonRoot(db, { session, toolName: "mcp:harness:wrap_up" })
+  if (why) return { ok: false, message: `wrap_up is only for root sessions (${why}).` }
 
   if (typeof raw.summary !== "string" || !raw.summary.trim()) {
     return { ok: false, message: "summary is required and must be a non-empty string." }

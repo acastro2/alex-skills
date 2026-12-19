@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite"
-import { createHash } from "node:crypto"
+export { digestOf, recompute } from "../ledger/integrity.ts"
 
 export type Verdict = "green" | "red" | "partial" | "infra"
 
@@ -42,13 +42,6 @@ interface Row {
   verdict: Verdict
   summary: string | null
   known_gaps: string | null
-}
-
-// The journal row holds this digest, and the journal is hash-chained, so a hand edit to any bundle field shows (D46).
-export function digestOf(r: Omit<Row, "id" | "worker_id" | "session_id" | "journal_seq">): string {
-  return createHash("sha256")
-    .update(JSON.stringify([r.head_sha, r.verdict, r.did_json, r.works_json, r.verified_json, r.summary, r.known_gaps]))
-    .digest("hex")
 }
 
 function toBundle(r: Row): Bundle {
@@ -94,22 +87,4 @@ export function prBody(b: Bundle): string {
     `Bundle: ${b.id}`,
     `Known gaps: ${b.knownGaps?.trim() || "none"}`,
   ].join("\n")
-}
-
-// Tamper check: the stored row must still match the digest the journal row recorded when verify wrote it.
-export function recompute(db: Database, bundleId: string): boolean {
-  const r = db.query("select * from bundles where id = ?").get(bundleId) as Row | null
-  if (!r || r.journal_seq == null) return false
-  const j = db.query("select event, data_json from journal where seq = ?").get(r.journal_seq) as {
-    event: string
-    data_json: string | null
-  } | null
-  if (!j || j.event !== "bundle" || !j.data_json) return false
-  try {
-    const d = JSON.parse(j.data_json)
-    const verified = JSON.parse(r.verified_json) as Verified
-    return d.bundleId === r.id && d.verdict === r.verdict && d.head_sha === r.head_sha && d.digest === digestOf(r) && verified.verdict === r.verdict
-  } catch {
-    return false
-  }
 }

@@ -3,12 +3,7 @@ import { homedir } from "node:os"
 import { checkGithubDeleteCode, checkShell } from "../shell/rules.ts"
 import { checkPath } from "../shell/paths.ts"
 import { shellCtx } from "../shell/ctx.ts"
-import { guardEgress } from "./egress.ts"
-import { guardPagePort } from "./pageport.ts"
-import { guardPrBody } from "./prbody.ts"
 import { hit, allow, type Env, type Out } from "./util.ts"
-import { guardPush } from "./worker.ts"
-import { guardWorktree } from "./worktree.ts"
 
 const SHELL_RULES = ["recursive-delete", "merge-in-shell", "github-delete", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "local-iac", "long-wait", "opaque-exec"]
 export const FORCE_WORKTREE_MSG = "Force-removing a worktree discards modified and untracked files. Remove without `force: true`, or ask Alex."
@@ -701,19 +696,19 @@ export function inspectExecute(code: string, depth = 0): ExecuteInspection {
   return out
 }
 
-export function guardExecute(env: Env): Out | null {
+export function guardExecute(env: Env, shellGuards: ReadonlyArray<(env: Env) => Out | null> = [guardShell]): Out | null {
   if (env.ev.toolName !== "execute") return null
   const code = String(env.ev.input?.code ?? "")
   if (!code.trim()) return null
   let advised: Out | null = null
+  const data: Record<string, unknown> = {}
   const note = (o: Out | null): Out | null => {
     if (!o) return null
-    if (o.decision.outcome === "deny") return o
+    if (o.data) Object.assign(data, o.data)
+    if (o.decision.outcome === "deny") return Object.keys(data).length ? { ...o, data: { ...data } } : o
     if (o.ruleId && !advised) advised = o
     return null
   }
-  const portDeny = note(guardPagePort({ ...env, ev: { ...env.ev, toolName: "mcp:browse:eval", input: { code } } }))
-  if (portDeny) return portDeny
   const ghDelCode = checkGithubDeleteCode(code)
   if (ghDelCode) {
     const denied = note(hit(env, "github-delete", ghDelCode))
@@ -726,7 +721,7 @@ export function guardExecute(env: Env): Out | null {
   }
   for (const command of commands) {
     const shellEnv: Env = { ...env, ev: { ...env.ev, toolName: "shell", input: { command, cwd: env.ev.cwd } } }
-    for (const guard of [guardShell, guardPagePort, guardPush, guardPrBody, guardWorktree, guardEgress]) {
+    for (const guard of shellGuards) {
       const denied = note(guard(shellEnv))
       if (denied) return denied
     }
@@ -739,5 +734,6 @@ export function guardExecute(env: Env): Out | null {
     const denied = note(hit(env, "opaque-exec", opaqueTools))
     if (denied) return denied
   }
-  return advised
+  if (advised) return Object.keys(data).length ? { ...advised, data } : advised
+  return Object.keys(data).length ? allow({ data }) : null
 }

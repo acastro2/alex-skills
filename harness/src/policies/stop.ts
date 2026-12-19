@@ -5,7 +5,9 @@ import { mode } from "../ledger/registry.ts"
 import { parse } from "../shell/parse.ts"
 import { turnOf, type Turn } from "../turn.ts"
 import { allow, hit, q1, type Env, type Out } from "./util.ts"
-import { hasRealWorkThisTurn, LIVE_WORK_MS, liveUnkeptProcesses, ownLiveWork, wrappedThisTurn } from "./wrapup.ts"
+import { liveUnkeptProcesses } from "./processes.ts"
+import { hasPendingQuestion, sinceResumeSeq } from "./root.ts"
+import { hasRealWorkThisTurn, LIVE_WORK_MS, ownLiveWork, wrappedThisTurn } from "./wrapup.ts"
 
 export { ownLiveWork }
 
@@ -240,12 +242,7 @@ function hasRunningWorker(db: Database, session: string, now: number): boolean {
 }
 
 function hasPendingQuestionOrApproval(db: Database, session: string, turn: number): boolean {
-  const lastQ = q1<{ event: string; turn: number | null }>(
-    db,
-    "select event, turn from journal where session_id = ? and event in ('question.asked', 'question.answered') order by seq desc limit 1",
-    session,
-  )
-  if (lastQ?.event === "question.asked" && lastQ.turn === turn) return true
+  if (hasPendingQuestion(db, session, turn)) return true
   const turnStart =
     q1<{ s: number | null }>(db, "select min(seq) as s from journal where session_id = ? and turn = ?", session, turn)?.s ?? 0
   const lastApproval = q1<{ event: string }>(
@@ -441,17 +438,11 @@ export async function stopChecks(env: Env): Promise<Out> {
   if (!fired.length) return allow({ data })
 
   // Reset the per-turn sendback budget when the session resumes from a prompt, answered question, or delivered wake.
-  const sinceSeq =
-    q1<{ s: number | null }>(
-      db,
-      `select max(seq) as s from journal
-        where session_id = ?
-          and event in ('prompt', 'question.answered', 'wake.delivered')
-          and seq >= coalesce((select min(seq) from journal where session_id = ? and turn = ?), 0)`,
-      ev.session,
-      ev.session,
-      turn,
-    )?.s ?? 0
+  const sinceSeq = sinceResumeSeq(db, ev.session, {
+    turn,
+    events: ["prompt", "question.answered", "wake.delivered"],
+    includeTurnless: true,
+  })
 
   // stopActive: the agent was already sent back once. Do not repeat a check that fired last time.
   let todo = fired

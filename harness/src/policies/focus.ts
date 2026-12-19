@@ -8,7 +8,7 @@ import { append, scrub } from "../ledger/journal.ts"
 import type { HarnessEvent } from "../types.ts"
 import type { Injection } from "./inject.ts"
 import { NO_OBJECTIVE_LINE, objectiveLine } from "./objective.ts"
-import { agentOf } from "./staleworker.ts"
+import { agentOf, parentSessionOf } from "./root.ts"
 import { q1, type Env } from "./util.ts"
 import { wrappedThisTurn } from "./wrapup.ts"
 
@@ -174,9 +174,7 @@ export function focusInjections(env: Env): Injection[] {
   if (ev.event !== "tool.after" || !ev.session || isOff(db)) return []
   if (wrappedThisTurn(db, ev.session, env.turn)) return []
   const agent = agentOf(ev)
-  const parent = agent
-    ? ev.session
-    : ev.parentSession || q1<{ p: string | null }>(db, "select parent_session_id as p from sessions where id = ?", ev.session)?.p || null
+  const parent = parentSessionOf(db, ev)
   // Claude subagents share the parent's session_id; only the parent itself (!agent) consumes parent alerts.
   const out: Injection[] = agent ? [] : deliverParentAlerts(db, ev, env.turn)
   if (!parent && !agent) {

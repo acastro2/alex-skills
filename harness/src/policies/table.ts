@@ -29,6 +29,7 @@ export interface Guard {
   name: string
   kinds: Kind[]
   rules: string[] // the rule ids this guard can emit
+  pure?: boolean // safe to run in guard-lite (no journal reads or DB writes)
   run(env: Env): Out | null
 }
 
@@ -69,25 +70,44 @@ function guardPrStack(env: Env): Out | null {
 
 // The order here is the order of evaluation within a kind. The first deny wins (chain() in core.ts).
 export const GUARDS: Guard[] = [
-  { name: "shell", kinds: ["shell"], rules: ["recursive-delete", "merge-in-shell", "github-delete", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "local-iac", "long-wait", "opaque-exec"], run: guardShell },
-  { name: "path", kinds: ["edit"], rules: ["ledger-write", "harness-config-write"], run: guardPath },
+  { name: "shell", kinds: ["shell"], rules: ["recursive-delete", "merge-in-shell", "github-delete", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "local-iac", "long-wait", "opaque-exec"], pure: true, run: guardShell },
+  { name: "path", kinds: ["edit"], rules: ["ledger-write", "harness-config-write"], pure: true, run: guardPath },
   { name: "new-surface", kinds: ["edit"], rules: ["new-surface"], run: guardNewSurface },
   { name: "spawn", kinds: ["subagent"], rules: ["spawn-model", "spawn-lane", "spawn-acceptance"], run: spawn },
   { name: "workstream-cap", kinds: ["subagent"], rules: ["workstream-cap"], run: guardWorkstreamCap },
   { name: "round-cap", kinds: ["subagent"], rules: ["round-cap"], run: guardRoundCap },
   { name: "mcp", kinds: ["harness"], rules: ["mcp-session"], run: guardMcp },
-  { name: "page-port", kinds: ["shell", "browse", "fetch"], rules: ["page-port"], run: guardPagePort },
+  { name: "page-port", kinds: ["shell", "browse", "fetch"], rules: ["page-port"], pure: true, run: guardPagePort },
   { name: "push", kinds: ["shell"], rules: ["push-gate"], run: guardPush },
   { name: "pr-body", kinds: ["shell"], rules: ["pr-body"], run: guardPrBody },
   { name: "pr-stack", kinds: ["shell"], rules: ["pr-stack"], run: guardPrStack },
-  { name: "worktree", kinds: ["shell", "edit"], rules: ["main-checkout-write"], run: guardWorktree },
+  { name: "worktree", kinds: ["shell", "edit"], rules: ["main-checkout-write"], pure: true, run: guardWorktree },
   { name: "poll", kinds: ["shell"], rules: ["poll-loop"], run: guardPoll },
   { name: "egress", kinds: ["shell", "fetch", "mcp", "external-write"], rules: ["egress"], run: guardEgress },
   {
     name: "execute",
     kinds: ["other"],
-    rules: ["recursive-delete", "merge-in-shell", "github-delete", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "local-iac", "long-wait", "opaque-exec", "push-gate", "pr-body", "main-checkout-write", "page-port"],
-    run: guardExecute,
+    rules: [
+      "recursive-delete",
+      "merge-in-shell",
+      "github-delete",
+      "destructive-git",
+      "harness-self",
+      "ledger-write",
+      "harness-config-write",
+      "local-iac",
+      "long-wait",
+      "opaque-exec",
+      "page-port",
+      "push-gate",
+      "pr-body",
+      "pr-stack",
+      "main-checkout-write",
+      "poll-loop",
+      "egress",
+    ],
+    pure: true,
+    run: (env) => guardExecute(env, shellGuards().map((g) => g.run)),
   },
   {
     name: "turn-budget",
@@ -103,7 +123,18 @@ export const GUARDS: Guard[] = [
   },
 ]
 
+const CROSS_KIND_GUARDS = new Set(["turn-budget", "context-ceiling"])
+
 export const guardsFor = (kind: Kind): Guard[] => GUARDS.filter((g) => g.kinds.includes(kind))
+
+// Shell-specific tool.before guards for extracted shell commands (Code Mode execute).
+export const shellGuards = (): Guard[] => guardsFor("shell").filter((g) => !CROSS_KIND_GUARDS.has(g.name))
+
+// Pure guards safe to run without a writable ledger (guard-lite.ts / fallback).
+export const pureGuardsFor = (kind: Kind): Guard[] =>
+  GUARDS.filter((g) => g.pure && g.kinds.includes(kind)).map((g) =>
+    g.name === "execute" ? { ...g, run: (env) => guardExecute(env, pureGuardsFor("shell").map((s) => s.run)) } : g,
+  )
 
 // Every event a rule runs on: its registry event plus the ones it declares in `also`.
 export function ruleEvents(id: string): Set<string> {

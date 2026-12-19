@@ -8,6 +8,7 @@ import { getMeta, setMeta } from "../ledger/db.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { RULES, type Rule, raiseDefaults, seed } from "../ledger/registry.ts"
 import { ulid } from "../ledger/ulid.ts"
+import { sanitizeLine } from "../mcp/confirm.ts"
 import { git } from "./verify.ts"
 
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -268,13 +269,7 @@ export function request(db: Database, o: { session: string; sha: string; cwd?: s
   const digest = sha256(review)
   const requestId = requestApply(db, { session: o.session, sha: o.sha, digest, review })
   setMeta(db, `request_repo:${requestId}`, repo)
-  const cleanWhy = o.why
-    ?.replace(/\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/g, "")
-    .replace(/[\x00-\x1f\x7f\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 300)
-    .trimEnd()
+  const cleanWhy = sanitizeLine(o.why, 300)
   if (cleanWhy) setMeta(db, `request_why:${requestId}`, cleanWhy)
   // A newer request for the same repo supersedes the older open ones; they can no longer be granted or applied.
   // Same repo: the stored path resolves to this main repo, or the older commit is an ancestor of this one.
@@ -437,4 +432,95 @@ export function rollback(db: Database, o: { session?: string; now?: number } = {
     })
   }).immediate()
   return { ok: true, sha: prev.sha }
+}
+
+export interface ApplyRequestRow {
+  id: string
+  session_id: string | null
+  sha: string
+  digest: string
+  state: string
+}
+
+export function getApplyRequest(db: Database, requestId: string): ApplyRequestRow | null {
+  return (
+    (db
+      .query("select id, session_id, sha, digest, state from requests where id = ?")
+      .get(requestId) as ApplyRequestRow | null) ?? null
+  )
+}
+
+function commitSubject(repoDir: string, sha: string): string {
+  if (repoDir && existsSync(repoDir)) {
+    const g = Bun.spawnSync(["git", "log", "-1", "--format=%s", sha], { cwd: repoDir, stdout: "pipe", stderr: "ignore" })
+    if (g.exitCode === 0) {
+      const s = g.stdout.toString().trim()
+      if (s) return s
+    }
+  }
+  return "(commit subject unavailable)"
+}
+
+function commitBodyFirstParagraph(repoDir: string, sha: string): string | undefined {
+  if (!repoDir || !existsSync(repoDir)) return undefined
+  const g = Bun.spawnSync(["git", "log", "-1", "--format=%b", sha], { cwd: repoDir, stdout: "pipe", stderr: "ignore" })
+  if (g.exitCode !== 0) return undefined
+  const body = g.stdout.toString().trim()
+  if (!body) return undefined
+  const firstPara = body.split(/\r?\n\s*\r?\n/)[0]
+  return sanitizeLine(firstPara, 300)
+}
+
+function commitDiffStat(repoDir: string, sha: string): string | undefined {
+  if (!repoDir || !existsSync(repoDir)) return undefined
+  const g = Bun.spawnSync(["git", "show", "--shortstat", "--format=", sha, "--", "harness/"], {
+    cwd: repoDir,
+    stdout: "pipe",
+    stderr: "ignore",
+  })
+  if (g.exitCode !== 0) return undefined
+  return sanitizeLine(g.stdout.toString(), 120)
+}
+
+export function harnessApplySpec(
+  db: Database,
+  a: { request_id: string; cwd?: string },
+): { ok: true; requestId: string; target: string; message: string } | { ok: false; message: string } {
+  if (!a.request_id || typeof a.request_id !== "string") return { ok: false, message: "missing request_id" }
+  const req = getApplyRequest(db, a.request_id)
+  if (!req) return { ok: false, message: `unknown request: ${a.request_id}` }
+  if (req.state !== "open") return { ok: false, message: `request is ${req.state}` }
+
+  const repoDir = getMeta(db, `request_repo:${req.id}`) ?? a.cwd ?? process.cwd()
+  const rawSubject = (sanitizeLine(commitSubject(repoDir, req.sha), 120) ?? "(commit subject unavailable)").replace(/"/g, "'")
+  const subject = rawSubject.endsWith("?") ? rawSubject.slice(0, -1) : rawSubject
+  const diffstat = commitDiffStat(repoDir, req.sha)
+  const storedWhy = sanitizeLine(getMeta(db, `request_why:${req.id}`), 300)
+  const why = storedWhy ?? commitBodyFirstParagraph(repoDir, req.sha)
+  const sha8 = req.sha.slice(0, 8)
+  const digest8 = req.digest.slice(0, 8)
+  const target = `harness-apply ${req.id}`
+  const whatLine = `🔧 WHAT: Apply harness change ${sha8} (digest ${digest8}) — ${subject}${diffstat ? ` (${diffstat})` : ""}`
+  const message = why ? `${whatLine}\n\n💡 WHY: ${why}` : whatLine
+  return { ok: true, requestId: req.id, target, message }
+}
+
+// The harness-change path runs in a fresh process each call. Long-lived MCP servers keep the modules they first
+// loaded, so an in-process call would review and apply with stale code (seen live 2026-11-25).
+function viaFresh(fn: "request" | "apply", args: unknown): unknown {
+  const file = import.meta.path
+  const ledger = join(import.meta.dir, "..", "ledger", "db.ts")
+  const code = `const m = await import(${JSON.stringify(file)}); const { openLedger } = await import(${JSON.stringify(ledger)});
+const db = openLedger(); try { console.log(JSON.stringify(await m[${JSON.stringify(fn)}](db, JSON.parse(process.env.HARNESS_ARGS)))) } finally { db.close() }`
+  const p = Bun.spawnSync([process.execPath, "-e", code], { env: { ...process.env, HARNESS_ARGS: JSON.stringify(args) }, stdout: "pipe", stderr: "pipe" })
+  if (p.exitCode !== 0) throw new Error(p.stderr.toString().trim().split("\n").slice(-3).join(" ") || `proof/apply.ts ${fn} failed`)
+  return JSON.parse(p.stdout.toString().trim().split("\n").pop() || "null")
+}
+
+export function requestFresh(args: { session: string; sha: string; cwd?: string; why?: string }): RequestResult {
+  return viaFresh("request", args) as RequestResult
+}
+
+export function applyFresh(args: { requestId: string; cwd?: string }): ApplyResult {
+  return viaFresh("apply", args) as ApplyResult
 }

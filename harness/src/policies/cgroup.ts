@@ -10,6 +10,17 @@ import { cpus, totalmem } from "node:os"
 import { join } from "node:path"
 import { getMeta, setMeta } from "../ledger/db.ts"
 import { append } from "../ledger/journal.ts"
+import {
+  agentPidOfHook,
+  cgroupPath,
+  getAgentPid,
+  isAlive,
+  readCgroup,
+  rememberAgentPid,
+  setAgentPid,
+} from "./processes.ts"
+
+export { agentPidOfHook, getAgentPid, isAlive, rememberAgentPid, setAgentPid }
 
 export const PARENT_GROUP = "harness-agents"
 export const SUBTREE_CONTROL = "+cpu +memory +pids"
@@ -27,76 +38,23 @@ export const FALLBACK_CPU_MAX = "200000 100000" // 2 cores (flat fallback when p
 export const FALLBACK_MEMORY_MAX = String(6 * 1024 ** 3) // 6 GiB
 export const FALLBACK_PIDS_MAX = "512"
 
-const agentKey = (session: string) => `agent_pid:${session}`
 const NOTICE = "cgroup.notice"
-const AGENT = /^(claude|opencode)$/
-
-function commOf(pid: number): string {
-  try {
-    return readFileSync(`/proc/${pid}/comm`, "utf8").trim()
-  } catch {
-    return ""
-  }
-}
 
 // The user manager cgroup: the `user@<uid>.service` ancestor of this process. HARNESS_CGROUP_ROOT overrides it
 // (tests, and a host whose manager lives elsewhere). Null when the host has no cgroup v2 user manager.
 export function cgroupRoot(): string | null {
   const over = process.env.HARNESS_CGROUP_ROOT
   if (over) return over
-  try {
-    const line = readFileSync("/proc/self/cgroup", "utf8").split("\n").find((l) => l.startsWith("0::"))
-    if (!line) return null
-    const parts = line.slice(3).split("/").filter(Boolean)
-    const i = parts.findIndex((p) => /^user@\d+\.service$/.test(p))
-    return i < 0 ? null : join("/sys/fs/cgroup", ...parts.slice(0, i + 1))
-  } catch {
-    return null
-  }
-}
-
-// The agent process of the running hook: HARNESS_AGENT_PID, else the parent when it is claude or opencode.
-// When running in-process inside the shared OpenCode server, return 0 so sessions do not share one agent_pid.
-export function agentPidOfHook(): number {
-  const env = Number(process.env.HARNESS_AGENT_PID)
-  if (Number.isInteger(env) && env > 1) return env
-  if (AGENT.test(commOf(process.pid))) return 0
-  return process.ppid > 1 && AGENT.test(commOf(process.ppid)) ? process.ppid : 0
-}
-
-export function setAgentPid(db: Database, session: string, pid: number): void {
-  if (Number.isInteger(pid) && pid > 1) setMeta(db, agentKey(session), String(pid))
-}
-
-export function getAgentPid(db: Database, session: string): number {
-  const n = Number(getMeta(db, agentKey(session)))
-  return Number.isInteger(n) && n > 1 ? n : 0
-}
-
-// Record this hook's agent for its session: once per prompt, one /proc read.
-export function rememberAgentPid(db: Database, session: string): number {
-  const pid = agentPidOfHook()
-  if (pid > 1) setAgentPid(db, session, pid)
-  return pid
+  const cg = cgroupPath("self")
+  if (!cg) return null
+  const parts = cg.split("/").filter(Boolean)
+  const i = parts.findIndex((p) => /^user@\d+\.service$/.test(p))
+  return i < 0 ? null : join("/sys/fs/cgroup", ...parts.slice(0, i + 1))
 }
 
 export const isCapped = (pid: number, nested = true): boolean => {
-  try {
-    const re = nested ? new RegExp(`/${PARENT_GROUP}/harness-${pid}(/|$)`, "m") : new RegExp(`/harness-${pid}(/|$)`, "m")
-    return re.test(readFileSync(`/proc/${pid}/cgroup`, "utf8"))
-  } catch {
-    return false
-  }
-}
-
-export const isAlive = (pid: number): boolean => {
-  if (!Number.isInteger(pid) || pid <= 1) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
+  const re = nested ? new RegExp(`/${PARENT_GROUP}/harness-${pid}(/|$)`, "m") : new RegExp(`/harness-${pid}(/|$)`, "m")
+  return re.test(readCgroup(pid))
 }
 
 // Create and cap the machine-wide parent group. Returns its path, or null on failure (caller falls back to flat).

@@ -11,7 +11,7 @@ import { openLedger } from "../src/ledger/db.ts"
 import { upsertSession } from "../src/ledger/journal.ts"
 import { PARENT_GROUP, capSession, setAgentPid } from "../src/policies/cgroup.ts"
 import { janitorTick, killedLine } from "../src/policies/janitor.ts"
-import type { Sample } from "../src/policies/resources.ts"
+import type { Sample } from "../src/policies/processes.ts"
 
 let dir: string
 let db: Database

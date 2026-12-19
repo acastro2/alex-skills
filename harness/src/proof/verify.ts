@@ -281,18 +281,58 @@ const realOr = (p: string): string => {
 
 const isAncestor = (cwd: string, a: string, b: string) => git(cwd, "merge-base", "--is-ancestor", a, b).code === 0
 
+export const isDocPath = (p: string): boolean => p.endsWith(".md") || p === ".canon" || p.startsWith(".canon/")
+
+export const REMOTE_BASE_REFS = [
+  ["refs/remotes/origin/HEAD", "origin/HEAD"],
+  ["refs/remotes/origin/main", "origin/main"],
+  ["refs/remotes/origin/master", "origin/master"],
+] as const
+
+export const DEFAULT_BASE_REFS = [
+  ...REMOTE_BASE_REFS,
+  ["refs/heads/main", "main"],
+  ["refs/heads/master", "master"],
+] as const
+
+// Resolve the fork point of `head` against the repo's default branch refs.
+// Shared by verify.ts and gate.ts so base-branch resolution cannot diverge.
+export function resolveBaseSha(
+  cwd: string,
+  head: string,
+  opts: {
+    includeLocal?: boolean
+    allowHeadMatch?: boolean
+    recordedBase?: string
+    resolveRef?: (ref: string, rev: string) => string
+  } = {},
+): { sha: string; matchedHead: boolean } | null {
+  const refs = opts.includeLocal ? DEFAULT_BASE_REFS : REMOTE_BASE_REFS
+  const refSha = opts.resolveRef ?? ((_ref: string, rev: string) => git(cwd, "rev-parse", "--verify", "--quiet", `${rev}^{commit}`).out.trim())
+  const seen = new Set<string>()
+  for (const [ref, rev] of refs) {
+    const tip = refSha(ref, rev)
+    if (!tip || seen.has(tip)) continue
+    seen.add(tip)
+    if (opts.recordedBase && !isAncestor(cwd, opts.recordedBase, tip)) continue
+    if (tip === head) {
+      if (opts.allowHeadMatch) return { sha: tip, matchedHead: true }
+      continue
+    }
+    const mb = git(cwd, "merge-base", head, tip).out.trim()
+    if (mb && (opts.allowHeadMatch || mb !== head)) return { sha: mb, matchedHead: mb === head }
+  }
+  return null
+}
+
 // The base to diff against and to restore tests from. A worker that rebased onto a moved main has main's progress
 // between its recorded base and the fork point under its head. That progress is main's, not the worker's, so the base
 // is the fork point from the default branch. A fork point equal to HEAD means the work sits on main itself: keep the
 // recorded base then, or no worker change would be left to check.
 // With no default branch that holds the recorded base, keep it: under HEAD it is fine; elsewhere note the gap.
 function effectiveBase(cwd: string, recorded: string, head: string): { base: string; gap?: string } {
-  for (const m of ["origin/HEAD", "origin/main", "origin/master", "main", "master"]) {
-    const tip = git(cwd, "rev-parse", "--verify", "--quiet", `${m}^{commit}`).out.trim()
-    if (!tip || !isAncestor(cwd, recorded, tip)) continue
-    const mb = git(cwd, "merge-base", head, tip).out.trim()
-    if (mb && mb !== head) return { base: mb }
-  }
+  const found = resolveBaseSha(cwd, head, { includeLocal: true, allowHeadMatch: false, recordedBase: recorded })
+  if (found) return { base: found.sha }
   if (isAncestor(cwd, recorded, head)) return { base: recorded }
   return { base: recorded, gap: `base not an ancestor: ${recorded.slice(0, 12)} is not under HEAD or a default branch, so tests restore from it as recorded` }
 }
@@ -300,12 +340,7 @@ function effectiveBase(cwd: string, recorded: string, head: string): { base: str
 // Default base when the caller passes no baseSha (e.g. the `verify` MCP tool) or when a recorded base
 // is not in this repo: fork point from origin's default branch. Returns null when no ref resolves.
 function defaultBase(cwd: string, head = "HEAD"): string | null {
-  for (const ref of ["origin/main", "origin/HEAD", "origin/master"]) {
-    const r = git(cwd, "merge-base", head, ref)
-    const sha = r.out.trim()
-    if (r.code === 0 && sha) return sha
-  }
-  return null
+  return resolveBaseSha(cwd, head, { includeLocal: false, allowHeadMatch: true })?.sha ?? null
 }
 
 export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
@@ -373,7 +408,7 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
   }
 
   if (!clean && !snapshot) return store(db, o, head, "partial", did, { clean, reruns: [], verdict: "partial", reason: "uncommitted changes" })
-  if (!o.commands.length && changed.length && changed.every((f) => f.endsWith(".md")))
+  if (!o.commands.length && changed.length && changed.every(isDocPath))
     return store(db, o, head, "green", did, { clean, reruns: [], verdict: "green", reason: "docs only" })
 
   let restore: string[] = []

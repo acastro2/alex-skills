@@ -10,9 +10,10 @@
 import type { Database } from "bun:sqlite"
 import { append } from "../ledger/journal.ts"
 import { mode } from "../ledger/registry.ts"
-import type { HarnessEvent } from "../types.ts"
+import type { AgentFields, HarnessEvent } from "../types.ts"
 import type { Injection } from "./inject.ts"
-import { endSessionProcesses, procInfo } from "./processes.ts"
+import { endSessionProcesses, isRegisteredProcessAlive } from "./processes.ts"
+import { agentOf } from "./root.ts"
 import { firstLine, q1, shortArg, type Env } from "./util.ts"
 import { wrappedThisTurn } from "./wrapup.ts"
 
@@ -27,12 +28,9 @@ export const ABORT_AFTER_MS = 60 * 60_000 // OpenCode only: stale this long and 
 const LOOKBACK_MS = 24 * 3600_000
 const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
-// Set by the Claude adapter on events that fire inside a subagent. HarnessEvent has no field for it.
-export interface AgentFields {
-  agentId?: string
-  agentType?: string
-}
-export const agentOf = (ev: HarnessEvent): string | undefined => (ev as HarnessEvent & AgentFields).agentId
+// Re-exported for backwards compatibility (tests and out-of-scope policies still import from staleworker.ts).
+export { agentOf }
+export type { AgentFields }
 
 export function staleMs(): number {
   const n = Number(process.env.HARNESS_STALE_WORKER_MIN)
@@ -122,14 +120,13 @@ function waitingOn(db: Database, parent: string, session: string, now: number, i
   const tagged = (db.query("select data_json from journal where session_id = ? and event = 'tool.after' and time >= ? and json_extract(data_json, '$.agent_id') = ? and json_extract(data_json, '$.pids') is not null").all(parent, since(born), session) as { data_json: string }[]).flatMap(
     (r) => JSON.parse(r.data_json).pids as number[],
   )
-  type Proc = { pid: number; command: string | null; started_at: number | null }
-  const open = db.query("select pid, command, started_at from processes where ended_at is null and session_id = ?")
+  type Proc = { session_id: string; pid: number; command: string | null; started_at: number | null }
+  const open = db.query("select session_id, pid, command, started_at from processes where ended_at is null and session_id = ?")
   // Claude: the parent's process rows, narrowed to the pids this agent's own tool rows left behind.
   const viaParent = (open.all(parent) as Proc[]).filter((r) => tagged.includes(r.pid))
-  const live = [...new Map([...viaParent, ...(open.all(session) as Proc[])].map((r) => [r.pid, r])).values()].filter((r) => {
-    const cur = procInfo(r.pid)
-    return cur && (r.started_at == null || Math.abs(cur.startMs - r.started_at) < 5000)
-  })
+  const live = [...new Map([...viaParent, ...(open.all(session) as Proc[])].map((r) => [r.pid, r])).values()].filter((r) =>
+    isRegisteredProcessAlive(db, r.session_id, r),
+  )
   if (live.length) {
     const first = live[0]!
     const age = Math.max(0, Math.round((now - (first.started_at ?? now)) / 60_000))
@@ -536,14 +533,4 @@ export function staleInjections(env: Env, runCmd: SyncRunner = runSyncDefault): 
   }
 
   return out
-}
-
-// session.end of a parent: the shells of its workers die with it. The parent's own processes were killed
-// first; this covers processes registered under a worker session (OpenCode).
-export async function endWorkerProcesses(db: Database, parent: string, time: number): Promise<number[]> {
-  const sessions = (db.query("select worker_session_id as s from workers where parent_session_id = ? and worker_session_id is not null").all(parent) as { s: string }[]).map((r) => r.s)
-  const killed: number[] = []
-  // sweep = false: the agent here is the parent's, not the worker's
-  for (const s of sessions) killed.push(...(await endSessionProcesses(db, s, time, false, "worker.end")))
-  return killed
 }

@@ -3,9 +3,21 @@
 // substitutions and `bash -c` style wrappers, and reports redirect targets.
 // shortcut: heredoc bodies are code only when a shell reads them; no variable expansion (except ${IFS}),
 // no aliases or functions. `cd` is tracked within one line; `cd -`, `popd` and `cd $X` make the cwd unknown.
+import { resolve } from "node:path"
 
 // The `cd` arguments applied so far, in order. null means a directory we cannot resolve.
 export type Dirs = ReadonlyArray<string | null>
+
+// The folder a command runs in: cwd after the `cd`s the parser saw before it (P.dirs). A `cd` we cannot
+// resolve (variable, `cd -`) is skipped, so the answer stays the last folder we do know.
+export function cdDir(dirs: Dirs | undefined, cwd: string): string {
+  let dir = cwd
+  for (const d of dirs ?? []) {
+    if (d === null || /[$`]/.test(d)) continue
+    dir = resolve(dir, d === "~" || d.startsWith("~/") ? (process.env.HOME ?? "") + d.slice(1) : d)
+  }
+  return dir
+}
 
 // Interpreter code the line runs: an inline program (-c, -e, awk's program) or a body fed on stdin.
 export interface Code {

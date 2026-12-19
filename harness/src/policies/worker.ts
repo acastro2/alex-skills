@@ -91,18 +91,7 @@ function encodeAcceptance(prompt: string): string {
   return JSON.stringify(testsChanged.length ? { commands, testsChanged } : commands)
 }
 
-export function parseWorkerAcceptance(raw: string | null): { commands: string[]; testsIntended: string[] } {
-  const parsed = JSON.parse(raw ?? "[]") as unknown
-  if (Array.isArray(parsed)) return { commands: parsed.filter((x): x is string => typeof x === "string"), testsIntended: [] }
-  if (parsed && typeof parsed === "object") {
-    const o = parsed as { commands?: unknown; testsChanged?: unknown }
-    return {
-      commands: Array.isArray(o.commands) ? o.commands.filter((x): x is string => typeof x === "string") : [],
-      testsIntended: Array.isArray(o.testsChanged) ? o.testsChanged.filter((x): x is string => typeof x === "string") : [],
-    }
-  }
-  return { commands: [], testsIntended: [] }
-}
+export { parseWorkerAcceptance } from "../proof/run-verify.ts"
 
 // Blob ids of the test files at HEAD: the baseline the verify step compares against.
 function testHashes(cwd: string): Record<string, string> {

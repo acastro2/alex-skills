@@ -16,6 +16,7 @@ export interface HarnessEvent {
   tool: HostTool
   session: string
   parentSession?: string | null
+  agentId?: string
   agentType?: string
   cwd: string
   time: number // Unix ms
@@ -30,6 +31,8 @@ export interface HarnessEvent {
   stopActive?: boolean // stop only: the tool already sent the agent back this turn
   source?: string // session.start only: "startup", "resume", "clear" or "compact"
 }
+
+export type AgentFields = Pick<HarnessEvent, "agentId" | "agentType">
 
 export type Outcome = "allow" | "deny" | "modify" | "ask"
 

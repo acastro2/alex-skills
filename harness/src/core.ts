@@ -1,8 +1,9 @@
 // decide(event) -> decision: the one interface between the tools and every policy (spec: Shape, Interface).
 // Every event appends exactly one journal row with its decision. The kill switch allows all but still journals.
 import type { Database } from "bun:sqlite"
+import type { LiteCall } from "../guard-lite.ts"
 import { isOff } from "./ledger/authority.ts"
-import { openLedger } from "./ledger/db.ts"
+import { HOOK_BUSY_MS, openLedger, setBusyTimeout } from "./ledger/db.ts"
 import { append, upsertSession } from "./ledger/journal.ts"
 import { seed } from "./ledger/registry.ts"
 import { compactState } from "./policies/compact.ts"
@@ -14,7 +15,8 @@ import { objectiveLine } from "./policies/objective.ts"
 import { rememberAgentPid } from "./policies/cgroup.ts"
 import { killedLine } from "./policies/janitor.ts"
 import { handlePrompt } from "./policies/prompt.ts"
-import { agentData, agentOf, lastProcId, runtimeInjections, staleInjections, workerStartData } from "./policies/staleworker.ts"
+import { agentOf, hasPendingQuestion } from "./policies/root.ts"
+import { agentData, lastProcId, runtimeInjections, staleInjections, workerStartData } from "./policies/staleworker.ts"
 import { focusInjections } from "./policies/focus.ts"
 import { agentMessageInjections, drainQueuedAgentMessages } from "./policies/agentmsg.ts"
 import { stopChecks } from "./policies/stop.ts"
@@ -27,12 +29,88 @@ import { takeInbox } from "./waker/deliver.ts"
 import { existsSync } from "node:fs"
 import { resolve } from "node:path"
 import { parse } from "./shell/parse.ts"
-import { cdDir } from "./proof/gate.ts"
+import { cdDir } from "./shell/parse.ts"
 import { writeLive } from "./worktree/handoff.ts"
 import { land, spawnGit } from "./worktree/lifecycle.ts"
 import { ALLOW, type Decision, type HarnessEvent } from "./types.ts"
 
 const LIVE_MS = 30 * 60_000
+export const DECIDE_TIMEOUT_MS = 2500
+
+export function setHookBusyTimeout(): void {
+  setBusyTimeout(HOOK_BUSY_MS)
+}
+
+export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`decide timed out after ${ms} ms`)), ms)
+    p.then(
+      (v) => (clearTimeout(t), resolve(v)),
+      (e) => (clearTimeout(t), reject(e)),
+    )
+  })
+}
+
+/**
+ * Failure-mode check for a call the core could not decide: the pure rules of guard-lite.ts (destructive shell, ledger-write,
+ * harness-self, harness-config-write, page-port, main-checkout-write, execute, harness MCP, subagent spawn) and a push to the default branch.
+ * Fails closed when guard-lite cannot run.
+ */
+export async function failureCheck(call: LiteCall): Promise<string | null> {
+  try {
+    const { unavailableCheck } = await import("../guard-lite.ts")
+    return await unavailableCheck(call)
+  } catch {
+    return "harness unavailable: fallback guard failed; retry after recovery."
+  }
+}
+
+function eventToLiteCall(ev: HarnessEvent): LiteCall | null {
+  const input = (ev.input && typeof ev.input === "object" ? ev.input : {}) as Record<string, unknown>
+  const kind = toolKind(ev.toolName)
+  if (kind === "shell") {
+    const command = typeof input.command === "string" ? input.command : ""
+    const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : ev.cwd
+    const call: LiteCall = { tool: "shell", command, cwd }
+    if (input.background === true) call.background = true
+    if (input.run_in_background === true) call.run_in_background = true
+    return call
+  }
+  if (kind === "edit") {
+    const path = typeof input.path === "string" ? input.path : ""
+    return { tool: ev.toolName === "write" ? "write" : "edit", path, cwd: ev.cwd }
+  }
+  if (kind === "harness" || kind === "subagent" || kind === "browse" || kind === "fetch") {
+    return { tool: kind, toolName: ev.toolName, input, cwd: ev.cwd }
+  }
+  if (ev.toolName === "execute") {
+    return { tool: "execute", toolName: "execute", input, cwd: ev.cwd }
+  }
+  return null
+}
+
+/** Fail-closed fallback Decision when decide() throws or times out. */
+export async function fallbackDecision(ev: HarnessEvent): Promise<Decision> {
+  if (ev.event !== "tool.before") return ALLOW
+  const call = eventToLiteCall(ev)
+  if (!call) return ALLOW
+  const msg = await failureCheck(call)
+  return msg === null ? ALLOW : { outcome: "deny", message: msg }
+}
+
+/** Run decide(ev) under DECIDE_TIMEOUT_MS, falling back to pure fail-closed guards on error or timeout. */
+export async function decideWithFallback(
+  ev: HarnessEvent,
+  timeoutMs = DECIDE_TIMEOUT_MS,
+  decideFn: (ev: HarnessEvent) => Promise<Decision> = decide,
+): Promise<Decision> {
+  try {
+    if (process.env.HARNESS_TEST_THROW === "1") throw new Error("HARNESS_TEST_THROW")
+    return await withTimeout(decideFn(ev), timeoutMs)
+  } catch {
+    return fallbackDecision(ev)
+  }
+}
 
 let handle: { key: string; db: Database } | null = null
 
@@ -242,12 +320,7 @@ async function route(env: Env, off: boolean): Promise<Out> {
         off ? null : objectiveLine(db, ev.session),
         off ? null : killedLine(db, ev.session, ev.time),
       ])
-      const pending = q1<{ event: string }>(
-        db,
-        "select event from journal where session_id = ? and event in ('question.asked', 'question.answered') order by seq desc limit 1",
-        ev.session,
-      )
-      const answered = pending?.event === "question.asked" && !out.event
+      const answered = hasPendingQuestion(db, ev.session) && !out.event
       return {
         decision: text ? { outcome: "modify", context: text, ruleId: out.ruleId ?? undefined } : ALLOW,
         ...out,

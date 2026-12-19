@@ -3,7 +3,7 @@
 import { append } from "../ledger/journal.ts"
 import { mode } from "../ledger/registry.ts"
 import { toolKind } from "../turn.ts"
-import { agentOf } from "./staleworker.ts"
+import { isWorker, sinceResumeSeq } from "./root.ts"
 import { q1, type Env, type Out } from "./util.ts"
 
 export const RULE = "turn-budget"
@@ -57,27 +57,16 @@ export function isExemptTool(toolName: string | null | undefined): boolean {
   return false
 }
 
-function isWorker(env: Env): boolean {
-  if (agentOf(env.ev) || env.ev.parentSession) return true
-  return !!q1<{ p: string | null }>(env.db, "select parent_session_id as p from sessions where id = ?", env.ev.session)?.p
-}
-
 export function guardTurnBudget(env: Env): Out | null {
   const { db, ev } = env
   if (ev.event !== "tool.before" || !ev.session) return null
   const m = mode(db, RULE)
-  if (m === "off" || isWorker(env)) return null
+  if (m === "off" || isWorker(db, ev)) return null
   if (isExemptTool(ev.toolName)) return null
 
   const budget = turnBudget()
   const warnAt = warnThreshold(budget)
-  const resetSeq =
-    q1<{ s: number | null }>(
-      db,
-      "select max(seq) as s from journal where session_id = ? and turn = ? and event = 'question.answered'",
-      ev.session,
-      env.turn,
-    )?.s ?? 0
+  const resetSeq = sinceResumeSeq(db, ev.session, { turn: env.turn, events: ["question.answered"] })
   const rows = db
     .query(
       "select json_extract(data_json, '$.tool') as tool from journal where session_id = ? and turn = ? and seq > ? and event = 'tool.before' and json_extract(data_json, '$.agent_id') is null",

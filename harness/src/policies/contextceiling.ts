@@ -4,7 +4,7 @@
 import { defaultOpenCodeDbPath, readSessionContextTokens } from "../cost/usage.ts"
 import { append } from "../ledger/journal.ts"
 import { mode } from "../ledger/registry.ts"
-import { agentOf } from "./staleworker.ts"
+import { isWorker } from "./root.ts"
 import { isExemptTool } from "./turnbudget.ts"
 import { q1, type Env, type Out } from "./util.ts"
 
@@ -31,11 +31,6 @@ function envPositiveInt(name: string, fallback: number): number {
 export const softCeiling = (): number => envPositiveInt("HARNESS_CONTEXT_CEILING", DEFAULT_SOFT)
 export const hardCeiling = (): number => envPositiveInt("HARNESS_CONTEXT_CEILING_DENY", DEFAULT_HARD)
 
-function isWorker(env: Env): boolean {
-  if (agentOf(env.ev) || env.ev.parentSession) return true
-  return !!q1<{ p: string | null }>(env.db, "select parent_session_id as p from sessions where id = ?", env.ev.session)?.p
-}
-
 function sessionContext(sessionId: string, nowMs: number): number {
   const dbPath = process.env.HARNESS_OPENCODE_DB || defaultOpenCodeDbPath()
   const key = `${dbPath}\0${sessionId}`
@@ -58,7 +53,7 @@ export function guardContextCeiling(env: Env): Out | null {
   const { db, ev } = env
   if (ev.event !== "tool.before" || !ev.session || ev.tool !== "opencode") return null
   const m = mode(db, RULE)
-  if (m === "off" || isWorker(env)) return null
+  if (m === "off" || isWorker(db, ev)) return null
 
   const soft = softCeiling()
   const hard = hardCeiling()

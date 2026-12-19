@@ -1,13 +1,44 @@
 // Journaled question-tool offers (Claude Code and OpenCode) and direct client->server MCP elicitation (other clients).
 import type { Database } from "bun:sqlite"
-import { existsSync } from "node:fs"
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { grant } from "../ledger/authority.ts"
-import { getMeta } from "../ledger/db.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { ulid } from "../ledger/ulid.ts"
 
 export const ELICIT_TIMEOUT_MS = 5 * 60 * 1000
+
+const ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/g
+const UNSAFE_RE = /[\x00-\x1f\x7f\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+
+export function sanitizeLine(raw: string | null | undefined, maxLen = 300): string | undefined {
+  if (!raw) return undefined
+  const cleaned = raw.replace(ANSI_RE, "").replace(UNSAFE_RE, " ").replace(/\s+/g, " ").trim()
+  if (!cleaned) return undefined
+  return Number.isFinite(maxLen) && cleaned.length > maxLen ? cleaned.slice(0, maxLen).trimEnd() : cleaned
+}
+
+export type ApprovalActionKind = "merge" | "deploy" | "cleanup" | "review" | "harness" | "other"
+
+export interface ApprovalMeta {
+  action_kind?: ApprovalActionKind
+  repo?: string | null
+  pr?: number | null
+  run_id?: number | null
+  branch?: string | null
+  env?: string | null
+}
+
+export function approvalMetaFields(meta?: ApprovalMeta): Record<string, unknown> {
+  if (!meta) return {}
+  return {
+    ...(meta.action_kind ? { action_kind: meta.action_kind } : {}),
+    ...(meta.repo ? { repo: meta.repo } : {}),
+    ...(meta.pr != null && Number.isFinite(meta.pr) ? { pr: meta.pr } : {}),
+    ...(meta.run_id != null && Number.isFinite(meta.run_id) ? { run_id: meta.run_id } : {}),
+    ...(meta.branch ? { branch: meta.branch } : {}),
+    ...(meta.env ? { env: meta.env } : {}),
+  }
+}
 
 export type ElicitConfirmResult =
   | { status: "accepted"; message: string }
@@ -54,6 +85,7 @@ export function createQuestionOffer(
     options: [OfferOption, OfferOption]
     multiSelect?: false
     message: string
+    meta?: ApprovalMeta
     now?: number
   },
 ): QuestionOfferResponse {
@@ -76,6 +108,7 @@ export function createQuestionOffer(
       yes_label: o.options[0].label,
       session: o.session,
       time: now,
+      ...approvalMetaFields(o.meta),
     },
     time: now,
   })
@@ -133,168 +166,197 @@ export async function elicitConfirm(
   }
 }
 
-export interface ElicitGrantArgs {
-  request_id: string
-  cwd?: string
-}
-
-export type ElicitGrantResult =
-  | { status: "granted" }
-  | { status: "declined" }
-  | { status: "unsupported" }
-  | { status: "unanswered"; error: string }
+export type ConfirmPrepared =
+  | { status: "ready"; target: string; message: string; requestId?: string | null; meta?: ApprovalMeta }
+  | { status: "auto"; message?: string }
   | { status: "invalid"; message: string }
 
-const CONFIRM_ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/g
-const CONFIRM_UNSAFE_RE = /[\x00-\x1f\x7f\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+export type ConfirmUseGrantResult =
+  | { ok: true; message?: string }
+  | { ok: false; retryOffer?: boolean; message?: string }
 
-function sanitizeLine(raw: string | null | undefined, maxLen = 300): string | undefined {
-  if (!raw) return undefined
-  const cleaned = raw.replace(CONFIRM_ANSI_RE, "").replace(CONFIRM_UNSAFE_RE, " ").replace(/\s+/g, " ").trim()
-  if (!cleaned) return undefined
-  return cleaned.length > maxLen ? cleaned.slice(0, maxLen).trimEnd() : cleaned
+export interface ConfirmSpec {
+  kind: "merge" | "harness"
+  action?: string
+  requestId?: string | null
+  header: string
+  yesLabel: string
+  yesDescription: string
+  noDescription?: string
+  toolName: string
+  retryArg: string
+  /** Check if a grant is already held before asking Alex. */
+  checkGrant?: (isQuestionClient: boolean) => string | null
+  /** Optional consume/gate step for an already-held token. */
+  useGrant?: (tokenId: string) => Promise<ConfirmUseGrantResult> | ConfirmUseGrantResult
+  /** Lazily prepare target, prompt message, and structured metadata (or short-circuit with auto/invalid). */
+  prepare: () => Promise<ConfirmPrepared> | ConfirmPrepared
+  /** Check client elicitation capability before calling prepare() (avoids extra lookups on unsupported clients). */
+  checkCapabilityBeforePrepare?: boolean
+  /** Mint a single-use channel:"elicit" grant on elicitation accept (default true). */
+  mintGrant?: boolean
+  /** Journal event name on elicitation decline (default "elicit.declined"). */
+  declineEvent?: "elicit.declined" | "command.declined"
+  /** Journal event name on elicitation failure (default "elicit.failed"). */
+  failEvent?: "elicit.failed" | "command.failed"
+  /** Extra fields merged into decline/fail journal rows. */
+  extraEventData?: () => Record<string, unknown>
+  /** Re-validate target state after elicitation accept, before minting/running. */
+  revalidate?: (now: number) => { ok: true } | { ok: false; reason: string; journalFail?: boolean }
+  now?: number
 }
 
-function commitSubject(repoDir: string, sha: string): string {
-  if (repoDir && existsSync(repoDir)) {
-    const g = Bun.spawnSync(["git", "log", "-1", "--format=%s", sha], { cwd: repoDir, stdout: "pipe", stderr: "ignore" })
-    if (g.exitCode === 0) {
-      const s = g.stdout.toString().trim()
-      if (s) return s
-    }
-  }
-  return "(commit subject unavailable)"
-}
+export type ConfirmOutcome =
+  | { status: "held"; tokenId: string; message?: string }
+  | { status: "auto"; message?: string }
+  | { status: "offer"; response: QuestionOfferResponse }
+  | { status: "granted"; tokenId?: string; message: string }
+  | { status: "declined"; reason: string; message: string }
+  | { status: "unsupported" }
+  | { status: "failed"; error: string; message?: string }
+  | { status: "invalid"; message: string }
 
-function commitBodyFirstParagraph(repoDir: string, sha: string): string | undefined {
-  if (!repoDir || !existsSync(repoDir)) return undefined
-  const g = Bun.spawnSync(["git", "log", "-1", "--format=%b", sha], { cwd: repoDir, stdout: "pipe", stderr: "ignore" })
-  if (g.exitCode !== 0) return undefined
-  const body = g.stdout.toString().trim()
-  if (!body) return undefined
-  const firstPara = body.split(/\r?\n\s*\r?\n/)[0]
-  return sanitizeLine(firstPara, 300)
-}
-
-function commitDiffStat(repoDir: string, sha: string): string | undefined {
-  if (!repoDir || !existsSync(repoDir)) return undefined
-  const g = Bun.spawnSync(["git", "show", "--shortstat", "--format=", sha, "--", "harness/"], {
-    cwd: repoDir,
-    stdout: "pipe",
-    stderr: "ignore",
-  })
-  if (g.exitCode !== 0) return undefined
-  return sanitizeLine(g.stdout.toString(), 120)
-}
-
-function record(db: Database, session: string, event: "elicit.declined" | "elicit.failed", reason: string, data: Record<string, unknown>): void {
+function recordElicitEvent(
+  db: Database,
+  session: string,
+  event: "elicit.declined" | "elicit.failed" | "command.declined" | "command.failed",
+  reason: string,
+  data: Record<string, unknown>,
+): void {
   upsertSession(db, { id: session, tool: "unknown" })
   append(db, { session_id: session, event, outcome: "deny", reason, data })
 }
 
-function harnessApplySpec(
-  db: Database,
-  a: ElicitGrantArgs,
-): { ok: true; requestId: string; target: string; message: string } | { ok: false; message: string } {
-  if (!a.request_id || typeof a.request_id !== "string") return { ok: false, message: "missing request_id" }
-  const req = db
-    .query("select id, sha, digest, state from requests where id = ?")
-    .get(a.request_id) as { id: string; sha: string; digest: string; state: string } | null
-  if (!req) return { ok: false, message: `unknown request: ${a.request_id}` }
-  if (req.state !== "open") return { ok: false, message: `request is ${req.state}` }
-
-  const repoDir = getMeta(db, `request_repo:${req.id}`) ?? a.cwd ?? process.cwd()
-  const rawSubject = (sanitizeLine(commitSubject(repoDir, req.sha), 120) ?? "(commit subject unavailable)").replace(/"/g, "'")
-  const subject = rawSubject.endsWith("?") ? rawSubject.slice(0, -1) : rawSubject
-  const diffstat = commitDiffStat(repoDir, req.sha)
-  const storedWhy = sanitizeLine(getMeta(db, `request_why:${req.id}`), 300)
-  const why = storedWhy ?? commitBodyFirstParagraph(repoDir, req.sha)
-  const sha8 = req.sha.slice(0, 8)
-  const digest8 = req.digest.slice(0, 8)
-  const target = `harness-apply ${req.id}`
-  const whatLine = `🔧 WHAT: Apply harness change ${sha8} (digest ${digest8}) — ${subject}${diffstat ? ` (${diffstat})` : ""}`
-  const message = why ? `${whatLine}\n\n💡 WHY: ${why}` : whatLine
-  return { ok: true, requestId: req.id, target, message }
-}
-
-export function offerHarnessApply(
-  db: Database,
-  session: string,
-  a: ElicitGrantArgs,
-  clientName?: string,
-): QuestionOfferResponse | { ok: false; message: string } {
-  const spec = harnessApplySpec(db, a)
-  if (!spec.ok) return spec
-  const claude = isClaudeClient(clientName)
-  return createQuestionOffer(db, {
-    session,
-    kind: "harness",
-    target: spec.target,
-    requestId: spec.requestId,
-    header: "Apply patch",
-    question: spec.message,
-    options: [
-      { label: "Yes, apply", description: "Applies this harness change once, now." },
-      { label: "No", description: "Nothing runs." },
-    ],
-    ...(claude ? { multiSelect: false as const } : {}),
-    message: claude
-      ? "Pass `questions` verbatim to AskUserQuestion, then call harness_apply again with the same request_id."
-      : "Pass `questions` verbatim to the question tool, then call harness_apply again with the same request_id.",
-  })
-}
-
-export async function elicitGrant(
+// Unified confirmation/grant state machine:
+// holds -> (questionToolClient ? createQuestionOffer : elicitConfirm -> journal declined/failed -> revalidate -> mint single-use elicit grant).
+export async function confirmOrOffer(
   server: Server | undefined,
   db: Database,
   session: string,
-  a: ElicitGrantArgs,
-): Promise<ElicitGrantResult> {
-  // Check capability before reading the request so unsupported clients make no extra db/git lookups.
-  if (!server || !server.getClientCapabilities()?.elicitation?.form) return { status: "unsupported" }
+  spec: ConfirmSpec,
+): Promise<ConfirmOutcome> {
+  const clientName = server?.getClientVersion()?.name
+  const isQuestion = questionToolClient(clientName)
 
-  const spec = harnessApplySpec(db, a)
-  if (!spec.ok) return { status: "invalid", message: spec.message }
-  const { requestId, target, message: baseMessage } = spec
+  const heldToken = spec.checkGrant?.(isQuestion) ?? null
+  if (heldToken) {
+    if (!spec.useGrant) return { status: "held", tokenId: heldToken }
+    const used = await spec.useGrant(heldToken)
+    if (used.ok) return { status: "held", tokenId: heldToken, message: used.message }
+    if (!used.retryOffer) return { status: "invalid", message: used.message ?? "Refused." }
+  }
 
-  const res = await elicitConfirm(server, baseMessage, "Yes, apply")
-  if (res.status === "unsupported") return { status: "unsupported" }
-  if (res.status === "failed") {
-    record(db, session, "elicit.failed", res.error, {
-      action: "harness-apply",
-      target,
-      ...(res.response ? { response: res.response } : {}),
-      message: res.message,
+  if (isQuestion) {
+    const prep = await spec.prepare()
+    if (prep.status === "auto") return { status: "auto", message: prep.message }
+    if (prep.status === "invalid") return { status: "invalid", message: prep.message }
+    const claude = isClaudeClient(clientName)
+    const toolLabel = claude ? "AskUserQuestion" : "the question tool"
+    const response = createQuestionOffer(db, {
+      session,
+      kind: spec.kind,
+      target: prep.target,
+      requestId: prep.requestId !== undefined ? prep.requestId : spec.requestId ?? null,
+      header: spec.header,
+      question: prep.message,
+      options: [
+        { label: spec.yesLabel, description: spec.yesDescription },
+        { label: "No", description: spec.noDescription ?? "Nothing runs." },
+      ],
+      ...(claude ? { multiSelect: false as const } : {}),
+      message: `Pass \`questions\` verbatim to ${toolLabel}, then call ${spec.toolName} again with the same ${spec.retryArg}.`,
+      meta: prep.meta,
+      now: spec.now,
     })
-    return { status: "unanswered", error: res.error }
+    return { status: "offer", response }
+  }
+
+  if (spec.checkCapabilityBeforePrepare && (!server || !server.getClientCapabilities()?.elicitation?.form)) {
+    return { status: "unsupported" }
+  }
+
+  const prep = await spec.prepare()
+  if (prep.status === "auto") return { status: "auto", message: prep.message }
+  if (prep.status === "invalid") return { status: "invalid", message: prep.message }
+
+  const res = await elicitConfirm(server, prep.message, spec.yesLabel)
+  if (res.status === "unsupported") return { status: "unsupported" }
+
+  const failEvent = spec.failEvent ?? "elicit.failed"
+  const declineEvent = spec.declineEvent ?? "elicit.declined"
+  const buildEventData = (extra: Record<string, unknown>, isCommandEvent: boolean): Record<string, unknown> => ({
+    ...(!isCommandEvent && spec.action ? { action: spec.action } : {}),
+    ...(!isCommandEvent ? { target: prep.target } : {}),
+    ...(spec.extraEventData?.() ?? {}),
+    ...extra,
+  })
+
+  if (res.status === "failed") {
+    recordElicitEvent(
+      db,
+      session,
+      failEvent,
+      res.error,
+      buildEventData(
+        { ...(res.response ? { response: res.response } : {}), message: res.message },
+        failEvent === "command.failed",
+      ),
+    )
+    return { status: "failed", error: res.error, message: res.message }
   }
   if (res.status === "declined") {
-    record(db, session, "elicit.declined", res.reason, {
-      action: "harness-apply",
-      target,
-      response: res.response,
-      message: res.message,
-    })
-    return { status: "declined" }
+    recordElicitEvent(
+      db,
+      session,
+      declineEvent,
+      res.reason,
+      buildEventData({ response: res.response, message: res.message }, declineEvent === "command.declined"),
+    )
+    return { status: "declined", reason: res.reason, message: res.message }
   }
 
-  const latest = db.query("select state from requests where id = ?").get(requestId) as { state: string } | null
-  if (latest?.state !== "open") {
-    const reason = `request is ${latest?.state ?? "unknown"}`
-    record(db, session, "elicit.failed", reason, { action: "harness-apply", target, message: res.message })
-    return { status: "invalid", message: reason }
+  const gNow = Date.now()
+  if (spec.revalidate) {
+    const check = spec.revalidate(gNow)
+    if (!check.ok) {
+      if (check.journalFail) {
+        recordElicitEvent(
+          db,
+          session,
+          failEvent,
+          check.reason,
+          buildEventData({ message: res.message }, failEvent === "command.failed"),
+        )
+      }
+      return { status: "invalid", message: check.reason }
+    }
   }
 
-  const now = Date.now()
+  if (spec.mintGrant === false) {
+    return { status: "granted", message: res.message }
+  }
+
+  const requestId = prep.requestId !== undefined ? prep.requestId : spec.requestId
   const cmd = grant(
     db,
-    { channel: "elicit", session, isRootSession: true, text: res.message, now },
+    { channel: "elicit", session, isRootSession: true, text: res.message, now: gNow },
     res.message,
-    now,
-    { kind: "harness", requestId, target, message: res.message },
+    gNow,
+    {
+      kind: spec.kind,
+      ...(requestId ? { requestId } : {}),
+      target: prep.target,
+      message: res.message,
+    },
   )
-  if (cmd.kind === "grant") return { status: "granted" }
+  if (cmd.kind === "grant") return { status: "granted", tokenId: cmd.tokenId, message: res.message }
   const error = "grant was not recorded"
-  record(db, session, "elicit.failed", error, { action: "harness-apply", target, message: res.message })
-  return { status: "unanswered", error }
+  recordElicitEvent(
+    db,
+    session,
+    failEvent,
+    error,
+    buildEventData({ message: res.message }, failEvent === "command.failed"),
+  )
+  return { status: "failed", error, message: res.message }
 }

@@ -3,12 +3,9 @@
 import { realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve, sep } from "node:path"
-import { closeCore, decide } from "../core.ts"
+import { closeCore, DECIDE_TIMEOUT_MS, decideWithFallback, setHookBusyTimeout } from "../core.ts"
 import type { Decision, EventName, HarnessEvent } from "../types.ts"
-import { HOOK_BUSY_MS, setBusyTimeout } from "../ledger/db.ts"
-import { DECIDE_TIMEOUT_MS, failureCheck, withTimeout } from "./claude.ts"
 import { fromOpenCode, patchPaths } from "./normalize.ts"
-import { FORCE_WORKTREE_MSG, inspectExecute } from "../policies/guard.ts"
 
 const HOT_RELOAD_THROTTLE_MS = 1000
 
@@ -47,16 +44,14 @@ export default {
   id: "harness",
   async setup(ctx: Ctx) {
     // bun:sqlite blocks OpenCode's event loop while it waits for a lock. A short wait turns a locked ledger into a fast
-    // core failure, and the catch below then applies the pure guard rules.
-    setBusyTimeout(HOOK_BUSY_MS)
+    // core failure, and decideWithFallback then applies the pure guard rules.
+    setHookBusyTimeout()
 
-    // Hot-reload active core/policy modules when ~/.local/state/harness/current flips on harness_apply.
+    // Hot-reload active core module when ~/.local/state/harness/current flips on harness_apply.
     // Enabled only when loaded from an applied tree or explicitly via HARNESS_PLUGIN_HOT_RELOAD=1, so unit tests
     // running from a worktree do not redirect to the live applied state.
-    let activeDecide = decide
+    let activeDecide: (ev: HarnessEvent) => Promise<Decision> = decideWithFallback
     let activeCloseCore = closeCore
-    let activeFailureCheck = failureCheck
-    let activeInspectExecute = inspectExecute
 
     const resolveAppliedShaDir = (appliedRoot: string): string => {
       let selfPath = import.meta.path
@@ -95,32 +90,19 @@ export default {
           if (target === loadedDir) return
 
           const coreMod = await import(join(target, "harness", "src", "core.ts"))
-          if (typeof coreMod?.decide !== "function") return
+          const nextDecide: ((ev: HarnessEvent) => Promise<Decision>) | null =
+            typeof coreMod?.decideWithFallback === "function"
+              ? coreMod.decideWithFallback
+              : typeof coreMod?.decide === "function"
+                ? (ev: HarnessEvent) => decideWithFallback(ev, DECIDE_TIMEOUT_MS, coreMod.decide)
+                : null
+          if (!nextDecide) return
 
-          try {
-            const dbMod = await import(join(target, "harness", "src", "ledger", "db.ts"))
-            if (typeof dbMod?.setBusyTimeout === "function") {
-              dbMod.setBusyTimeout(typeof dbMod.HOOK_BUSY_MS === "number" ? dbMod.HOOK_BUSY_MS : HOOK_BUSY_MS)
-            }
-          } catch {}
-
-          let nextFailureCheck = activeFailureCheck
-          try {
-            const claudeMod = await import(join(target, "harness", "src", "adapters", "claude.ts"))
-            if (typeof claudeMod?.failureCheck === "function") nextFailureCheck = claudeMod.failureCheck
-          } catch {}
-
-          let nextInspectExecute = activeInspectExecute
-          try {
-            const guardMod = await import(join(target, "harness", "src", "policies", "guard.ts"))
-            if (typeof guardMod?.inspectExecute === "function") nextInspectExecute = guardMod.inspectExecute
-          } catch {}
+          if (typeof coreMod?.setHookBusyTimeout === "function") coreMod.setHookBusyTimeout()
 
           const prevClose = activeCloseCore
-          activeDecide = coreMod.decide
+          activeDecide = nextDecide
           activeCloseCore = typeof coreMod.closeCore === "function" ? coreMod.closeCore : () => {}
-          activeFailureCheck = nextFailureCheck
-          activeInspectExecute = nextInspectExecute
           loadedDir = target
           // Defer closing the previous module's SQLite handle until any in-flight decide() finishes or times out.
           const t = setTimeout(() => {
@@ -184,7 +166,7 @@ export default {
         ...fromOpenCode(name, { cwd, ...data, parentSession: meta.parent, agentType: meta.agent ?? undefined }),
         ...extra,
       }
-      return withTimeout(activeDecide(ev), DECIDE_TIMEOUT_MS)
+      return activeDecide(ev)
     }
 
     // The permission event shows no arguments for subagent and MCP calls (seen live 2026-11-25), so their
@@ -264,38 +246,22 @@ export default {
           ? targets.map((filePath) => ({ filePath }))
           : [{ resources: e.resources }]
       if (!inputs.length) inputs.push(shell ? { command: undefined } : { filePath: undefined })
-      try {
-        const contexts: string[] = []
-        for (const input of inputs) {
-          const d = await ask("tool.before", { sessionID: e.sessionID, tool: e.action, input })
-          if (d.outcome === "deny") {
-            e.effect = "deny"
-            e.message = d.message ?? ""
-            return
-          }
-          if (d.outcome === "ask") {
-            e.effect = "deny"
-            e.message = d.message ? `${ASK_PREFIX} ${d.message}` : ASK_PREFIX
-            return
-          }
-          if (d.context && !contexts.includes(d.context)) contexts.push(d.context)
+      const contexts: string[] = []
+      for (const input of inputs) {
+        const d = await ask("tool.before", { sessionID: e.sessionID, tool: e.action, input })
+        if (d.outcome === "deny") {
+          e.effect = "deny"
+          e.message = d.message ?? ""
+          return
         }
-        stash(e, String(e.action), contexts.join("\n") || undefined)
-      } catch {
-        // The core cannot decide: the same pure rules as guard-lite.ts, plus a push to the default branch, on every piece.
-        if (!["shell", "edit", "write", "patch"].includes(e.action)) return
-        await syncCurrent()
-        for (const target of targets) {
-          const msg = await activeFailureCheck(
-            shell ? { tool: "shell", command: target, cwd } : { tool: e.action === "write" ? "write" : "edit", path: target, cwd },
-          )
-          if (msg !== null) {
-            e.effect = "deny"
-            e.message = msg
-            return
-          }
+        if (d.outcome === "ask") {
+          e.effect = "deny"
+          e.message = d.message ? `${ASK_PREFIX} ${d.message}` : ASK_PREFIX
+          return
         }
+        if (d.context && !contexts.includes(d.context)) contexts.push(d.context)
       }
+      stash(e, String(e.action), contexts.join("\n") || undefined)
     })
 
     // The raw shell command, with its workdir, before it runs. A thrown error stops the call (as for MCP tools below).
@@ -309,16 +275,7 @@ export default {
       if (input.background === true) shellInput.background = true
       if (input.run_in_background === true) shellInput.run_in_background = true
       const callId = e.id ? String(e.id) : undefined
-      let d: Decision
-      try {
-        d = await ask("tool.before", { sessionID: e.sessionID, tool: "shell", input: shellInput })
-      } catch {
-        await syncCurrent()
-        const msg = await activeFailureCheck({ tool: "shell", command, cwd: dir, background: shellInput.background === true, run_in_background: shellInput.run_in_background === true })
-        if (msg !== null) throw new Error(msg)
-        markRaw(String(e.sessionID), command, callId)
-        return
-      }
+      const d = await ask("tool.before", { sessionID: e.sessionID, tool: "shell", input: shellInput })
       if (d.outcome === "deny") throw new Error(d.message ?? "Blocked by the harness.")
       if (d.outcome === "ask") throw new Error(d.message ? `${ASK_PREFIX} ${d.message}` : ASK_PREFIX)
       markRaw(String(e.sessionID), command, callId)
@@ -331,15 +288,7 @@ export default {
     async function guardRawPatch(e: any) {
       const input = e.input && typeof e.input === "object" ? e.input : {}
       for (const path of patchPaths(input.patchText ?? input.patch)) {
-        let d: Decision
-        try {
-          d = await ask("tool.before", { sessionID: e.sessionID, tool: "edit", input: { filePath: path } })
-        } catch {
-          await syncCurrent()
-          const msg = await activeFailureCheck({ tool: "edit", path, cwd })
-          if (msg !== null) throw new Error(msg)
-          continue
-        }
+        const d = await ask("tool.before", { sessionID: e.sessionID, tool: "edit", input: { filePath: path } })
         if (d.outcome === "deny") throw new Error(d.message ?? "Blocked by the harness.")
         if (d.outcome === "ask") throw new Error(d.message ? `${ASK_PREFIX} ${d.message}` : ASK_PREFIX)
       }
@@ -357,48 +306,7 @@ export default {
         input.session = e.sessionID // fill when omitted; never overwrite a caller-supplied session so guardMcp denies mismatches
         e.input = input
       }
-      let d: Decision
-      try {
-        d = await ask("tool.before", { sessionID: e.sessionID, tool: e.tool, input })
-      } catch {
-        await syncCurrent()
-        if (e.tool === "execute" && typeof input.code === "string" && input.code.trim()) {
-          const portMsg = await activeFailureCheck({ tool: "browse", toolName: "mcp:browse:eval", input: { code: input.code }, cwd })
-          if (portMsg !== null) throw new Error(portMsg)
-          const { commands, forceWorktree, pagePort, opaqueTools } = activeInspectExecute(input.code)
-          if (pagePort) throw new Error("The harness page is Alex's. Agents read state through the `harness_status` MCP tool.")
-          for (const command of commands) {
-            const msg = await activeFailureCheck({ tool: "shell", command, cwd })
-            if (msg !== null) throw new Error(msg)
-          }
-          if (forceWorktree) throw new Error(FORCE_WORKTREE_MSG)
-          if (opaqueTools) throw new Error(opaqueTools)
-          return
-        }
-        if (e.tool.startsWith("harness_")) {
-          const msg = await activeFailureCheck({ tool: "harness", toolName: `mcp:harness:${e.tool.slice("harness_".length)}`, input, cwd })
-          if (msg !== null) throw new Error(msg)
-          return
-        }
-        if (e.tool === "subagent" || e.tool === "subtask") {
-          const msg = await activeFailureCheck({ tool: "subagent", toolName: e.tool, input, cwd })
-          if (msg !== null) throw new Error(msg)
-          return
-        }
-        if (e.tool.startsWith("browse_")) {
-          const msg = await activeFailureCheck({ tool: "browse", toolName: `mcp:browse:${e.tool.slice("browse_".length)}`, input, cwd })
-          if (msg !== null) throw new Error(msg)
-          return
-        }
-        if (e.tool === "webfetch" || /fetch/i.test(e.tool)) {
-          const sep = e.tool.indexOf("_")
-          const toolName = e.tool === "webfetch" ? "webfetch" : sep > 0 ? `mcp:${e.tool.slice(0, sep)}:${e.tool.slice(sep + 1)}` : e.tool
-          const msg = await activeFailureCheck({ tool: "fetch", toolName, input, cwd })
-          if (msg !== null) throw new Error(msg)
-          return
-        }
-        return
-      }
+      const d = await ask("tool.before", { sessionID: e.sessionID, tool: e.tool, input })
       // OpenCode cannot change the input here; a thrown error stops the call and the agent reads the message.
       if (d.outcome === "deny") throw new Error(d.message ?? "Blocked by the harness.")
       if (d.outcome === "ask") throw new Error(d.message ? `${ASK_PREFIX} ${d.message}` : ASK_PREFIX)

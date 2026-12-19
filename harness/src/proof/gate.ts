@@ -1,9 +1,9 @@
 import type { Database } from "bun:sqlite"
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
-import { parse, type Dirs } from "../shell/parse.ts"
+import { cdDir, parse } from "../shell/parse.ts"
 import { bundleFor } from "./bundle.ts"
-import { git } from "./verify.ts"
+import { git, isDocPath, resolveBaseSha } from "./verify.ts"
 
 const MESSAGE = "Verify first: call `verify`; the harness needs a green bundle for this exact commit to land on main."
 const MAIN = new Set(["main", "master"])
@@ -20,17 +20,6 @@ const GIT_OPT_WITH_ARG = new Set(["-C", "-c", "--git-dir", "--work-tree", "--nam
 const PUSH_OPT_WITH_ARG = new Set(["--repo", "--receive-pack", "--exec", "-o", "--push-option"])
 const COMMIT_OPT_WITH_ARG = new Set(["-m", "--message", "-F", "--file", "-C", "--reuse-message", "-c", "--reedit-message", "--fixup", "--squash", "-t", "--template", "--author", "--date", "-S", "--gpg-sign", "-u", "--untracked-files", "--cleanup", "--trailer"])
 
-// The folder a command runs in: cwd after the `cd`s the parser saw before it (P.dirs). A `cd` we cannot
-// resolve (variable, `cd -`) is skipped, so the answer stays the last folder we do know.
-export function cdDir(dirs: Dirs | undefined, cwd: string): string {
-  let dir = cwd
-  for (const d of dirs ?? []) {
-    if (d === null || /[$`]/.test(d)) continue
-    dir = resolve(dir, d === "~" || d.startsWith("~/") ? (process.env.HOME ?? "") + d.slice(1) : d)
-  }
-  return dir
-}
-
 function gitSubcmd(a: string[], baseDir: string): { dir: string; sub: string; idx: number } | null {
   if (a[0] !== "git") return null
   let dir = baseDir
@@ -42,8 +31,6 @@ function gitSubcmd(a: string[], baseDir: string): { dir: string; sub: string; id
   }
   return a[i] ? { dir, sub: a[i], idx: i } : null
 }
-
-const isDocPath = (p: string) => p.endsWith(".md") || p === ".canon" || p.startsWith(".canon/")
 
 function chainedCommitInfo(
   P: ReturnType<typeof parse>,
@@ -98,11 +85,6 @@ function chainedCommitInfo(
   }
   if (added.some((p) => !isDocPath(p))) return { kind: "non-doc", explicitPaths: false }
   return { kind: !addAll && added.length > 0 ? "doc" : "unknown", explicitPaths: false }
-}
-
-// True when a `git commit` command in `dir` only commits doc/spec files (`.md` or `.canon`) staged earlier in the same command line.
-export function isChainedDocCommit(P: ReturnType<typeof parse>, commitIdx: number, dir: string, cwd: string): boolean {
-  return chainedCommitInfo(P, commitIdx, dir, cwd).kind === "doc"
 }
 
 function hasDraftPrCreate(P: ReturnType<typeof parse>): boolean {
@@ -231,22 +213,7 @@ function pushedFiles(cwd: string, head: string, targets: string[], dirs: GitDirs
     if (up && up !== head) base = up
   }
   if (!base) {
-    const seen = new Set<string>([head])
-    for (const [ref, rev] of [
-      ["refs/remotes/origin/main", "origin/main"],
-      ["refs/remotes/origin/master", "origin/master"],
-      ["refs/heads/main", "main"],
-      ["refs/heads/master", "master"],
-    ] as const) {
-      const sha = refSha(ref, rev)
-      if (!sha || seen.has(sha)) continue
-      seen.add(sha)
-      const mb = git(cwd, "merge-base", head, sha).out.trim()
-      if (mb && mb !== head) {
-        base = mb
-        break
-      }
-    }
+    base = resolveBaseSha(cwd, head, { includeLocal: true, allowHeadMatch: false, resolveRef: refSha })?.sha ?? ""
   }
   const range = base ? `${base}..${head}` : `${head}^..${head}`
   const diff = git(cwd, "diff", "--no-renames", "--name-only", range)
@@ -282,21 +249,9 @@ function unpushedAreDocOrVerified(db: Database, cwd: string, sha: string, target
     if (up) base = up
   }
   if (!base) {
-    for (const [ref, rev] of [
-      ["refs/remotes/origin/main", "origin/main"],
-      ["refs/remotes/origin/master", "origin/master"],
-      ["refs/heads/main", "main"],
-      ["refs/heads/master", "master"],
-    ] as const) {
-      const rSha = refSha(ref, rev)
-      if (!rSha) continue
-      if (rSha === sha) return true
-      const mb = git(cwd, "merge-base", sha, rSha).out.trim()
-      if (mb && mb !== sha) {
-        base = mb
-        break
-      }
-    }
+    const found = resolveBaseSha(cwd, sha, { includeLocal: true, allowHeadMatch: true, resolveRef: refSha })
+    if (found?.matchedHead) return true
+    if (found) base = found.sha
   }
   const range = base ? `${base}..${sha}` : `${sha}^..${sha}`
   const diff = git(cwd, "diff", "--no-renames", "--name-only", range)

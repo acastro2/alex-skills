@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { classifyDestructive } from "../eval/destructive.ts";
+import { activeHarnessGrants, activeMergeGrants } from "../ledger/authority.ts";
 import { integrity, type Integrity } from "../ledger/integrity.ts";
 import { scrub, verifyChain } from "../ledger/journal.ts";
 import type { Resources } from "./resources.ts";
@@ -799,15 +800,7 @@ function isAncestor(repo: string | null, sha: string, tip: string): boolean {
 function changeRows(db: Database, slugs: Map<string, string | null>, now: number): ChangeRow[] {
   const cur = one<{ value: string }>(db, "SELECT value FROM schema_meta WHERE key = 'current_apply'")?.value;
   const tip = cur ? one<{ sha: string }>(db, "SELECT sha FROM applies WHERE id = ? AND rolled_back_at IS NULL", cur)?.sha ?? null : null;
-  const grants = new Map(
-    all<{ request_id: string; until: number }>(
-      db,
-      `SELECT t.request_id, MAX(t.expires_at) AS until FROM tokens t
-       JOIN journal j ON j.seq = t.grant_seq AND j.event = 'grant' AND json_extract(j.data_json, '$.token_id') = t.id
-       WHERE t.kind = 'harness' AND t.request_id IS NOT NULL AND t.used_at IS NULL AND t.expires_at > ? GROUP BY t.request_id`,
-      now,
-    ).map((g) => [g.request_id, g.until]),
-  );
+  const grants = activeHarnessGrants(db, now);
   return all<{
     id: string; session_id: string | null; sha: string; digest: string; review_seq: number | null; state: string; created_at: number;
     review: string | null; apply_id: string | null; applied_at: number | null; rolled_back_at: number | null; tree_hash: string | null;
@@ -857,15 +850,7 @@ function prWatchRows(db: Database, now: number, slugs: Map<string, string | null
     "SELECT id, session_id, target, last_state, polled_at FROM watches WHERE kind = 'pr' AND (expires_at IS NULL OR expires_at > ?) ORDER BY id DESC LIMIT 40",
     now,
   );
-  const grants = new Map(
-    all<{ pr: number; session_id: string; until: number }>(
-      db,
-      `SELECT t.pr, t.session_id, MAX(t.expires_at) AS until FROM tokens t
-       JOIN journal j ON j.seq = t.grant_seq AND j.event = 'grant' AND json_extract(j.data_json, '$.token_id') = t.id
-       WHERE t.kind = 'merge' AND t.pr IS NOT NULL AND t.session_id IS NOT NULL AND t.used_at IS NULL AND t.expires_at > ? GROUP BY t.pr, t.session_id`,
-      now,
-    ).map((g) => [`${g.pr}:${g.session_id}`, g.until]),
-  );
+  const grants = activeMergeGrants(db, now);
   const out: PrWatchRow[] = [];
   for (const w of rows) {
     const s = parse<{ state?: string; review?: string; mergeable?: string; failed?: string[]; done?: boolean } | string | null>(w.last_state, w.last_state);
@@ -1117,22 +1102,17 @@ function p95(xs: number[]): number | null {
   return s[Math.max(Math.ceil(s.length * 0.95) - 1, 0)];
 }
 
-function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow[]): Dash2 {
+interface SnapshotPassCtx {
+  sessionMeta: Map<string, { repo: string | null; cwd: string | null }>;
+  loadSession: (id: string | null) => { repo: string | null; cwd: string | null } | null;
+  rootOf: (id: string | null) => string | null;
+  superseded: Set<string>;
+}
+
+function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow[], ctx: SnapshotPassCtx): Dash2 {
   const since = now - DAY;
   const floor = Math.max(seq - 200_000, 0);
-
-  // Which repo a session works in. Sessions are read once per call; git is asked once per path, ever.
-  const sessionRows = new Map<string, { repo: string | null; cwd: string | null }>();
-  const loadSession = (id: string | null) => {
-    if (!id) return null;
-    let r = sessionRows.get(id);
-    if (!r) r = sessionRows.set(id, one<{ repo: string | null; cwd: string | null }>(db, "SELECT repo, cwd FROM sessions WHERE id = ?", id) ?? { repo: null, cwd: null }).get(id)!;
-    return r;
-  };
-  const rootOf = (id: string | null): string | null => {
-    const s = loadSession(id);
-    return s ? repoRoot(s.cwd, s.repo, now) : null;
-  };
+  const { sessionMeta, loadSession, rootOf, superseded } = ctx;
 
   const roots = new Set<string>();
   const recs: (Rec & { root: string | null })[] = [];
@@ -1149,7 +1129,7 @@ function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow
   for (const s of all<{ id: string; repo: string | null; cwd: string | null }>(
     db, "SELECT id, repo, cwd FROM sessions WHERE id <> ? AND (ended_at IS NULL OR ended_at > ?) ORDER BY started_at DESC LIMIT 200", PAGE_SESSION, since,
   )) {
-    sessionRows.set(s.id, { repo: s.repo, cwd: s.cwd });
+    sessionMeta.set(s.id, { repo: s.repo, cwd: s.cwd });
     const r = repoRoot(s.cwd, s.repo, now);
     if (r) roots.add(r);
   }
@@ -1217,7 +1197,6 @@ function computeDash2(db: Database, now: number, seq: number, changes: ChangeRow
 
   // Bundles and workers, from their tables (ULID ids carry the time).
   const bundleOf = new Set<string>();
-  const superseded = supersededBundles(db, rootOf);
   for (const b of all<{ id: string; worker_id: string | null; session_id: string | null; verdict: string | null; head_sha: string | null; summary: string | null; journal_seq: number | null }>(
     db, "SELECT id, worker_id, session_id, verdict, head_sha, summary, journal_seq FROM bundles ORDER BY id DESC LIMIT 200",
   )) {
@@ -1418,7 +1397,7 @@ function latestApplySha(db: Database): string | null {
 
 const dash2Cache = new WeakMap<Database, { key: string; at: number; v: Dash2 }>();
 /** Computed at most every 5 s unless the journal moved; the heavy parts keep their own caches (git roots, T1 hits, integrity). */
-function dash2State(db: Database, now: number, seq: number, changes: ChangeRow[]): Dash2 {
+function dash2State(db: Database, now: number, seq: number, changes: ChangeRow[], ctx: SnapshotPassCtx): Dash2 {
   const c = dash2Cache.get(db);
   // The journal moves every tick with many sessions, so a seq key never hits. Key on what the panel is about
   // (a new bundle, request, apply or worker shows at once) and refresh the rest every 30 s.
@@ -1426,7 +1405,7 @@ function dash2State(db: Database, now: number, seq: number, changes: ChangeRow[]
     one(db, "SELECT (SELECT MAX(rowid) FROM bundles) b, (SELECT MAX(rowid) FROM requests) r, (SELECT MAX(rowid) FROM applies) a, (SELECT MAX(rowid) FROM workers) w"),
   );
   if (c && c.key === key && now - c.at < HEAVY_TTL_MS && now >= c.at) return c.v;
-  const v = computeDash2(db, now, seq, changes);
+  const v = computeDash2(db, now, seq, changes, ctx);
   dash2Cache.set(db, { key, at: now, v });
   return v;
 }
@@ -1434,10 +1413,28 @@ function dash2State(db: Database, now: number, seq: number, changes: ChangeRow[]
 export function buildSnapshot(db: Database, now = Date.now()): Snapshot {
   const seq = maxSeq(db);
   const sessions = deriveSessions(db, now);
+  const sessionMeta = new Map<string, { repo: string | null; cwd: string | null }>();
   const slugs = new Map<string, string | null>(sessions.map((s) => [s.id, s.slug]));
-  for (const s of all<{ id: string; repo: string | null }>(db, "SELECT id, repo FROM sessions ORDER BY started_at DESC LIMIT 400")) {
+  for (const s of all<{ id: string; repo: string | null; cwd: string | null }>(
+    db,
+    "SELECT id, repo, cwd FROM sessions ORDER BY started_at DESC LIMIT 400",
+  )) {
+    sessionMeta.set(s.id, { repo: s.repo, cwd: s.cwd });
     if (!slugs.has(s.id)) slugs.set(s.id, sessionSlug(s.id, s.repo));
   }
+  const loadSession = (id: string | null) => {
+    if (!id) return null;
+    let r = sessionMeta.get(id);
+    if (!r) {
+      r = one<{ repo: string | null; cwd: string | null }>(db, "SELECT repo, cwd FROM sessions WHERE id = ?", id) ?? { repo: null, cwd: null };
+      sessionMeta.set(id, r);
+    }
+    return r;
+  };
+  const rootOf = (id: string | null): string | null => {
+    const s = loadSession(id);
+    return s ? repoRoot(s.cwd, s.repo, now) : null;
+  };
   const inbox = pendingQuestions(db, sessions);
   const worktrees = worktreeRows(db, now, slugs);
   const bundles = bundleRows(db);
@@ -1467,10 +1464,7 @@ export function buildSnapshot(db: Database, now = Date.now()): Snapshot {
   for (const q of inbox) attention.push({ view: "inbox", id: String(q.seq), tone: "amber", what: "Question waiting", detail: `${q.session_slug}: ${q.text}${objectiveOf(q.session_id)}`, at: q.asked_at });
   for (const x of live) if (x.stuck) attention.push({ view: "sessions", id: x.id, tone: "amber", what: "Stuck", detail: `${x.slug} after ${x.nudges} nudges${objectiveOf(x.id)}`, at: x.last_event_at });
   for (const w of worktrees) if (w.sync_state === "conflict") attention.push({ view: "worktrees", id: w.id, tone: "red", what: "Conflict", detail: `${w.branch ?? w.path}: ${w.conflict_files.length} file${w.conflict_files.length === 1 ? "" : "s"}${w.owner_session_id ? "" : ", no owner"}`, at: w.synced_at });
-  const supersededRed = supersededBundles(db, (sid) => {
-    const s = sid ? one<{ repo: string | null; cwd: string | null }>(db, "SELECT repo, cwd FROM sessions WHERE id = ?", sid) : null;
-    return s ? repoRoot(s.cwd, s.repo, now) : null;
-  });
+  const supersededRed = supersededBundles(db, rootOf);
   for (const b of bundles) if (b.verdict === "red" && !supersededRed.has(b.id)) attention.push({ view: "bundles", id: b.id, tone: "red", what: "Red proof bundle", detail: `${b.head_sha?.slice(0, 8) ?? "no sha"}: ${b.summary ?? "no summary"}`, at: b.time });
   for (const c of changes) if (c.status === "pending" && !c.superseded && !c.granted) attention.push({ view: "changes", id: c.id, tone: "amber", what: "Harness change waiting", detail: `${c.sha.slice(0, 8)} asked by ${c.session_slug ?? "unknown"}`, at: c.created_at });
   for (const j of jobs) if (j.result === "failed") attention.push({ view: "jobs", id: j.name, tone: "red", what: "Job failed", detail: `${j.name}: ${j.last_result ?? ""}`, at: j.last_run_at });
@@ -1531,7 +1525,7 @@ export function buildSnapshot(db: Database, now = Date.now()): Snapshot {
       tail: tailRows(db, 120),
       health: healthState(db, now, seq),
     },
-    dash2: dash2State(db, now, seq, changes),
+    dash2: dash2State(db, now, seq, changes, { sessionMeta, loadSession, rootOf, superseded: supersededRed }),
     resources: null,
   };
 }

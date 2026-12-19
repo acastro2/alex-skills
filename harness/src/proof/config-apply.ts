@@ -4,11 +4,11 @@ import { copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpat
 import { homedir, tmpdir } from "node:os"
 import { basename, delimiter, dirname, join, resolve } from "node:path"
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js"
-import { consume, grant, holds } from "../ledger/authority.ts"
+import { consume, holds } from "../ledger/authority.ts"
 import { getMeta, setMeta } from "../ledger/db.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { ulid } from "../ledger/ulid.ts"
-import { createQuestionOffer, elicitConfirm, questionToolClient, type QuestionOfferResponse } from "../mcp/confirm.ts"
+import { confirmOrOffer, sanitizeLine, type QuestionOfferResponse } from "../mcp/confirm.ts"
 
 const FETCH_TIMEOUT_MS = 10_000
 const GIT_TIMEOUT_MS = 30_000
@@ -858,8 +858,10 @@ export function applyConfig(
       event: "config.applied",
       outcome: "allow",
       data: {
+        action_kind: "harness",
         request_id: req.id,
         repo: resolved.realRepo,
+        branch: "main",
         files: parsed.files,
         digest: req.digest,
         sha,
@@ -900,91 +902,55 @@ export async function handleConfigApply(
   const target = configTarget(req.id, req.digest)
   const digest8 = req.digest.slice(0, 8)
   const filesLabel = req.files.join(", ")
-  const cleanWhy = req.why
-    .replace(/\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/g, "")
-    .replace(/[\x00-\x1f\x7f\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 300)
-    .trimEnd()
+  const cleanWhy = sanitizeLine(req.why, 300) ?? ""
   const question = `🔧 WHAT: Apply config change ${digest8} to ${filesLabel}\n${req.patch.trimEnd()}\n\n💡 WHY: ${cleanWhy}`
 
-  if (!holds(db, { kind: "merge", session: o.session, target, now })) {
-    const clientName = server?.getClientVersion()?.name
-    if (questionToolClient(clientName)) {
-      const claude = /^claude/i.test(clientName ?? "")
-      return createQuestionOffer(db, {
-        session: o.session,
-        kind: "merge",
-        target,
-        header: "Apply config",
-        question,
-        options: [
-          { label: "Yes, apply", description: "Applies, commits, and pushes this config change once, now." },
-          { label: "No", description: "Nothing runs." },
-        ],
-        ...(claude ? { multiSelect: false as const } : {}),
-        message: claude
-          ? "Pass `questions` verbatim to AskUserQuestion, then call config_apply again with the same request_id."
-          : "Pass `questions` verbatim to the question tool, then call config_apply again with the same request_id.",
-        now,
-      })
-    }
+  const out = await confirmOrOffer(server, db, o.session, {
+    kind: "merge",
+    action: "config-apply",
+    header: "Apply config",
+    yesLabel: "Yes, apply",
+    yesDescription: "Applies, commits, and pushes this config change once, now.",
+    toolName: "config_apply",
+    retryArg: "request_id",
+    now,
+    checkGrant: () => holds(db, { kind: "merge", session: o.session, target, now }),
+    prepare: () => ({
+      status: "ready",
+      target,
+      message: question,
+      meta: { action_kind: "harness", branch: "main" },
+    }),
+    revalidate: (gNow) => {
+      const latest = loadRequest(db, req.id)
+      if (!latest || latest.state !== "open") {
+        const reason = `request is ${latest?.state ?? "unknown"}`
+        journalRefused(db, o.session, reason, { phase: "apply", request_id: req.id }, gNow)
+        return { ok: false, reason }
+      }
+      const latestVerified = verifyRequestDigest(db, latest)
+      if (!latestVerified.ok) {
+        journalRefused(db, o.session, latestVerified.reason, { phase: "apply", request_id: req.id }, gNow)
+        return latestVerified
+      }
+      return { ok: true }
+    },
+  })
 
-    const res = await elicitConfirm(server, question, "Yes, apply")
-    if (res.status === "unsupported") {
-      return { ok: false, reason: "no grant for this request: client does not support elicitation" }
-    }
-    if (res.status === "failed") {
-      upsertSession(db, { id: o.session, tool: "unknown" })
-      append(db, {
-        session_id: o.session,
-        event: "elicit.failed",
-        outcome: "deny",
-        reason: res.error,
-        data: { action: "config-apply", target, ...(res.response ? { response: res.response } : {}), message: res.message },
-      })
-      journalRefused(db, o.session, res.error, { phase: "apply", request_id: req.id })
-      return { ok: false, reason: res.error }
-    }
-    if (res.status === "declined") {
-      upsertSession(db, { id: o.session, tool: "unknown" })
-      append(db, {
-        session_id: o.session,
-        event: "elicit.declined",
-        outcome: "deny",
-        reason: res.reason,
-        data: { action: "config-apply", target, response: res.response, message: res.message },
-      })
-      journalRefused(db, o.session, "declined", { phase: "apply", request_id: req.id })
-      return { ok: false, reason: "Alex said No. Nothing was done." }
-    }
-
-    const gNow = Date.now()
-    const latest = loadRequest(db, req.id)
-    if (!latest || latest.state !== "open") {
-      const reason = `request is ${latest?.state ?? "unknown"}`
-      journalRefused(db, o.session, reason, { phase: "apply", request_id: req.id }, gNow)
-      return { ok: false, reason }
-    }
-    const latestVerified = verifyRequestDigest(db, latest)
-    if (!latestVerified.ok) {
-      journalRefused(db, o.session, latestVerified.reason, { phase: "apply", request_id: req.id }, gNow)
-      return latestVerified
-    }
-
-    const cmd = grant(
-      db,
-      { channel: "elicit", session: o.session, isRootSession: true, text: res.message, now: gNow },
-      res.message,
-      gNow,
-      { kind: "merge", target, message: res.message },
-    )
-    if (cmd.kind !== "grant") {
-      const reason = "grant was not recorded"
-      journalRefused(db, o.session, reason, { phase: "apply", request_id: req.id }, gNow)
-      return { ok: false, reason }
-    }
+  if (out.status === "offer") return out.response
+  if (out.status === "unsupported") {
+    return { ok: false, reason: "no grant for this request: client does not support elicitation" }
+  }
+  if (out.status === "declined") {
+    journalRefused(db, o.session, "declined", { phase: "apply", request_id: req.id })
+    return { ok: false, reason: "Alex said No. Nothing was done." }
+  }
+  if (out.status === "failed") {
+    journalRefused(db, o.session, out.error, { phase: "apply", request_id: req.id })
+    return { ok: false, reason: out.error }
+  }
+  if (out.status === "invalid") {
+    return { ok: false, reason: out.message }
   }
 
   return applyConfig(db, { requestId: req.id, session: o.session, now: o.now })

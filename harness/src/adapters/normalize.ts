@@ -1,4 +1,3 @@
-import type { AgentFields } from "../policies/staleworker.ts"
 import type { EventName, HarnessEvent, ToolName } from "../types.ts"
 
 type Obj = Record<string, any>
@@ -111,10 +110,10 @@ function flatten(v: unknown): string {
   return JSON.stringify(v)
 }
 
-export function fromClaude(name: EventName, stdin: any): HarnessEvent & AgentFields {
+export function fromClaude(name: EventName, stdin: any): HarnessEvent {
   const s: Obj = stdin ?? {}
   const cwd = str(s.cwd) ?? process.cwd()
-  const ev: HarnessEvent & AgentFields = {
+  const ev: HarnessEvent = {
     v: 1,
     event: name,
     tool: "claude",

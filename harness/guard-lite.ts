@@ -16,7 +16,7 @@ import { DESTRUCTIVE, shellCtx } from "./src/shell/ctx"
 import { toolKind } from "./src/turn.ts"
 
 export interface LiteCall {
-  tool: "shell" | "edit" | "write" | "harness" | "subagent" | "browse" | "fetch"
+  tool: "shell" | "edit" | "write" | "harness" | "subagent" | "browse" | "fetch" | "execute"
   toolName?: string
   command?: string
   path?: string
@@ -99,18 +99,16 @@ export async function liteCheck(call: LiteCall): Promise<string | null> {
   let real: Database | null = null
   try {
     real = await readLedger()
-    const [{ guardShell, guardPath }, { guardPagePort }, { guardWorktree }] = await Promise.all([
-      import("./src/policies/guard.ts"),
-      import("./src/policies/pageport.ts"),
-      import("./src/policies/worktree.ts"),
-    ])
+    const { pureGuardsFor } = await import("./src/policies/table.ts")
     const shell = call.tool === "shell"
-    const browseOrFetch = call.tool === "browse" || call.tool === "fetch"
+    const passthrough = call.tool === "browse" || call.tool === "fetch" || call.tool === "execute"
     const shellInput: Record<string, unknown> = { command: call.command, cwd: call.cwd }
     if (call.background === true) shellInput.background = true
     if (call.run_in_background === true || call.background === true) shellInput.run_in_background = true
-    const toolName = browseOrFetch ? (call.toolName ?? (call.tool === "fetch" ? "webfetch" : "mcp:browse:eval")) : call.tool
-    const input = shell ? shellInput : browseOrFetch ? (call.input ?? {}) : { path: call.path }
+    const toolName = passthrough
+      ? (call.toolName ?? (call.tool === "fetch" ? "webfetch" : call.tool === "browse" ? "mcp:browse:eval" : "execute"))
+      : call.tool
+    const input = shell ? shellInput : passthrough ? (call.input ?? {}) : { path: call.path }
     const ev: any = {
       v: 1,
       event: "tool.before",
@@ -122,9 +120,8 @@ export async function liteCheck(call: LiteCall): Promise<string | null> {
       input,
     }
     const env = { db: liteDb(real), ev, turn: 0 }
-    const guards = shell ? [guardShell, guardPagePort, guardWorktree] : browseOrFetch ? [guardPagePort] : [guardPath, guardWorktree]
-    for (const guard of guards) {
-      const out = guard(env)
+    for (const guard of pureGuardsFor(toolKind(toolName))) {
+      const out = guard.run(env)
       if (out?.decision.outcome === "deny") return out.decision.message ?? ""
     }
     return null
@@ -145,7 +142,7 @@ const PUSH_OPT_WITH_ARG = new Set(["--repo", "--receive-pack", "--exec", "-o", "
 async function pushesToDefaultBranch(command: string, cwd: string): Promise<boolean> {
   if (!/\bpush\b/.test(command)) return false
   const { parse } = await import("./src/shell/parse.ts")
-  const { cdDir } = await import("./src/proof/gate.ts")
+  const { cdDir } = await import("./src/shell/parse.ts")
   const git = (args: string[], dir: string): string => {
     const r = Bun.spawnSync(["git", ...args], { cwd: dir, stdout: "pipe", stderr: "ignore" })
     return r.exitCode === 0 ? r.stdout.toString().trim() : ""
@@ -190,6 +187,12 @@ export async function unavailableCheck(call: LiteCall): Promise<string | null> {
   if (lite !== null) return lite
   try {
     if (call.tool === "shell" && typeof call.command === "string" && (await pushesToDefaultBranch(call.command, call.cwd))) return PUSH_UNAVAILABLE
+    if (call.tool === "execute" && typeof call.input?.code === "string" && call.input.code.trim()) {
+      const { inspectExecute } = await import("./src/policies/guard.ts")
+      for (const cmd of inspectExecute(call.input.code).commands) {
+        if (await pushesToDefaultBranch(cmd, call.cwd)) return PUSH_UNAVAILABLE
+      }
+    }
   } catch {}
   return null
 }
