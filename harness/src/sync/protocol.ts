@@ -54,7 +54,8 @@ export interface SyncAck {
   state_ignored: number
 }
 
-export const SYNC_MAX_BODY_BYTES = 2_000_000
+// Under the Durable Object SQLite 8 MB row limit, with room for one large journal row (for example a harness review diff).
+export const SYNC_MAX_BODY_BYTES = 6_000_000
 export const SYNC_MAX_BATCH_ROWS = 500
 export const SYNC_MAX_LOCAL_BYTES = 900_000
 

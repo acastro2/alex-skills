@@ -1,6 +1,15 @@
 # HANDOFF: harness
 
-Updated: 2026-12-19, `harness-warn-gates-unblock` (Jev warn-and-ask gates, `warn` bucketing, `stop-finish` on `blocked` workstreams)
+Updated: 2026-12-19, `sync-body-limit-6m` (raise sync ingest body limit to 6 MB)
+
+## 2026-12-19: Sync ingest body limit 6 MB (`sync-body-limit-6m`)
+
+- **Why:** A single `harness.request` journal row can carry a large review diff (3.6 MB on 2026-12-19). The old 2 MB worker body limit returned `batch too large` (413), blocking the whole sync outbox.
+- **What changed:** `harness/src/sync/protocol.ts` sets `SYNC_MAX_BODY_BYTES = 6_000_000`, under the Durable Object SQLite 8 MB row limit.
+- **Check:** `cd harness && bun test tests/sync.test.ts`; redeploy the Worker from `harness/cloud`; `harness_jobs_status` shows `sync` ok with 0 pending.
+- **Do not:** raise above 6 MB without checking the Durable Object SQLite 8 MB row limit.
+
+## 2026-12-19: Jev warn-and-ask approval gates and `stop-finish` on `blocked` workstreams (`harness-warn-gates-unblock`)
 
 ## 2026-12-19: Jev warn-and-ask approval gates and `stop-finish` on `blocked` workstreams (`harness-warn-gates-unblock`)
 
