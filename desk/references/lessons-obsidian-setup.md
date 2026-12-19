@@ -1,4 +1,4 @@
-# Lessons — one-time Obsidian setup assets
+# Lessons — one-time vault setup assets
 
 Scaffolding written once during `/desk lessons bootstrap`. The pillar does not rewrite these
 setup assets after bootstrap.
@@ -76,7 +76,7 @@ views:
       - tags
 ```
 
-> Syntax verified against obsidian.md/help/bases/syntax (2026-06):
+> Syntax verified against the Bases syntax documentation (2026-06):
 > - Folder filter is the function `file.inFolder("Bard")`, not `file.folder ==`.
 > - Grouping is `groupBy: {property, direction}` (an object), not `group_by:` (string).
 > - There is no separate row-`sort:` key in the documented schema — `order` lists
@@ -136,7 +136,7 @@ read as a false orphan.
 
 ## 3. Graph color groups (one-time, manual)
 
-Never write `.obsidian/graph.json`. Apply once via **Graph view → settings
+Never edit the graph config file yourself. Apply once via **Graph view → settings
 (gear) → Groups**. Order matters (first match wins) — put the unreviewed group at
 the TOP so un-integrated notes light up:
 

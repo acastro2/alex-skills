@@ -57,14 +57,14 @@ already cost a sweep.
   is the meeting start, and scribe often writes a note a day or more after the meeting
   (late HiDock sync, Teams transcript not ready). By then `watermark` has moved past
   that `date`, so a date filter skips the note forever. Do not use file mtime either:
-  vault sync can rewrite it. If `scribe_seen` is absent, seed it with the notes whose
+  a `kb pull` can rewrite it. If `scribe_seen` is absent, seed it with the notes whose
   `date` is more than 7 days before `watermark`, and sweep the rest; dedupe absorbs any
   repeat. A note scribe rewrites with `--force` keeps its path and is not re-swept; ask
   Alex if he wants it swept again. They are the meeting-side twin of the coding
   sessions: same STEP 1-5, same quote rule. Read the whole note; `## Summary`,
   `## Decisions`, `## Actions` are scribe's digest, `## Transcript` is the verbatim
   source and the only thing you may quote. Provenance is the note path
-  (`Obsidian: Scribe/Meetings/Transcripts/<file>`) plus the frontmatter
+  (`Vault: Scribe/Meetings/Transcripts/<file>`) plus the frontmatter
   `provenance` block; never invent more. HiDock notes carry diarization labels
   (`speaker 0`, `speaker 1`, ...), and scribe adds a hedge — `speaker 1 (likely
   Alexandre Castro)` — only where the transcript's own text supports it, quoting that

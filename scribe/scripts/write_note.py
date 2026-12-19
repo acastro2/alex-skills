@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turn a normalized scribe transcript (scribe.transcript/1) into a cleaned Obsidian note.
+"""Turn a normalized scribe transcript (scribe.transcript/1) into a cleaned knowledge vault note.
 
 Usage:
     python3 write_note.py <transcript.json> --vault <vault_root> \\
@@ -184,7 +184,7 @@ def note_path_for(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("transcript_json", help="Path to a scribe.transcript/1 JSON file")
-    parser.add_argument("--vault", required=True, help="Obsidian vault root")
+    parser.add_argument("--vault", required=True, help="Knowledge vault root")
     parser.add_argument("--summary-file", default=None, help="Markdown file with the model's summary")
     parser.add_argument(
         "--description",

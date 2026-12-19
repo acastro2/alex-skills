@@ -1,4 +1,4 @@
-# SOURCE D: Obsidian vault (HIGH PRIORITY)
+# SOURCE D: Knowledge vault (HIGH PRIORITY)
 
 Personal knowledge base. Search it alongside Claude Code transcripts and Cortex (Tier 1).
 This file is also the setup guide: follow **Retrofit** to build the same vault, and every
@@ -7,11 +7,25 @@ command below works on it.
 ## Vault root
 
 ```bash
-VAULT="${OBSIDIAN_VAULT:-$(obsidian vault 2>/dev/null | awk '$1=="path"{print $2}')}"
+VAULT="$(kb root)"
 ```
 
-`desk` (lessons pillar) and `scribe` find the vault the same way: `$OBSIDIAN_VAULT` first, then the vault the
-`obsidian` CLI reports. Never hard-code the path. If both are empty, ask the user for the path.
+`kb root` prints the local working copy of the knowledge vault: `$KNOWLEDGE_ROOT` if set,
+else its default. `desk` (lessons pillar) and `scribe` resolve the root the same way.
+Never hard-code the path.
+
+Before you read any vault file, run `kb pull` to bring remote changes into the local copy.
+The R2 bucket is the source of truth; the local folder is a working copy. `kb pull` exits 0
+on success, 2 when a file changed both locally and remotely (the conflict paths are shown;
+the local file was NOT overwritten and nothing was overwritten remotely), and 1 on an error
+(network, auth, or missing bucket). On exit 2 or 1, stop, show the output, and ask Alex
+through the `question` tool (or report the failure) rather than searching a stale copy.
+The fix for a conflict is a person merging the files, never forcing or retrying. This store
+is read-only, so it never runs `kb push`.
+
+**No local working copy.** On a host without the working copy (a cloud agent), do not
+search a local path: search the bucket with AI Search (see docs/specs/knowledge-base.md),
+not the local path.
 
 ## Layout
 
@@ -29,8 +43,8 @@ filing rules, and the frontmatter `type` values. Read it before you write to the
 | `00 Inbox/` to `40 Writing/` | The owner | Captures, work notes, personal notes, knowledge, writing. | Context that no agent recorded. |
 | `90 Archive/` | The owner, once | Frozen notes. | Old context. Treat it as stale and say so in the briefing. |
 
-`rg` skips hidden folders by default, so `.obsidian/`, `.claude/`, and `.copilot/` (plugin
-and agent config) stay out of results.
+`rg` skips hidden folders by default, so `.claude/` and `.copilot/` (plugin and agent config)
+stay out of results.
 
 ## Retrofit
 
@@ -38,11 +52,11 @@ To build the same setup on another machine:
 
 1. **Tools.** Install `rg`, `uv`, and `pdftotext` (`brew install ripgrep uv poppler`), and
    the Xcode command line tools for `swiftc` (`xcode-select --install`).
-   Install Obsidian and its `obsidian` CLI; the check is that `obsidian vault` prints the
-   vault path. Turn on the core plugins Bases, Properties, and Sync: the `desk` lessons views need
-   Bases and Properties. The community plugins Tasks, Iconize, Admonition, and Charts are in
-   use but optional; nothing here depends on them.
-2. **Vault root.** Set `OBSIDIAN_VAULT` in your shell profile, or let the CLI report it.
+   Install the `kb` CLI and run `kb pull` to fill the local working copy. The vault views
+   use Bases and Properties; the community plugins Tasks, Iconize, Admonition, and Charts
+   are in use but optional; nothing here depends on them.
+2. **Vault root.** Set `KNOWLEDGE_ROOT` in your shell profile to move the working copy, or
+   leave it unset to use the default `kb root` reports.
 3. **Contract.** Put an `AGENTS.md` at the vault root. It names the zones, the managed
    folders that agents own (people never hand-edit them), the filing rules, and the
    required frontmatter `type`.
@@ -105,4 +119,4 @@ rg -i -C3 "${PRE[@]}" "${SKIP[@]}" "$KEYWORD" "$VAULT" 2>/dev/null | head -80
 ```
 
 ## Citation format
-Cite as: `Obsidian: <relative-path-within-vault>` (e.g. `Obsidian: Bard/grafana-alerting.md`).
+Cite as: `Vault: <relative-path-within-vault>` (e.g. `Vault: Bard/grafana-alerting.md`).

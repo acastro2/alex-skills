@@ -45,7 +45,7 @@ Use the tiers below for cross-store searches or when the named source is not eno
 | [A: Claude Code](references/claude-code.md) | Tier 1: current coding sessions, prompt history, and delegated work. |
 | [H: Cursor](references/cursor.md) | Tier 1: current Cursor CLI and IDE agent chats; search alongside A for recent work. |
 | [C: Cortex](references/cortex.md) | Tier 1: current Snowflake/data CLI conversations and plans, alongside A. |
-| [D: Obsidian](references/obsidian.md) | Tier 1: personal decisions and session notes, plus the formal record in `Evidence/` (docx, pptx, pdf: always use the `--pre` flags); search Scribe meeting transcripts before M365 for who-said or meeting questions. |
+| [D: Knowledge vault](references/obsidian.md) | Tier 1: personal decisions and session notes in the knowledge vault (root `$(kb root)`), plus the formal record in `Evidence/` (docx, pptx, pdf: always use the `--pre` flags); search Scribe meeting transcripts before M365 for who-said or meeting questions. |
 | [E: Developer docs](references/developer-docs.md) | Tier 2: project CONTEXT.md, ADRs, READMEs, and plans; markdown only, not source code. |
 | [F: OneDrive Architecture](references/onedrive-architecture.md) | Tier 2: formal ADRs, SADs, SIPs, briefs, and policy; includes docx extraction and path fallback. |
 | [G: Microsoft 365](references/microsoft-365.md) | Tier 2, promoted for communications: Teams, tenant SharePoint, Outlook mail/calendar; the `claude_ai_Microsoft_365` connector where the host has it, otherwise the `m365` CLI. |
@@ -54,7 +54,7 @@ Use the tiers below for cross-store searches or when the named source is not eno
 | [B: Legacy opencode](references/opencode.md) | Tier 3: frozen history before the Claude Code migration, or when other stores are empty. |
 
 Default search order:
-- **Tier 1** (always first): Claude Code + Cursor + Cortex + Obsidian
+- **Tier 1** (always first): Claude Code + Cursor + Cortex + Knowledge vault
 - **Tier 2** (secondary sweep): Developer repos + OneDrive Architecture + Microsoft 365 + Slack + GitHub
 - **Tier 3** (fallback): Legacy opencode database
 - **Exception**: when the question is about communications, meetings, or people ("who said",
@@ -147,7 +147,7 @@ Before touching any store, analyze the user's question:
 4. **Determine scope**: Single session, single project, or global across all history
 5. **Decompose complex queries**: Break into sub-questions if needed
 6. **Map to local sources**: If the topic relates to a known project, architecture decision, policy,
-   or company-specific concept, flag Developer/OneDrive/Obsidian as high-priority sources for this query.
+   or company-specific concept, flag Developer/OneDrive/Knowledge vault as high-priority sources for this query.
 
 ---
 
@@ -156,12 +156,12 @@ Before touching any store, analyze the user's question:
 After gathering from all sources:
 1. Deduplicate by (source, path/sessionId, snippet)
 2. Rank by recency * relevance:
-   - **Tier 1** (current, primary): Claude Code + Cursor transcripts + Cortex + Obsidian (+ M365 and Slack when the question is comms/meetings/people-shaped; + GitHub when the question is shipped-work/activity-shaped)
+   - **Tier 1** (current, primary): Claude Code + Cursor transcripts + Cortex + Knowledge vault (+ M365 and Slack when the question is comms/meetings/people-shaped; + GitHub when the question is shipped-work/activity-shaped)
    - **Tier 2** (secondary, knowledge base): Developer repos + OneDrive Architecture + Microsoft 365 + Slack + GitHub
    - **Tier 3** (historical fallback): Legacy opencode database
 3. Select the top 10-15 leads, then read full content for the strongest ones (A6 / C2 / D2 / E4 / F3 / direct read).
 4. Cross-reference bonus: if a transcript says "we decided X", an ADR in OneDrive or an
-   Obsidian note confirms it, **and** Phase 4 verifies it is implemented in current files/code
+   Knowledge vault note confirms it, **and** Phase 4 verifies it is implemented in current files/code
    (not merely `Planned`), that supports HIGH confidence.
 
 ## Phase 3: Deep Understanding & Synthesis
@@ -230,8 +230,8 @@ is unusable. Ground rules:
 - `sess_xxx` - "Session Title" (YYYY-MM-DD)
 
 ### Referenced Files
-**Obsidian**:
-- `~/Developer/obsidian/Alex/<path>` - relevant snippet
+**Knowledge vault**:
+- `$(kb root)/<path>` - relevant snippet
 **Developer**:
 - `~/Developer/<repo>/<path>:<line>` - relevant snippet
 **OneDrive/Architecture**:
@@ -256,7 +256,7 @@ is unusable. Ground rules:
 | Claude Code | `<uuid>` | YYYY-MM-DD | "We decided to..." |
 | Cursor | `<uuid>` | YYYY-MM-DD | "..." |
 | Cortex | `<uuid>` | YYYY-MM-DD | "..." |
-| Obsidian | `<path>` | file mtime | "..." |
+| Knowledge vault | `<path>` | file mtime | "..." |
 | Developer | `<repo>/<path>:<line>` | git blame / mtime | "..." |
 | OneDrive/Arch | `<filename>` | file mtime | "..." |
 | GitHub | `<repo>#<N>` / `@<sha7>` | PR merged / commit date | "..." |
@@ -333,7 +333,7 @@ diminishing returns.
 - **SESSION ID LIST**: always include every referenced session ID, labeled by source. Mandatory.
 - **SOURCE CITATION**: every claim cites its source store + session ID + timestamp.
 - **HONEST CONFIDENCE**: if you cannot verify, say so. Do not inflate.
-- **NO DATA**: if a store returns nothing, say so explicitly (e.g. "NO DATA in Claude Code, Cortex, or Obsidian; found in Developer repo only"). Do not paper over gaps. Name each store you searched.
+- **NO DATA**: if a store returns nothing, say so explicitly (e.g. "NO DATA in Claude Code, Cortex, or Knowledge vault; found in Developer repo only"). Do not paper over gaps. Name each store you searched.
 - **TEMPORAL AWARENESS**: prefer recent (Claude Code / Cortex) unless the user asks for historical decisions; note when things may have changed.
 - **NO HALLUCINATION**: only report what is actually in the stores.
 - **PRIVACY**: report that a credential, token, key, or password appears, and where —
@@ -349,13 +349,13 @@ diminishing returns.
    - Source A (Claude Code): rg triage (`rg -l -i -g '*.jsonl' redis ~/.claude/projects/`), then A2 full-text, A3 titles, A4 prompt index.
    - Source H (Cursor): H1 triage + H2 full-text for "redis"/"cache".
    - Source C (Cortex): C1 triage + C2 full-text for "redis"/"cache".
-   - Source D (Obsidian): D1 triage for "redis"/"cache".
+   - Source D (Knowledge vault): D1 triage for "redis"/"cache".
 3. **Search Tier 2**:
    - Source E (Developer): E1 broad triage, E3 ADR/CONTEXT fast-path.
    - Source F (OneDrive): F1 markdown search + F2 .docx extraction for "redis"/"cache".
 4. **Search Tier 3** (if above is thin or topic predates migration):
    - Source B (opencode): B1 full-text + B2 titles.
-5. **Synthesize**: e.g. opencode `sess_abc` discussed and rejected; Claude Code `<uuid1>` decided to adopt; OneDrive `ADR-0005-Caching-Strategy.docx` formalizes it; Obsidian note confirms implementation.
+5. **Synthesize**: e.g. opencode `sess_abc` discussed and rejected; Claude Code `<uuid1>` decided to adopt; OneDrive `ADR-0005-Caching-Strategy.docx` formalizes it; Knowledge vault note confirms implementation.
 6. **Verify**: redis dependency in package.json? redis config present in current tree?
 7. **Output**: confidence HIGH, with Referenced Sessions + Referenced Files labeled by source.
 
@@ -375,7 +375,7 @@ justifies the handoff. Each host has its own rules and tools for delegation; use
   where available, filter to the window, then read matches. Cap reads with `rg -o` / `head` /
   `sed` rather than whole files; a single >5MB transcript can burn the run. Spend at most
   ~15 tool calls, then report. Keep to the priority stores and date window rather than noise
-  folders (e.g. Obsidian copilot-prompts) or repeated reads of one giant file.
+  folders (e.g. Knowledge vault copilot-prompts) or repeated reads of one giant file.
 - **Availability is session-specific:** source references preserve tool names and examples,
   not a promise that this host has them. For G there are two paths — the
   `claude_ai_Microsoft_365` connector (load its schemas with ToolSearch where the host exposes

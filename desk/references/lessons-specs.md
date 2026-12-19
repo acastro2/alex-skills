@@ -110,7 +110,7 @@ Specs change in place, only when Alex asks ("add this", "D1 changed", "mark it r
 ## Where specs show up
 
 `Bard.base` has a **Specs** view (`type == "spec"`, grouped by `status`), next to the Ideas
-view. See [Obsidian setup](lessons-obsidian-setup.md).
+view. See [Vault setup](lessons-obsidian-setup.md).
 
 ## Filename
 

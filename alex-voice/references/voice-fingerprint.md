@@ -293,7 +293,7 @@ Current TARGETS stay. Only the length gate and the new blockers and warnings app
 
 ## 7. Refreshing this file
 
-Real, scrubbed excerpts and the corpus live only in the private vault folder `~/Developer/obsidian/Alex/40 Writing/Voice/`. Never copy them here.
+Real, scrubbed excerpts and the corpus live only in the private vault folder `$(kb root)/40 Writing/Voice/`. Never copy them here.
 
 - `corpus/` holds the train and holdout sets per source.
 - `Voice rebuild 2026-10 findings.md` covers email, spoken and the typed leak check. The `- chat` and `- channel` notes cover Teams chat and channels. Each claim there is marked as survived or refuted.

@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -56,7 +57,7 @@ _URI_PATTERN = re.compile(
 _TOKEN_PATTERN = re.compile(r"meeting-transcript:///events/([A-Za-z0-9_\-%=]+)")
 _SLUG_PATTERN = re.compile(r"[^a-z0-9]+")
 
-DEFAULT_VAULT = str(Path.home() / "Developer" / "obsidian" / "Alex")
+DEFAULT_VAULT = str(Path(os.environ.get("KNOWLEDGE_ROOT") or str(Path.home() / "Knowledge")).expanduser())
 
 
 # --- reading the Claude Code artifacts -----------------------------------------

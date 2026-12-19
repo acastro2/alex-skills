@@ -21,7 +21,7 @@ Load order:
 1. This file, always.
 2. Select the register under **Registers**, then load its linked reference. Blog posts and blog reviews use `references/alex-blogger.md`.
 3. Do NOT load `references/voice-fingerprint.md` during routine drafting; load it only when calibrating, reviewing, or arguing about voice.
-4. Private exemplars, if the file exists on this machine: `~/Developer/obsidian/Alex/40 Writing/Voice/Alex voice exemplars.md`. Real scrubbed excerpts per register, sampled at random so they show his typical message, not his most colorful one. Never copy them into this public repo.
+4. Private exemplars, if the file exists on this machine: `$(kb root)/40 Writing/Voice/Alex voice exemplars.md`. Real scrubbed excerpts per register, sampled at random so they show his typical message, not his most colorful one. Never copy them into this public repo.
 
 Paths in this file, including script commands, are relative to the `alex-voice/` skill directory, even after loading a register reference. Resolve them to absolute paths before use. The blog and fingerprint references use reference-local `../` paths; resolve those from their own directory to the same skill files.
 
@@ -162,4 +162,4 @@ Read it aloud, then ask:
 
 ## Maintenance
 
-When Alex catches a new AI tell in output, add it to Never use here and to `BANNED` in `scripts/voice_check.py` in the same change. When a new register appears, measure it first (see `references/voice-fingerprint.md`), then write rules. Real excerpts go to the private vault note, never here. The private corpus and findings notes live under the voice folder in the vault, when that vault is on this machine (`$OBSIDIAN_VAULT/40 Writing/Voice/`).
+When Alex catches a new AI tell in output, add it to Never use here and to `BANNED` in `scripts/voice_check.py` in the same change. When a new register appears, measure it first (see `references/voice-fingerprint.md`), then write rules. Real excerpts go to the private vault note, never here. The private corpus and findings notes live under the voice folder in the vault working copy, when it is on this machine (`$(kb root)/40 Writing/Voice/`).

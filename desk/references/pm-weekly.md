@@ -57,7 +57,7 @@ graph LR
    The facts go to a private folder, not `/tmp`: they now hold private-channel Slack text,
    and a file in `/tmp` is readable by every user on the machine.
 
-   The vault is `$OBSIDIAN_VAULT`, or the vault the `obsidian` CLI reports. If `bard_fresh` is
+   The vault root is `$(kb root)`. If `bard_fresh` is
    false, run desk's lessons sweep ([lessons.md](lessons.md)) now (Alex's rule: a report from a stale sweep
    silently misses the latest notes and PRs), then run the collector again. If the lessons sweep
    cannot run, write the report anyway and put the gap at the top in one line.

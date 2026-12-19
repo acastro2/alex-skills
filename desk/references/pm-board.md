@@ -57,10 +57,10 @@ Org names, URLs, and vocabulary must never land in this repo, so this skill hold
 | `wiki.pages` | Pages the wiki pass keeps true: id, title, bucket (portfolio, status, mirror, check, retire), scope. IDs live only in the ledger |
 | `review.max_lines` | Line cap per review, default 15 |
 | `review.daily_max_lines` | Line cap per daily review, default 8 |
-| `reports.daily` | Path pattern of the daily report note, default `$OBSIDIAN_VAULT/Reports/Daily/<YYYY-MM-DD>.md`. Resolve the vault from `$OBSIDIAN_VAULT` as desk lessons does, never a literal path |
-| `reports.view` | Path pattern for the generated executive HTML view, default `$OBSIDIAN_VAULT/Reports/Portfolio/<YYYY-Www>.html` (companion summary email uses `.email.html`) |
-| `reports.newsletter` | Output directory pattern for newsletter JSON and rendered files. Default `$OBSIDIAN_VAULT/Reports/Newsletter/<YYYY-MM>` for a monthly cadence, `<YYYY-WNN>` for weekly |
-| `reports.changelog` | Path to the rolling changelog JSON store for `--changelog` and `--daily`. Default `$OBSIDIAN_VAULT/Reports/Newsletter/changelog.json` |
+| `reports.daily` | Path pattern of the daily report note, default `$(kb root)/Reports/Daily/<YYYY-MM-DD>.md`. Resolve the vault from `$(kb root)` as desk lessons does, never a literal path |
+| `reports.view` | Path pattern for the generated executive HTML view, default `$(kb root)/Reports/Portfolio/<YYYY-Www>.html` (companion summary email uses `.email.html`) |
+| `reports.newsletter` | Output directory pattern for newsletter JSON and rendered files. Default `$(kb root)/Reports/Newsletter/<YYYY-MM>` for a monthly cadence, `<YYYY-WNN>` for weekly |
+| `reports.changelog` | Path to the rolling changelog JSON store for `--changelog` and `--daily`. Default `$(kb root)/Reports/Newsletter/changelog.json` |
 | `artifacts` | Web artifact store settings for `--view` and `--newsletter` real runs (`create_tool`, `update_tool`, `visibility_preview`, `visibility_publish`, `retention`, `content_type`). Org IDs and URLs live only in the ledger |
 | `outlook` | Optional Graph draft settings for draft-only `scripts/curator/outlook_draft.py` (`tenant` domain or UUID; defaults to `"organizations"`). Never stored under `artifacts` |
 | `newsletter` | Publication settings for `--newsletter`: `name`, `audience`, `brand`, `cadence`, `artifact_tags`, `feedback_url` (see [pm-newsletter.md](pm-newsletter.md)) |

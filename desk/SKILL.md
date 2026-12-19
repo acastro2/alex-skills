@@ -1,6 +1,6 @@
 ---
 name: desk
-description: Alex's desk, one job per run, chosen by asking him first. TODO keeps promises (what he owes and Waiting on delegations) with who, what, due and a source link, in one Slack canvas plus a daily DM. Prep builds a read-only 1:1 or meeting brief. Project management keeps the initiative board, Jira epics and tickets, wiki pages, Ops Console executive view, engineering newsletter, and weekly manager report email true from verified evidence. Lessons distills sessions, scribe notes, and comms into Obsidian Bard/ notes, copies authored deliverables to Evidence/, and manages Bard/Ideas and Bard/Specs. Use when Alex runs /desk or /desk prep, asks for his TODOs, what he owes, or who he is waiting on, says a promise is done, asks for his weekly report, 1:1/meeting prep, board maintenance, daily truth-up, wiki pass, portfolio view, or newsletter, or runs /desk lessons or /bard, sweeps sessions, or manages Bard/Ideas and Bard/Specs. Not for a design spec or doc in a code repo.
+description: Alex's desk, one job per run, chosen by asking him first. TODO keeps promises (what he owes and Waiting on delegations) with who, what, due and a source link, in one Slack canvas plus a daily DM. Prep builds a read-only 1:1 or meeting brief. Project management keeps the initiative board, Jira epics and tickets, wiki pages, Ops Console executive view, engineering newsletter, and weekly manager report email true from verified evidence. Lessons distills sessions, scribe notes, and comms into Bard/ notes in the knowledge vault, copies authored deliverables to Evidence/, and manages Bard/Ideas and Bard/Specs. Use when Alex runs /desk or /desk prep, asks for his TODOs, what he owes, or who he is waiting on, says a promise is done, asks for his weekly report, 1:1/meeting prep, board maintenance, daily truth-up, wiki pass, portfolio view, or newsletter, or runs /desk lessons or /bard, sweeps sessions, or manages Bard/Ideas and Bard/Specs. Not for a design spec or doc in a code repo.
 ---
 
 # desk
@@ -68,8 +68,12 @@ in [pm-board.md](references/pm-board.md) and [pm-spend.md](references/pm-spend.m
 
 ## Paths
 
-- Data: `<vault>/Desk/` (`state.json`, `promises.json`). The vault is `$OBSIDIAN_VAULT`, or the one the
-  `obsidian` CLI reports. Private: never copy it into a repo.
+- Data: `<vault>/Desk/` (`state.json`, `promises.json`). Resolve `<vault>` with
+  `VAULT="$(kb root)"`; never a literal path. Private: never copy it into a repo.
+- Vault sync: before any run that reads vault files, run `kb pull`; after it writes vault
+  files, run `kb push`. On exit 2 stop, list the conflict paths, and ask Alex through the
+  `question` tool; never force or retry. On exit 1 stop and report the error. See
+  [Vault sync](references/lessons.md#vault-sync).
 - Store script: `python3 ~/.agents/skills/desk/scripts/desk.py --dir <vault>/Desk <command>`. It owns every
   rule that must not drift: cursors never move back, one promise per source link, the Now cap of 7,
   Waiting on stale after 3 working days, one DM per day. Never edit the JSON by hand or by heredoc.
