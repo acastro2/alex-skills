@@ -1,6 +1,6 @@
 # HANDOFF: harness
 
-Updated: 2026-12-19, PRs #104–#111 merged to `main`; architecture deepening ready on `harness-arch-deepen`
+Updated: 2026-12-18, PR #113 (sync hot/cold storage) merged and live in production
 
 ## 2026-12-18: Sync hot/cold journal storage and export (`harness-sync-hot-cold`)
 
@@ -8,6 +8,11 @@ Updated: 2026-12-19, PRs #104–#111 merged to `main`; architecture deepening re
 - **What changed:** Ingest writes rows hot into the DO `journal` table with the stream cursor in one transaction (no R2 write). Retry returns `journal_duplicates`; gap or fork returns 409 and writes nothing. `maybeArchive` moves the oldest rows past `ARCHIVE_MAX_ROWS` to dated keys `journal/<machine_id>/<stream_id>/<YYYY>/<MM>/<DD>/<first>-<last>.jsonl`, calls `head` before put, and commits manifests with deletes. Legacy 3-segment manifests rehydrate at most 20 per ingest before archive; `status` adds `legacy_batches_pending`. `history` uses one hot SQL query and reads cold objects only when needed (max 20 newest manifests; cap sets `next_before` to the last scanned `first_time`). New route `GET /v1/ledgers/:ledger/export` and CLI `harness sync export --out FILE` with `checkChain`. Spec and README updated.
 - **Check:** `cd harness && bun test tests/sync.test.ts` (9 pass); `cd harness && bun cloud/scripts/probe.ts` (ends `PROBE-OK`); `cd harness/cloud && npx --no-install wrangler deploy --dry-run`.
 - **Do not:** touch `~/.local/state/harness` or the live Worker. Never rewrite an existing archive key. Never write R2 on ingest. Do not edit `harness/tests/sync.test.ts` (owned by test-writer).
+- **Live state (2026-12-18):** PR #113 merged as `85e008a`. Worker deployed from `harness/cloud` (`wrangler deploy`, version `5d4084ed`) at `https://harness-sync.alexandre-castro.workers.dev`. The legacy move ran in production: 376 legacy batches moved into the DO in about 9 minutes with no `archive_error`. End state: `journal_rows: 81550`, `journal_batches: 0`, `legacy_batches_pending: 0`, R2 bucket empty. Live checks: `history?limit=3` returned seq 81550, 81549, 81548; `history?event=session.wrapup&limit=3` returned 80897, 80437, 79163, the same as the Mac ledger, in 0.17 s; `sync export` wrote 81,550 journal rows and 794 state rows with `chain ok`.
+- **Bucket lock:** rule `journal-archive` on prefix `journal/`, retention indefinite, added 2026-12-18 after the bucket was empty. It blocks delete and overwrite of archived objects; new keys still write. Check: `cd harness/cloud && npx wrangler r2 bucket lock list harness-sync-archive`. Remove only with Alex's yes: `npx wrangler r2 bucket lock remove harness-sync-archive journal-archive`.
+- **Read the live state:** `curl -s -H "Authorization: Bearer $(cat ~/.config/harness/read-token)" https://harness-sync.alexandre-castro.workers.dev/v1/ledgers/default/status`. Healthy means `legacy_batches_pending: 0` and no `archive_error`.
+- **Open:** `harness_request` for `85e008a` fails with a hidden error (`[eval]:2:67`), so the local applied harness does not have `harness sync export` yet. Until it is applied, run the export from a checkout of `main`: `cd harness && bun src/cli.ts sync export --out FILE`.
+- **Archive timing:** the journal grows about 4,300 rows a day, so `ARCHIVE_MAX_ROWS=500000` keeps about 115 days hot. The first live archive run is months away; its only proof so far is `cloud/scripts/probe.ts`.
 
 ## 2026-12-19: Architecture deepening across 6 seams (`harness-arch-deepen`)
 
