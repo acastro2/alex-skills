@@ -362,6 +362,23 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
     ) {
       Bun.spawn(["sh", "-c", "sleep 3; systemctl --user restart harness-serve"], { stdout: "ignore", stderr: "ignore" }).unref()
     }
+    if (process.platform === "darwin") {
+      const uid = process.getuid()
+      const present =
+        Bun.spawnSync(["launchctl", "print", `gui/${uid}/com.alex.harness-serve`], {
+          env: process.env,
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+          timeout: 30_000,
+        }).exitCode === 0
+      if (present) {
+        Bun.spawn(["sh", "-c", `sleep 3; launchctl kickstart -k gui/${uid}/com.alex.harness-serve`], {
+          stdout: "ignore",
+          stderr: "ignore",
+        }).unref()
+      }
+    }
   } catch {
     // A missing service only means no dashboard to refresh.
   }

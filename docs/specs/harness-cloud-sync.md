@@ -59,9 +59,11 @@ flowchart LR
 - `GET /v1/ledgers/<ledger>/export?kind=journal|state&...` requires a read token. Journal export takes `machine_id`, `stream_id`, `after_seq`, and `limit` 1 to 1000, and returns full rows ascending by `local_seq` with `seq > after_seq` plus `next_after_seq`. Without `machine_id` and `stream_id`, journal export returns the list of streams. State export takes an opaque `after` cursor and `limit` 1 to 1000, and returns `state_rows` fields plus `next_after`.
 - The Worker checks the bearer token against SHA-256 hashes in `SYNC_TOKENS` (JSON object `{ "<sha256>": "<machine_id>" }`) and read hashes in `READ_TOKENS` (JSON array or object keys). Tokens never leave the machine except in the Authorization header. The server uses the token's `machine_id` and ignores a claimed id.
 - `validateBatch()` rejects unknown tables, bad hashes, oversized strings, or wrong row shapes. `tokens`, `page_auth`, `processes`, `watches`, `jobs`, and `snapshots` never sync.
+- The Worker rejects a request body over `SYNC_MAX_BODY_BYTES` (6 MB) with HTTP `413` `batch too large`.
 - The DO keeps `machine_id` in every key, so two machines never share rows.
 - Each machine has its own hash chain per stream. The DO rejects a gap or fork with HTTP `409`, and the client leaves the outbox rows pending for retry.
-- Batches contain at most 500 outbox rows or about 900 KB. A push retries on network errors and 5xx without dropping rows. A successful ack deletes outbox rows up to `ack_seq`.
+- Batches contain at most 500 outbox rows and aim for about 900 KB (`SYNC_MAX_LOCAL_BYTES`). A single larger row goes alone when its serialized JSON is within `SYNC_MAX_BODY_BYTES - 4096` (5,995,904 bytes), for example a 3.5 MB review row. Any row above that hard limit makes `buildBatch()` throw with the outbox seq and byte size before any HTTP call or outbox delete. The final serialized batch must be at most `SYNC_MAX_BODY_BYTES` (6 MB). A push retries on network errors and 5xx without dropping rows. A successful ack deletes outbox rows up to `ack_seq`.
+- Journal writes cap non-verbatim `prompt_text` and `reason` at 200,000 UTF-8 bytes (marker `\n…[truncated]` included). Non-verbatim `data_json` over 200,000 UTF-8 bytes is stored as valid JSON `{"truncated":true,"bytes":N,"sha256":"…","preview":"…"}` with about 10,000 bytes of preview. Verbatim rows (`verbatim: true` or `grant.offer`) are not truncated; a row whose sync wire size exceeds 5,500,000 bytes throws before any insert, so a failed append writes no journal or outbox rows.
 
 ## Journal storage
 
@@ -110,6 +112,8 @@ The `sync` job runs every minute through `harness serve` and skips when no confi
 ## Retention and limits
 
 Workers Paid plan limits: Durable Object SQLite includes 50M rows written per month and 5 GB-month storage. R2 includes 10 GB storage, 1M Class A operations per month, and 10M Class B operations per month. Hot journal rows stay in the DO under `ARCHIVE_MAX_ROWS`; older rows move to dated R2 objects once. The DO is named by `ledger_id` (`default` now), so a per-year or per-machine ledger later does not change the client protocol.
+
+Sync size limits: Worker ingest body limit 6 MB (`SYNC_MAX_BODY_BYTES`, under the DO SQLite 8 MB row limit); per-row client hard limit 5,995,904 bytes (`SYNC_MAX_BODY_BYTES - 4096`); soft batch target 900 KB or 500 rows; journal row write caps 200,000 UTF-8 bytes for non-verbatim text and `data_json` fields; verbatim row limit 5,500,000 bytes.
 
 ## Verification
 

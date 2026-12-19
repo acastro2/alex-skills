@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { validateEndpoint, validateLedger, loadSyncConfig, type SyncConfig } from "./config.ts"
 import {
   SYNC_MAX_BATCH_ROWS,
+  SYNC_MAX_BODY_BYTES,
   SYNC_MAX_LOCAL_BYTES,
   SYNC_TABLES,
   validateBatch,
@@ -62,6 +63,7 @@ function buildBatch(db: Database, maxRows = SYNC_MAX_BATCH_ROWS, maxBytes = SYNC
   const journal: SyncJournalRow[] = []
   const state: SyncStateOp[] = []
   const outboxSeqs: number[] = []
+  const maxRowBytes = SYNC_MAX_BODY_BYTES - 4096
   let bytes = 0
   let maxSeq = 0
   for (const r of rows) {
@@ -88,6 +90,7 @@ function buildBatch(db: Database, maxRows = SYNC_MAX_BATCH_ROWS, maxBytes = SYNC
       }
       rowJson = JSON.stringify(j)
       const size = Buffer.byteLength(rowJson)
+      if (size > maxRowBytes) throw new Error(`sync outbox seq ${seq} journal row is ${size} bytes, exceeds the ${maxRowBytes}-byte row limit`)
       if (outboxSeqs.length && bytes + size > maxBytes) break
       bytes += size
       journal.push(j)
@@ -111,6 +114,7 @@ function buildBatch(db: Database, maxRows = SYNC_MAX_BATCH_ROWS, maxBytes = SYNC
       }
       rowJson = JSON.stringify(s)
       const size = Buffer.byteLength(rowJson)
+      if (size > maxRowBytes) throw new Error(`sync outbox seq ${seq} state row is ${size} bytes, exceeds the ${maxRowBytes}-byte row limit`)
       if (outboxSeqs.length && bytes + size > maxBytes) break
       bytes += size
       state.push(s)
@@ -125,7 +129,12 @@ function buildBatch(db: Database, maxRows = SYNC_MAX_BATCH_ROWS, maxBytes = SYNC
     if (bytes >= maxBytes) break
   }
   if (!journal.length && !state.length && !outboxSeqs.length) return null
-  return { batch: { stream_id: streamId, journal, state }, outboxSeqs, streamId, maxSeq }
+  const batch: SyncBatch = { stream_id: streamId, journal, state }
+  const batchBytes = Buffer.byteLength(JSON.stringify(batch), "utf8")
+  if (batchBytes > SYNC_MAX_BODY_BYTES) {
+    throw new Error(`sync batch is ${batchBytes} bytes, exceeds the ${SYNC_MAX_BODY_BYTES}-byte body limit`)
+  }
+  return { batch, outboxSeqs, streamId, maxSeq }
 }
 
 export class SyncHttpError extends Error {
