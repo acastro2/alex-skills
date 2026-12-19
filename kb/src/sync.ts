@@ -97,6 +97,8 @@ export async function runPush(opts: SyncOptions): Promise<number> {
         state.files[path] = { etag, md5: localMd5, size: bytes.length };
         uploaded.push(path);
         log(opts.json, `upload ${path}`);
+        // Keep progress if a later request fails; a rerun would otherwise re-list and adopt.
+        if (uploaded.length % 25 === 0) await saveState(opts.stateFile, { ...state, bucket: opts.bucket });
       }
     } else {
       unchanged += 1;

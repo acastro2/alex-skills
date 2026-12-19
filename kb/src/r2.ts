@@ -51,17 +51,25 @@ export async function getObject(auth: Auth, bucket: string, key: string): Promis
   return new Uint8Array(await res.arrayBuffer());
 }
 
+// A 5xx or 429 from the API is transient (seen: 502 Bad Gateway mid-push); retry a few times.
+const RETRYABLE = new Set([429, 500, 502, 503, 504]);
+
 export async function putObject(auth: Auth, bucket: string, key: string, bytes: Uint8Array): Promise<string> {
-  const res = await fetch(`${objectsUrl(auth, bucket)}/${encodeURIComponent(key)}`, {
-    method: 'PUT',
-    headers: { Authorization: `Bearer ${auth.token}` },
-    body: bytes,
-  });
-  const body: any = await res.json().catch(() => null);
-  if (!res.ok || !body?.success) {
-    throw new Error(`R2 put ${key} failed (HTTP ${res.status}): ${errorDetail(res, body)}`);
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(`${objectsUrl(auth, bucket)}/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${auth.token}` },
+      body: bytes,
+    });
+    const body: any = await res.json().catch(() => null);
+    if (res.ok && body?.success) {
+      const etag = cleanEtag(body.result?.etag);
+      if (!etag) throw new Error(`R2 put ${key} returned no etag`);
+      return etag;
+    }
+    if (!RETRYABLE.has(res.status) || attempt >= 4) {
+      throw new Error(`R2 put ${key} failed (HTTP ${res.status}): ${errorDetail(res, body)}`);
+    }
+    await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
   }
-  const etag = cleanEtag(body.result?.etag);
-  if (!etag) throw new Error(`R2 put ${key} returned no etag`);
-  return etag;
 }
