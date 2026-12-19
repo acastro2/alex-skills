@@ -349,9 +349,12 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
 
   // The service serves the applied copy, so restart it to make this apply live for the dashboard and jobs.
   // Detached with a delay: this apply may itself be running inside that service (MCP), and must finish first.
+  // Tests and probes use a temp HARNESS_STATE_DIR; they must never restart the live service.
+  const restartLive = stateDir() === join(homedir(), ".local", "state", "harness")
   try {
     if (
       process.platform === "linux" &&
+      restartLive &&
       Bun.spawnSync(["systemctl", "--user", "is-active", "harness-serve"], {
         env: process.env,
         stdin: "ignore",
@@ -362,7 +365,7 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
     ) {
       Bun.spawn(["sh", "-c", "sleep 3; systemctl --user restart harness-serve"], { stdout: "ignore", stderr: "ignore" }).unref()
     }
-    if (process.platform === "darwin") {
+    if (process.platform === "darwin" && restartLive) {
       const uid = process.getuid()
       const present =
         Bun.spawnSync(["launchctl", "print", `gui/${uid}/com.alex.harness-serve`], {
