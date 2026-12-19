@@ -11,7 +11,7 @@ import { append, upsertSession } from "../src/ledger/journal.ts"
 import { setAgentPid } from "../src/policies/cgroup.ts"
 import { janitorTick } from "../src/policies/janitor.ts"
 import { endSessionProcesses, procInfo, registerShellProcesses, type Proc } from "../src/policies/processes.ts"
-import type { Sample } from "../src/policies/resources.ts"
+import type { Sample } from "../src/policies/processes.ts"
 
 const TMP_BASE = "/tmp/opencode"
 let dir: string
