@@ -39,7 +39,7 @@ flowchart LR
 ## Commands
 
 - `kb root` prints the local root.
-- `kb import --from <dir>` copies `Bard`, `Scribe`, `Evidence`, `Reports`, `40 Writing/Voice`, and `40 Writing/Forge Drafts` into the root. It creates folders and skips files that already exist. It skips `.obsidian` folders. It prints per-folder counts, total, and a `skipped secrets:` list. It never modifies the source.
+- `kb import --from <dir>` copies `Bard`, `Scribe`, `Evidence`, `Reports`, `40 Writing/Voice`, and `40 Writing/Forge Drafts` into the root. It creates folders and skips files that already exist. It skips `.obsidian` and `.git` folders. It prints per-folder counts, total, and a `skipped secrets:` list. It never modifies the source.
 - `kb push [--dry-run] [--json]` uploads local changes. It never deletes remote keys.
 - `kb pull [--dry-run] [--json]` downloads remote changes. It never deletes local keys.
 - `kb status [--json]` reads local files and the state file only. It reports root, bucket, state file, last-synced count, and files changed locally versus state. It uses no network.
@@ -65,7 +65,7 @@ The pure function `decide()` in `kb/src/decide.ts` holds every rule. Local md5 i
 | pull | no state, etags differ | `CONFLICT`, leave local |
 | pull | local file has no remote key | Report, leave local |
 
-`CONFLICT` lines show the path, the local md5, and the remote etag. State is saved at the end and never records an etag for a failed PUT.
+`CONFLICT` lines show the path, the local md5, and the remote etag. Push saves state after every 25 successful uploads and at the end; pull saves at the end. A failed PUT never records its etag.
 
 ## Secret paths
 

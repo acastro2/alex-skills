@@ -38,7 +38,7 @@ export async function runImport(from: string, root: string): Promise<void> {
       const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (entry.name === '.obsidian') continue;
+        if (entry.name === '.obsidian' || entry.name === '.git') continue;
         await walk(full, rel);
         continue;
       }

@@ -49,7 +49,7 @@ The state JSON schema is `{"version":1,"bucket":"<bucket>","files":{"<relpath>":
 ## Commands
 
 - `kb root`: print the local root.
-- `kb import --from <dir>`: copy only `Bard`, `Scribe`, `Evidence`, `Reports`, `40 Writing/Voice`, and `40 Writing/Forge Drafts` from `<dir>` into the root. Create folders. Skip files already in the root, never overwrite. Skip `.obsidian` folders. Print per-folder counts, total, and a `skipped secrets:` list. Never modify the source.
+- `kb import --from <dir>`: copy only `Bard`, `Scribe`, `Evidence`, `Reports`, `40 Writing/Voice`, and `40 Writing/Forge Drafts` from `<dir>` into the root. Create folders. Skip files already in the root, never overwrite. Skip `.obsidian` and `.git` folders. Print per-folder counts, total, and a `skipped secrets:` list. Never modify the source.
 - `kb push [--dry-run] [--json]`: list remote, compare each local file with state and remote, upload safe changes, and record the returned etag, md5, and size. Never delete remote keys.
 - `kb pull [--dry-run] [--json]`: list remote, compare each remote file with local and state, download safe changes through a temp file and rename, and update state. Never delete local keys.
 - `kb status [--json]`: local only, no network. Print root, bucket, state file, last-synced count, and files changed locally versus state.
@@ -74,7 +74,7 @@ Pull rules for each remote key:
 4. Local file without state: adopt when etags equal, else `CONFLICT` and leave local.
 5. Local files with no remote key: report and leave local.
 
-State is saved at the end of a non-dry-run push or pull. A failed PUT throws before the save, so state never records an etag for a failed PUT. A later push adopts an object already uploaded before the error.
+Push saves state after every 25 successful uploads and again at the end; pull saves state at the end. A failed PUT throws before its etag is recorded. A later push adopts an object already uploaded before the error.
 
 ## Secret paths
 
@@ -84,7 +84,7 @@ Never open, copy, upload, download, or print content for these paths:
 - Path starts with `10 Work/credentials/`.
 - Any path segment is `.obsidian` or `.git`.
 
-`import` collects `.pem` and `10 Work/credentials/` paths under `skipped secrets:` and skips `.obsidian` folders. `push` and `pull` skip and report secret-like local and remote keys. `pull` refuses secret-like remote keys and never writes them. `import` does not modify the source. `pull` rejects remote keys with `..` segments or a leading `/`.
+`import` collects `.pem` and `10 Work/credentials/` paths under `skipped secrets:` and skips `.obsidian` and `.git` folders. `push` and `pull` skip and report secret-like local and remote keys. `pull` refuses secret-like remote keys and never writes them. `import` does not modify the source. `pull` rejects remote keys with `..` segments or a leading `/`.
 
 ## Migration steps
 
