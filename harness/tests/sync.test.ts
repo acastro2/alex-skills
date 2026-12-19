@@ -9,7 +9,7 @@ import { loadReadToken, loadSyncConfig, saveSyncConfig, syncConfigPath } from ".
 import { syncOnce, syncStatus } from "../src/sync/client.ts"
 import { validateBatch } from "../src/sync/protocol.ts"
 import { authorizeMachine, authorizeRead, parseReadTokens, parseSyncTokens, sha256Hex } from "../cloud/src/auth.ts"
-import { archiveGroups } from "../cloud/src/archive.ts"
+import { archiveGroups, type ArchiveRow } from "../cloud/src/archive.ts"
 import { fetchHistory, formatHistory, parseHistoryArgs } from "../src/sync/history.ts"
 
 let dir: string
@@ -253,7 +253,7 @@ test("history CLI parses filters, fetches with a read token, and formats rows", 
   expect(() => loadReadToken(join(dir, "missing-token"))).toThrow("read token")
 })
 
-test("archiveGroups groups journal rows by stream into deterministic JSONL objects", () => {
+test("archiveGroups groups journal rows by machine, stream and UTC day into deterministic JSONL keys", () => {
   const base = {
     session_id: null,
     turn: null,
@@ -267,23 +267,105 @@ test("archiveGroups groups journal rows by stream into deterministic JSONL objec
     prev_hash: "a".repeat(64),
     received_at: 1,
   }
-  const row = (machine_id: string, stream_id: string, local_seq: number, row_hash: string, time: number) => ({
+  const row = (machine_id: string, stream_id: string, local_seq: number, time: number) => ({
     ...base,
     machine_id,
     stream_id,
     local_seq,
     time,
     event: "prompt",
-    row_hash,
+    row_hash: local_seq.toString(16).padStart(64, "0"),
   })
   const groups = archiveGroups([
-    row("m1", "s1", 2, "b".repeat(64), 20),
-    row("m1", "s1", 1, "a".repeat(64), 10),
-    row("m2", "s2", 7, "c".repeat(64), 30),
+    row("m2", "s2", 7, Date.parse("2026-02-03T10:00:00Z")),
+    row("m1", "s1", 2, Date.parse("2026-12-17T20:00:00Z")),
+    row("m1", "s1", 4, Date.parse("2026-12-18T00:00:00.000Z")),
+    row("m1", "s1", 1, Date.parse("2026-12-17T08:00:00Z")),
+    row("m1", "s1", 3, Date.parse("2026-12-17T23:59:59.999Z")),
+    row("m1", "s0", 1, Date.parse("2026-12-17T00:00:00Z")),
   ])
-  expect(groups.map((g) => ({ stream: g.stream_id, key: g.key, first: g.first_seq, last: g.last_seq, rows: g.rows.length }))).toEqual([
-    { stream: "s1", key: "journal/s1/1-2.jsonl", first: 1, last: 2, rows: 2 },
-    { stream: "s2", key: "journal/s2/7-7.jsonl", first: 7, last: 7, rows: 1 },
+  expect(
+    groups.map((g) => ({
+      machine_id: g.machine_id,
+      stream_id: g.stream_id,
+      key: g.key,
+      first_seq: g.first_seq,
+      last_seq: g.last_seq,
+      rows: g.rows.map((r) => r.local_seq),
+    })),
+  ).toEqual([
+    { machine_id: "m1", stream_id: "s0", key: "journal/m1/s0/2026/12/17/1-1.jsonl", first_seq: 1, last_seq: 1, rows: [1] },
+    { machine_id: "m1", stream_id: "s1", key: "journal/m1/s1/2026/12/17/1-3.jsonl", first_seq: 1, last_seq: 3, rows: [1, 2, 3] },
+    { machine_id: "m1", stream_id: "s1", key: "journal/m1/s1/2026/12/18/4-4.jsonl", first_seq: 4, last_seq: 4, rows: [4] },
+    { machine_id: "m2", stream_id: "s2", key: "journal/m2/s2/2026/02/03/7-7.jsonl", first_seq: 7, last_seq: 7, rows: [7] },
   ])
-  expect(groups[0]!.jsonl.split("\n").filter(Boolean).map((l) => JSON.parse(l).local_seq)).toEqual([1, 2])
+  const s1day = groups[1]!
+  expect(s1day.jsonl.endsWith("\n")).toBe(true)
+  expect(s1day.jsonl.split("\n").filter(Boolean).map((l) => JSON.parse(l).local_seq)).toEqual([1, 2, 3])
+})
+
+test("selectNewest returns matching archive rows newest first and skips junk lines", async () => {
+  const mod = (await import("../cloud/src/archive.ts")) as unknown as {
+    selectNewest: (
+      jsonl: string,
+      filters: { machine_id?: string; event?: string; before?: number },
+      limit: number,
+    ) => ArchiveRow[]
+  }
+  const base = {
+    session_id: null,
+    turn: null,
+    rule_id: null,
+    outcome: null,
+    reason: null,
+    prompt_text: null,
+    args_hash: null,
+    output_hash: null,
+    data_json: null,
+    prev_hash: "a".repeat(64),
+    row_hash: "b".repeat(64),
+    received_at: 1,
+  }
+  const row = (machine_id: string, local_seq: number, event: string, time: number) => ({
+    ...base,
+    machine_id,
+    stream_id: "s1",
+    local_seq,
+    time,
+    event,
+  })
+  const jsonl =
+    [
+      JSON.stringify(row("m1", 1, "prompt", 100)),
+      "",
+      JSON.stringify(row("m1", 2, "stop", 200)),
+      "{ not json",
+      JSON.stringify(row("m2", 3, "prompt", 300)),
+      JSON.stringify(row("m1", 4, "prompt", 400)),
+      JSON.stringify(row("m1", 5, "prompt", 500)),
+    ].join("\n") + "\n"
+  const seqs = (rows: ArchiveRow[]) => rows.map((r) => r.local_seq)
+  expect(seqs(mod.selectNewest(jsonl, {}, 2))).toEqual([5, 4])
+  expect(seqs(mod.selectNewest(jsonl, {}, 10))).toEqual([5, 4, 3, 2, 1])
+  expect(seqs(mod.selectNewest(jsonl, { event: "prompt" }, 10))).toEqual([5, 4, 3, 1])
+  expect(seqs(mod.selectNewest(jsonl, { event: "prom" }, 10))).toEqual([])
+  expect(seqs(mod.selectNewest(jsonl, { machine_id: "m1", before: 500 }, 10))).toEqual([4, 2, 1])
+})
+
+test("checkChain accepts a contiguous hash chain and reports gaps and forks", async () => {
+  const exportPath = "../src/sync/export.ts"
+  const mod = (await import(exportPath)) as unknown as {
+    checkChain: (
+      prev: { seq: number; row_hash: string } | null,
+      rows: Array<{ local_seq: number; prev_hash: string; row_hash: string }>,
+    ) => string | null
+  }
+  const h = (c: string) => c.repeat(64)
+  const r = (local_seq: number, prev_hash: string, row_hash: string) => ({ local_seq, prev_hash, row_hash })
+  expect(mod.checkChain(null, [])).toBeNull()
+  expect(mod.checkChain(null, [r(10, "anchor", h("a")), r(11, h("a"), h("b")), r(12, h("b"), h("c"))])).toBeNull()
+  expect(mod.checkChain({ seq: 10, row_hash: h("a") }, [r(11, h("a"), h("b"))])).toBeNull()
+  expect(mod.checkChain({ seq: 10, row_hash: h("a") }, [r(12, h("a"), h("b"))])).toContain("gap")
+  expect(mod.checkChain({ seq: 10, row_hash: h("a") }, [r(11, h("a"), h("b")), r(10, h("b"), h("c"))])).toContain("gap")
+  expect(mod.checkChain({ seq: 10, row_hash: h("a") }, [r(11, h("f"), h("b"))])).toContain("fork")
 })

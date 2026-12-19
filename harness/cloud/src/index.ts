@@ -12,7 +12,7 @@ export default {
     const url = new URL(request.url)
     if (url.pathname === "/health") return json({ ok: true })
 
-    const m = /^\/v1\/ledgers\/([a-z0-9_-]{1,64})\/(ingest|status|history)$/.exec(url.pathname)
+    const m = /^\/v1\/ledgers\/([a-z0-9_-]{1,64})\/(ingest|status|history|export)$/.exec(url.pathname)
     if (!m) return json({ error: "not found" }, 404)
     const [, ledger, action] = m
     const stub = env.LEDGER.get(env.LEDGER.idFromName(ledger))
@@ -44,6 +44,21 @@ export default {
     try {
       if (action === "status") {
         const out = await stub.status()
+        return json(out.body, out.status)
+      }
+      if (action === "export") {
+        const limitRaw = url.searchParams.get("limit")
+        if (limitRaw !== null && !/^\d+$/.test(limitRaw)) return json({ error: "limit must be 1 to 1000" }, 400)
+        const afterSeqRaw = url.searchParams.get("after_seq")
+        if (afterSeqRaw !== null && !/^\d+$/.test(afterSeqRaw)) return json({ error: "after_seq must be a non-negative integer" }, 400)
+        const out = await stub.exportRows({
+          ...(url.searchParams.get("kind") ? { kind: url.searchParams.get("kind")! } : {}),
+          ...(url.searchParams.get("machine_id") ? { machine_id: url.searchParams.get("machine_id")! } : {}),
+          ...(url.searchParams.get("stream_id") ? { stream_id: url.searchParams.get("stream_id")! } : {}),
+          ...(afterSeqRaw !== null ? { after_seq: Number(afterSeqRaw) } : {}),
+          ...(url.searchParams.get("after") ? { after: url.searchParams.get("after")! } : {}),
+          ...(limitRaw !== null ? { limit: Number(limitRaw) } : {}),
+        })
         return json(out.body, out.status)
       }
       const limitRaw = url.searchParams.get("limit")

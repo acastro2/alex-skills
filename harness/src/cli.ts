@@ -14,6 +14,7 @@ import { MAX_TRANSFER_INPUT_BYTES, runTransfer } from "./transfer.ts"
 import { loadReadToken, loadSyncConfig, newMachineId, saveSyncConfig, syncConfigPath, validateEndpoint, validateLedger } from "./sync/config.ts"
 import { syncOnce, syncStatus } from "./sync/client.ts"
 import { fetchHistory, formatHistory, parseHistoryArgs } from "./sync/history.ts"
+import { exportAll } from "./sync/export.ts"
 
 const CLI_SESSION = "harness-cli"
 const NO_TTY = "approve needs a terminal: run it yourself, not through an agent"
@@ -194,7 +195,7 @@ async function openCmd(db: Database, opts: { hours: number; dryRun: boolean }): 
 }
 
 const USAGE =
-  "usage: harness requests | approve <sha8> | open [--hours N] [--dry-run] | transfer <prepare|stage|release|activate|cancel|lease-status|renew|reclaim> ... | sync [setup|status] | history [--limit N] [--machine ID] [--event NAME] [--before MS] [--json]\n"
+  "usage: harness requests | approve <sha8> | open [--hours N] [--dry-run] | transfer <prepare|stage|release|activate|cancel|lease-status|renew|reclaim> ... | sync [setup|status|export --out FILE] | history [--limit N] [--machine ID] [--event NAME] [--before MS] [--json]\n"
 
 async function historyCommand(rest: string[]): Promise<number> {
   const opts = parseHistoryArgs(rest)
@@ -263,8 +264,28 @@ async function syncCommand(rest: string[]): Promise<number> {
     }
     return 0
   }
+  if (sub === "export") {
+    let out = ""
+    for (let i = 1; i < rest.length; i++) {
+      const a = rest[i]!
+      if (a === "--out" || a.startsWith("--out=")) {
+        const v = a === "--out" ? rest[++i] : a.slice("--out=".length)
+        if (!v) throw new Error("harness sync export needs --out FILE")
+        out = v
+      } else {
+        throw new Error(`harness sync export: unknown argument: ${a}`)
+      }
+    }
+    if (!out) throw new Error("usage: harness sync export --out FILE")
+    const cfg = loadSyncConfig()
+    if (!cfg) throw new Error("sync is not configured: run `harness sync setup` first")
+    const token = loadReadToken()
+    const r = await exportAll(cfg, token, out)
+    process.stdout.write(`export: ${r.journal} journal, ${r.state} state, ${r.streams} stream(s), chain ok\n`)
+    return 0
+  }
   if (sub !== "push") {
-    throw new Error("usage: harness sync [push|status] | harness sync setup --endpoint URL [--ledger NAME] [--machine NAME]")
+    throw new Error("usage: harness sync [push|status|export --out FILE] | harness sync setup --endpoint URL [--ledger NAME] [--machine NAME]")
   }
   const db = openLedger()
   try {
