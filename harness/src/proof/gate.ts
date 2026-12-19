@@ -5,8 +5,6 @@ import { cdDir, parse } from "../shell/parse.ts"
 import { bundleFor } from "./bundle.ts"
 import { git, isDocPath, resolveBaseSha } from "./verify.ts"
 
-export { cdDir } from "../shell/parse.ts"
-
 const MESSAGE = "Verify first: call `verify`; the harness needs a green bundle for this exact commit to land on main."
 const MAIN = new Set(["main", "master"])
 

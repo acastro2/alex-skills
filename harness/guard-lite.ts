@@ -142,7 +142,7 @@ const PUSH_OPT_WITH_ARG = new Set(["--repo", "--receive-pack", "--exec", "-o", "
 async function pushesToDefaultBranch(command: string, cwd: string): Promise<boolean> {
   if (!/\bpush\b/.test(command)) return false
   const { parse } = await import("./src/shell/parse.ts")
-  const { cdDir } = await import("./src/proof/gate.ts")
+  const { cdDir } = await import("./src/shell/parse.ts")
   const git = (args: string[], dir: string): string => {
     const r = Bun.spawnSync(["git", ...args], { cwd: dir, stdout: "pipe", stderr: "ignore" })
     return r.exitCode === 0 ? r.stdout.toString().trim() : ""
