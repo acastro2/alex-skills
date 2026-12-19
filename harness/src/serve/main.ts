@@ -1,12 +1,12 @@
 // Entry for `harness serve`: bun src/serve/main.ts. The CLI (src/cli.ts) can call serve() instead.
 import { startServer } from "./server.ts";
-import { openDatabase } from "./db.ts";
+import { openLedger } from "../ledger/db.ts";
 import { tlsFiles } from "./tls.ts";
 import { startJobs } from "../jobs/jobs.ts";
 import { startSampler } from "./resources.ts";
 
 export async function serve(): Promise<void> {
-  const { db } = await openDatabase();
+  const db = openLedger();
   const sampler = startSampler(db);
   const s = await startServer({ db, tls: tlsFiles(), sharedPasskey: true, resources: sampler.latest });
   // The jobs runner owns every schedule: prune, conflict watch (5 min), waker (2 min), and the env jobs.

@@ -6,11 +6,23 @@ import { readWorkerSessionMetrics } from "../cost/usage.ts"
 import { openLedger } from "../ledger/db.ts"
 import { append } from "../ledger/journal.ts"
 import { seed } from "../ledger/registry.ts"
-import { parseWorkerAcceptance } from "../policies/worker.ts"
 import { deliver } from "../waker/deliver.ts"
 import type { HostTool } from "../types.ts"
-import { prBody, type Bundle } from "./bundle.ts"
+import type { Bundle } from "./bundle.ts"
 import { TEST_GLOBS, verify } from "./verify.ts"
+
+export function parseWorkerAcceptance(raw: string | null): { commands: string[]; testsIntended: string[] } {
+  const parsed = JSON.parse(raw ?? "[]") as unknown
+  if (Array.isArray(parsed)) return { commands: parsed.filter((x): x is string => typeof x === "string"), testsIntended: [] }
+  if (parsed && typeof parsed === "object") {
+    const o = parsed as { commands?: unknown; testsChanged?: unknown }
+    return {
+      commands: Array.isArray(o.commands) ? o.commands.filter((x): x is string => typeof x === "string") : [],
+      testsIntended: Array.isArray(o.testsChanged) ? o.testsChanged.filter((x): x is string => typeof x === "string") : [],
+    }
+  }
+  return { commands: [], testsIntended: [] }
+}
 
 interface Worker {
   id: string
@@ -24,8 +36,7 @@ interface Worker {
 // Short verdict summary for the parent: who, verdict, head, acceptance result, bundle, known gaps,
 // plus optional test-change and verifier-nudge lines.
 export function summaryOf(workerId: string, b: Bundle): string {
-  const body = prBody(b).split("\n")
-  const line = (p: string) => body.find((l) => l.startsWith(p)) ?? `${p} none`
+  const reason = b.verified.reason ? ` (${b.verified.reason})` : ""
   const failed = b.verified.reruns.filter((r) => r.exit !== 0)
   const testsChanged: string[] = Array.isArray(b.did?.tests_changed) ? b.did.tests_changed : []
   const testsLine =
@@ -38,12 +49,12 @@ export function summaryOf(workerId: string, b: Bundle): string {
       : null
   return [
     `Harness verified worker ${workerId}.`,
-    line("Verdict:"),
+    `Verdict: ${b.verdict}${reason}`,
     ...(infraLine ? [infraLine] : []),
-    line("Head SHA:"),
+    `Head SHA: ${b.headSha}`,
     `Acceptance: ${b.verified.reruns.length} command(s), ${failed.length} failed${failed.length ? ` (${failed.map((r) => r.command).join("; ").slice(0, 120)})` : ""}`,
-    line("Bundle:"),
-    line("Known gaps:"),
+    `Bundle: ${b.id}`,
+    `Known gaps: ${b.knownGaps?.trim() || "none"}`,
     ...(testsLine ? [testsLine] : []),
     ...(b.verdict === "green" && b.verified.reason !== "docs only" ? [VERIFIER_NEXT] : []),
   ].join("\n")

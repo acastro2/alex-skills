@@ -111,10 +111,13 @@ export function command(db: Database, ch: Channel): Command {
   return { kind: "switch", action }
 }
 
-// Harness tokens bind to the request (when requestId is given, else to the session).
-// When target is given, it must match t.target exactly (no legacy null-target fallback).
 // A token counts only when its grant_seq points at the journal 'grant' row that names it (D70). A row inserted
 // behind the guard's back has no such journal row, so it is never honoured.
+const ACTIVE_GRANT_JOIN =
+  "from tokens t join journal j on j.seq = t.grant_seq and j.event = 'grant' and json_extract(j.data_json, '$.token_id') = t.id"
+
+// Harness tokens bind to the request (when requestId is given, else to the session).
+// When target is given, it must match t.target exactly (no legacy null-target fallback).
 export function holds(
   db: Database,
   q: { kind: "merge" | "harness"; session: string; requestId?: string; target?: string; now?: number },
@@ -122,8 +125,7 @@ export function holds(
   const target = q.target ?? null
   const row = db
     .query(
-      `select t.id from tokens t
-       join journal j on j.seq = t.grant_seq and j.event = 'grant' and json_extract(j.data_json, '$.token_id') = t.id
+      `select t.id ${ACTIVE_GRANT_JOIN}
        where t.kind = ? and t.used_at is null and t.expires_at > ?
          and (? is null or t.target = ?)
          and (case when ? is null then t.session_id = ? else t.request_id = ? end)
@@ -131,6 +133,30 @@ export function holds(
     )
     .get(q.kind, q.now ?? Date.now(), target, target, q.requestId ?? null, q.session, q.requestId ?? null) as { id: string } | null
   return row ? row.id : null
+}
+
+// Active D70-verified harness grants keyed by request_id -> latest expires_at.
+export function activeHarnessGrants(db: Database, now = Date.now()): Map<string, number> {
+  const rows = db
+    .query(
+      `select t.request_id, max(t.expires_at) as until ${ACTIVE_GRANT_JOIN}
+       where t.kind = 'harness' and t.request_id is not null and t.used_at is null and t.expires_at > ?
+       group by t.request_id`,
+    )
+    .all(now) as { request_id: string; until: number }[]
+  return new Map(rows.map((g) => [g.request_id, g.until]))
+}
+
+// Active D70-verified merge grants keyed by `${pr}:${session_id}` -> latest expires_at.
+export function activeMergeGrants(db: Database, now = Date.now()): Map<string, number> {
+  const rows = db
+    .query(
+      `select t.pr, t.session_id, max(t.expires_at) as until ${ACTIVE_GRANT_JOIN}
+       where t.kind = 'merge' and t.pr is not null and t.session_id is not null and t.used_at is null and t.expires_at > ?
+       group by t.pr, t.session_id`,
+    )
+    .all(now) as { pr: number; session_id: string; until: number }[]
+  return new Map(rows.map((g) => [`${g.pr}:${g.session_id}`, g.until]))
 }
 
 // True once. A second call, or an expired token, returns false.

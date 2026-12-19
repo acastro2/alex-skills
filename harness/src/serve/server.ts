@@ -4,7 +4,7 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { ACTIONS, runAction, type ActionName } from "./actions.ts";
 import { Auth, AuthError, FRESH_ACTIONS, SESSION_MS, sharedPasskeyPath } from "./auth.ts";
-import { openDatabase } from "./db.ts";
+import { openLedger } from "../ledger/db.ts";
 import type { Resources } from "./resources.ts";
 import { buildSnapshot, journalPage, maxSeq, sessionSlug, type Snapshot } from "./snapshot.ts";
 import { approvalsPage } from "./approvals.ts";
@@ -345,7 +345,7 @@ export interface Started {
 export async function startServer(
   opts: { db?: Database; port?: number; tls?: TlsFiles | null; sharedPasskey?: string | boolean; resources?: () => Resources | null } = {},
 ): Promise<Started> {
-  const db = opts.db ?? (await openDatabase()).db;
+  const db = opts.db ?? openLedger();
   const wanted = opts.port ?? Number(process.env.HARNESS_PORT ?? 4317);
   const tls = opts.tls ?? null;
   const scheme = tls ? "https" : "http";

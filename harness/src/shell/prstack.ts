@@ -1,8 +1,7 @@
 // pr-stack: deny `gh pr create` to main in ChamberlainGroup-myQ-Shared/bt-hub when changed units overlap an open PR.
-import { cdDir } from "../proof/gate.ts"
 import { git } from "../policies/util.ts"
 import { runGhForRepo, spawnGh } from "../worktree/merge.ts"
-import { parse, type Parsed } from "./parse.ts"
+import { cdDir, parse, type Parsed } from "./parse.ts"
 
 const TARGET_REPO = "chamberlaingroup-myq-shared/bt-hub"
 const STALE_PR_MS = 72 * 60 * 60 * 1000

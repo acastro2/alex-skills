@@ -2,8 +2,7 @@
 // 26 of 48 sessions that ran `gh pr create` (2026-11-13 to 12-04) never read them, and the bodies showed it.
 import { readFileSync, statSync } from "node:fs"
 import { resolve } from "node:path"
-import { cdDir } from "../proof/gate.ts"
-import { parse } from "../shell/parse.ts"
+import { cdDir, parse } from "../shell/parse.ts"
 import { hit, q1, type Env, type Out } from "./util.ts"
 
 export const PR_BODY_MSG =
