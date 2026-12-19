@@ -233,6 +233,13 @@ export class LedgerDO extends DurableObject<Env> {
           if (!r || typeof r !== "object" || typeof r.local_seq !== "number") continue
           rows.push(r)
         }
+        // The R2 object is deleted after this, so never accept a short or damaged read.
+        if (rows.length !== Number(m.row_count)) {
+          try {
+            this.setMeta("archive_error", `legacy object ${m.key} has ${rows.length} rows, manifest says ${m.row_count}`)
+          } catch {}
+          continue
+        }
         this.ctx.storage.transactionSync(() => {
           for (const r of rows) {
             this.sql.exec(
