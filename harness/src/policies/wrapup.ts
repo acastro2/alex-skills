@@ -8,7 +8,7 @@ import { judge, type Question } from "../judgment.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
 import type { Turn } from "../turn.ts"
 import { closeSessionWorkstreams } from "../worktree/lifecycle.ts"
-import { procInfo } from "./processes.ts"
+import { liveKeptProcesses, liveUnkeptProcesses, type LiveProcess } from "./processes.ts"
 import { q1, shortArg } from "./util.ts"
 
 export const SUMMARY_MAX = 300
@@ -71,12 +71,6 @@ export interface LiveWorker {
   session: string
 }
 
-export interface LiveProcess {
-  pid: number
-  command: string | null
-  port: number | null
-}
-
 export type WrapUpResult = { ok: true; overview: string } | { ok: false; message: string }
 
 function ulidTime(id: string): number {
@@ -108,20 +102,6 @@ export function liveWorkers(db: Database, session: string, now: number): LiveWor
        order by id`,
     )
     .all(session, now - LIVE_WORK_MS) as LiveWorker[]
-}
-
-export function liveUnkeptProcesses(db: Database, session: string): LiveProcess[] {
-  const procs = db
-    .query("select pid, command, port from processes where session_id = ? and ended_at is null and coalesce(keep, 0) = 0 order by id")
-    .all(session) as { pid: number | null; command: string | null; port: number | null }[]
-  return procs.filter((p): p is LiveProcess => p.pid != null && procInfo(p.pid) !== null)
-}
-
-function liveKeptProcesses(db: Database, session: string): LiveProcess[] {
-  const procs = db
-    .query("select pid, command, port from processes where session_id = ? and ended_at is null and keep = 1 order by id")
-    .all(session) as { pid: number | null; command: string | null; port: number | null }[]
-  return procs.filter((p): p is LiveProcess => p.pid != null && procInfo(p.pid) !== null)
 }
 
 // True when the ledger sees live work owned by `session`: a non-stopped worker active within 30 min,

@@ -5,7 +5,8 @@ import { mode } from "../ledger/registry.ts"
 import { parse } from "../shell/parse.ts"
 import { turnOf, type Turn } from "../turn.ts"
 import { allow, hit, q1, type Env, type Out } from "./util.ts"
-import { hasRealWorkThisTurn, LIVE_WORK_MS, liveUnkeptProcesses, ownLiveWork, wrappedThisTurn } from "./wrapup.ts"
+import { liveUnkeptProcesses } from "./processes.ts"
+import { hasRealWorkThisTurn, LIVE_WORK_MS, ownLiveWork, wrappedThisTurn } from "./wrapup.ts"
 
 export { ownLiveWork }
 

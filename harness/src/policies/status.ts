@@ -5,7 +5,8 @@ import { existsSync } from "node:fs"
 import { defaultOpenCodeDbPath, readSessionTreeCost } from "../cost/usage.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { q1, shortArg } from "./util.ts"
-import { currentTurn, liveUnkeptProcesses, liveWorkers, SUMMARY_MAX, type LiveProcess } from "./wrapup.ts"
+import { liveUnkeptProcesses, type LiveProcess } from "./processes.ts"
+import { currentTurn, liveWorkers, SUMMARY_MAX } from "./wrapup.ts"
 
 export const STATUS_MARKER = "📊 STATUS:"
 export const NOTE_MAX = 1500

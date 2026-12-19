@@ -14,11 +14,24 @@
 // Never signalled: pid 1, systemd/init, the harness and its own scripts, a keep_process tree, another user's process.
 import type { Database } from "bun:sqlite"
 import { readFileSync } from "node:fs"
-import { getMeta } from "../ledger/db.ts"
 import { append } from "../ledger/journal.ts"
 import { PARENT_GROUP } from "./cgroup.ts"
-import { descendants, keptPids, sampleProcesses, selfAndAncestors, type Sample } from "./resources.ts"
-import { START_TOL_MS, startTimeMs } from "./processes.ts"
+import {
+  AGENT,
+  ancestorsOf,
+  ancestry,
+  descendants,
+  isAlive,
+  keptPids,
+  liveAgentRoots,
+  readCgroup,
+  sampleProcesses,
+  selfAndAncestors,
+  START_TOL_MS,
+  startTimeMs,
+  terminateTwoPhase,
+  type Sample,
+} from "./processes.ts"
 
 export const MAX_CPU_S = 60 // a test or build run in a live session tree that uses this much tree CPU is killed
 export const MAX_WALL_S = 10 * 60 // a hung test or build run in a live session tree, older than this wall time, is killed
@@ -39,18 +52,9 @@ const TAKES_VALUE = new Set(["-u", "-g", "-n", "-c", "-p", "-s", "-U", "-G", "--
 // The harness's own long-running scripts: a replay or a verify takes minutes on purpose and is never a stray run.
 const HARNESS_OWNED = /harness\/(?:src\/eval\/(?:replay|corpus)\.ts|src\/proof\/run-verify\.ts|bin\/harness(?:-service)?|src\/cli\.ts)|harness[^\s]*\/canon-generate\.mjs|\/harness-verify-[A-Za-z0-9_-]+/
 const REAPER = /^(systemd|init)$/
-const AGENT = /^(claude|opencode)$/
 // `sh -c "npm ci; vitest run"`: the wrapper's tree CPU holds the reaped install too (82 s, seen live 2026-12-04).
 // The runner it starts is its own process and is judged on its own tree.
 const SHELL_WRAPPER = /^(?:\S*\/)?(?:ba|z|da|k)?sh\s+(?:-\S+\s+)*-c\s/
-
-const cgroupOf = (pid: number): string => {
-  try {
-    return readFileSync(`/proc/${pid}/cgroup`, "utf8")
-  } catch {
-    return ""
-  }
-}
 
 const cmdline = (pid: number): string => {
   try {
@@ -253,41 +257,6 @@ export const isGenerator = (cmd: string): boolean => !!cmd && lineIsGenerator(cm
 export const isHeavy = (cmd: string): boolean => !!cmd && lineIsRunner(cmd)
 export const isDevServer = (cmd: string): boolean => !!cmd && lineIsDev(cmd)
 
-// pid -> live sessions that recorded this pid as their agent root.
-function agentRoots(db: Database): Map<number, string[]> {
-  const rows = db.query("select id from sessions where ended_at is null").all() as { id: string }[]
-  const out = new Map<number, string[]>()
-  for (const r of rows) {
-    const pid = Number(getMeta(db, `agent_pid:${r.id}`))
-    if (!Number.isInteger(pid) || pid <= 1) continue
-    out.set(pid, [...(out.get(pid) ?? []), r.id])
-  }
-  return out
-}
-
-const ancestorsOf = (all: Sample[], pid: number): number[] => {
-  const by = new Map(all.map((s) => [s.pid, s.ppid]))
-  const out: number[] = []
-  const seen = new Set([pid])
-  for (let p = by.get(pid); p && p > 1 && !seen.has(p); p = by.get(p)) {
-    seen.add(p)
-    out.push(p)
-  }
-  return out
-}
-
-const ancestryOf = (all: Sample[], pid: number): [number, string][] => {
-  const by = new Map(all.map((s) => [s.pid, s]))
-  const out: [number, string][] = []
-  const seen = new Set([pid])
-  for (let p = by.get(pid)?.ppid; p !== undefined && p > 0 && !seen.has(p); p = by.get(p)?.ppid) {
-    seen.add(p)
-    out.push([p, base(by.get(p)?.comm ?? "")])
-    if (p === 1) break
-  }
-  return out
-}
-
 // Lazy so importing killedLine on hook startup never spawns getconf.
 let cachedClkTck: number | null = null
 export function clkTck(): number {
@@ -357,14 +326,7 @@ export interface Victim {
 export async function janitorTick(db: Database, now: number, opts: JanitorOpts = {}): Promise<{ killed: Victim[] }> {
   const all = opts.all ?? sampleProcesses()
   const cmd = opts.cmd ?? cmdline
-  const cgroup = opts.cgroup ?? cgroupOf
-  const signal =
-    opts.signal ??
-    ((pid: number, sig: NodeJS.Signals) => {
-      try {
-        process.kill(pid, sig)
-      } catch {}
-    })
+  const cgroup = opts.cgroup ?? readCgroup
   const byPid = new Map(all.map((s) => [s.pid, s]))
   const getStart =
     opts.startMs ??
@@ -379,7 +341,7 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
 
   let rawRoots: Map<number, string[]>
   try {
-    rawRoots = agentRoots(db)
+    rawRoots = liveAgentRoots(db)
   } catch {
     return { killed: [] }
   }
@@ -469,112 +431,75 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
   }
   if (!victims.length) return { killed: [] }
 
-  const sent: Victim[] = []
-  for (const v of victims) {
-    if (v.startMs === null) {
-      try {
+  const sent = await terminateTwoPhase<Victim, number>(victims, {
+    graceMs: escalateMs,
+    signal: opts.signal,
+    checkBeforeTerm: (v) => {
+      if (v.startMs === null) return { status: "reused", reason: "no start time before SIGTERM" }
+      const curStart = getStart(v.pid)
+      if (curStart === null) return { status: "gone" }
+      if (Math.abs(curStart - v.startMs) > START_TOL_MS) return { status: "reused", reason: "pid reused before SIGTERM" }
+      return { status: "same", state: curStart }
+    },
+    checkBeforeKill: (v) => {
+      if (!opts.startMs && !isAlive(v.pid)) return { status: "gone" }
+      const curStart = getStart(v.pid)
+      if (curStart === null || v.startMs === null || Math.abs(curStart - v.startMs) > START_TOL_MS) {
+        return { status: "reused", reason: "pid reused before SIGKILL" }
+      }
+      return { status: "same", state: curStart }
+    },
+    journal: (v, sig) => {
+      const sessionId = v.sessions.length === 1 ? v.sessions[0]! : null
+      if (sig === "SIGTERM") {
         append(db, {
-          session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
-          time: Date.now(),
-          event: "heavy.skipped",
-          data: { pid: v.pid, reason: "no start time before SIGTERM" },
+          session_id: sessionId,
+          time: now,
+          event: "heavy.killed",
+          data: {
+            pid: v.pid,
+            startMs: v.startMs,
+            ancestry: ancestry(all, v.pid),
+            ...(v.root ? { agent: v.root } : {}),
+            age: v.age === null ? null : Math.round(v.age),
+            ...(v.cpu !== undefined ? { cpu: v.cpu === null ? null : Math.round(v.cpu) } : {}),
+            ...(v.trigger ? { trigger: v.trigger } : {}),
+            cmd: v.cmd,
+            signal: "SIGTERM",
+            sessions: v.sessions,
+            reason: v.reason,
+            ...(v.kind ? { kind: v.kind } : {}),
+          },
         })
-      } catch {}
-      continue
-    }
-    const curStart = getStart(v.pid)
-    if (curStart === null) continue
-    if (Math.abs(curStart - v.startMs) > START_TOL_MS) {
-      try {
+      } else {
         append(db, {
-          session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
+          session_id: sessionId,
           time: Date.now(),
-          event: "heavy.skipped",
-          data: { pid: v.pid, reason: "pid reused before SIGTERM" },
+          event: "heavy.escalated",
+          data: {
+            pid: v.pid,
+            startMs: v.startMs,
+            ancestry: ancestry(all, v.pid),
+            ...(v.root ? { agent: v.root } : {}),
+            cmd: v.cmd,
+            signal: "SIGKILL",
+            sessions: v.sessions,
+            reason: v.reason,
+          },
         })
-      } catch {}
-      continue
-    }
-    const row = {
-      session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
-      time: now,
-      event: "heavy.killed",
-      data: {
-        pid: v.pid,
-        startMs: v.startMs,
-        ancestry: ancestryOf(all, v.pid),
-        ...(v.root ? { agent: v.root } : {}),
-        age: v.age === null ? null : Math.round(v.age),
-        ...(v.cpu !== undefined ? { cpu: v.cpu === null ? null : Math.round(v.cpu) } : {}),
-        ...(v.trigger ? { trigger: v.trigger } : {}),
-        cmd: v.cmd,
-        signal: "SIGTERM",
-        sessions: v.sessions,
-        reason: v.reason,
-        ...(v.kind ? { kind: v.kind } : {}),
-      },
-    }
-    try {
-      append(db, row)
-    } catch {
-      continue // no journal row, so no signal: a kill must be on record first
-    }
-    signal(v.pid, "SIGTERM")
-    sent.push(v)
-  }
-
-  const stillSame = (v: Victim): boolean => {
-    if (!opts.startMs && !alive(v.pid)) return false
-    const cur = getStart(v.pid)
-    return cur !== null && v.startMs !== null && Math.abs(cur - v.startMs) <= START_TOL_MS
-  }
-  const deadline = Date.now() + escalateMs
-  while (Date.now() < deadline && sent.some(stillSame)) await Bun.sleep(50)
-  for (const v of sent) {
-    if (!opts.startMs && !alive(v.pid)) continue
-    const curStart = getStart(v.pid)
-    if (curStart === null || v.startMs === null || Math.abs(curStart - v.startMs) > START_TOL_MS) {
-      try {
-        append(db, {
-          session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
-          time: Date.now(),
-          event: "heavy.skipped",
-          data: { pid: v.pid, reason: "pid reused before SIGKILL" },
-        })
-      } catch {}
-      continue
-    }
-    try {
+      }
+      return true
+    },
+    onSkipped: (v, reason) => {
       append(db, {
         session_id: v.sessions.length === 1 ? v.sessions[0]! : null,
         time: Date.now(),
-        event: "heavy.escalated",
-        data: {
-          pid: v.pid,
-          startMs: v.startMs,
-          ancestry: ancestryOf(all, v.pid),
-          ...(v.root ? { agent: v.root } : {}),
-          cmd: v.cmd,
-          signal: "SIGKILL",
-          sessions: v.sessions,
-          reason: v.reason,
-        },
+        event: "heavy.skipped",
+        data: { pid: v.pid, reason },
       })
-    } catch {
-      continue
-    }
-    signal(v.pid, "SIGKILL")
-  }
+    },
+  })
   return { killed: sent }
-}
-
-const alive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
 }
 
 // The line a session reads on its next prompt: one per kill, once. Null when there is nothing new.
