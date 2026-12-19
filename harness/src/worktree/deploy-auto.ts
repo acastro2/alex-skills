@@ -1,8 +1,13 @@
 // Fail-closed auto-approve policy for tf-production GitHub deployment approvals in approve_command.
 import type { Database } from "bun:sqlite"
+import { isAllowedDeployArgs } from "../shell/gh.ts"
 import { isBuilderToolsRepo } from "./auto-merge.ts"
-import { ANSI_RE, GHA_TS_RE, NO_CHANGES_RE, PLAN_COUNTS_RE } from "./command.ts"
 import { runGhForRepo, type Gh } from "./merge.ts"
+
+export const ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g
+export const GHA_TS_RE = /^\ufeff?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+/
+export const PLAN_COUNTS_RE = /\bPlan:\s*(\d+\s+to\s+add,\s*\d+\s+to\s+change,\s*\d+\s+to\s+destroy)\b/
+export const NO_CHANGES_RE = /\bNo changes\./
 
 export const DEPLOY_AUTO_HOURLY_CAP = 10
 export const DEPLOY_AUTO_WINDOW_MS = 60 * 60_000
@@ -22,8 +27,6 @@ export interface PlanCounts {
   change: number
   destroy: number
 }
-
-const ALLOWED_DEPLOY_FIELDS = new Set(["state", "comment", "environment_ids[]"])
 
 export interface DeployAutoInput {
   session: string
@@ -120,66 +123,6 @@ function collectSideCounts(
 
   if (!foundPlan) return { ok: false, reason: "plan_missing" }
   return { ok: true, counts, hasReplace }
-}
-
-function isAllowedDeployArgs(args: string[], repo: string, runId: string): boolean {
-  if (args[0] !== "api") return false
-  const expectedPath = `repos/${repo}/actions/runs/${runId}/pending_deployments`
-  const expectedSlashPath = `/${expectedPath}`
-  let seenPath = false
-  let seenMethod = false
-  let stateCount = 0
-  let stateVal: string | null = null
-
-  const checkField = (kv: string | undefined): boolean => {
-    if (!kv) return false
-    const eq = kv.indexOf("=")
-    if (eq <= 0) return false
-    const key = kv.slice(0, eq)
-    const val = kv.slice(eq + 1)
-    if (!ALLOWED_DEPLOY_FIELDS.has(key)) return false
-    if (val.startsWith("@")) return false
-    if (key === "state") {
-      stateCount++
-      stateVal = val
-    }
-    return true
-  }
-
-  for (let i = 1; i < args.length; i++) {
-    const a = args[i]!
-    if (a === "-X" || a === "--method") {
-      if (seenMethod) return false
-      const val = args[++i]
-      if (!val || val.toUpperCase() !== "POST") return false
-      seenMethod = true
-      continue
-    }
-    if (a.startsWith("--method=") || a.startsWith("-X=")) {
-      if (seenMethod) return false
-      const val = a.slice(a.indexOf("=") + 1)
-      if (!val || val.toUpperCase() !== "POST") return false
-      seenMethod = true
-      continue
-    }
-    if (a === "-f" || a === "-F" || a === "--raw-field" || a === "--field") {
-      if (!checkField(args[++i])) return false
-      continue
-    }
-    if (a.startsWith("--raw-field=") || a.startsWith("--field=") || a.startsWith("-f=") || a.startsWith("-F=")) {
-      if (!checkField(a.slice(a.indexOf("=") + 1))) return false
-      continue
-    }
-    if (!a.startsWith("-")) {
-      if (seenPath) return false
-      if (a !== expectedPath && a !== expectedSlashPath) return false
-      seenPath = true
-      continue
-    }
-    return false
-  }
-
-  return seenPath && stateCount === 1 && stateVal === "approved"
 }
 
 export async function evaluateDeployAuto(db: Database, input: DeployAutoInput): Promise<DeployAutoResult> {

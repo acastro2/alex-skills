@@ -11,11 +11,29 @@ import { mode, seed } from "../ledger/registry.ts"
 import { approvalMetaFields, confirmOrOffer, sanitizeLine, type ApprovalMeta, type OfferQuestion } from "../mcp/confirm.ts"
 import { homedir, tmpdir } from "node:os"
 import { shellCtx } from "../shell/ctx.ts"
+import {
+  GH_API_WRITE_METHODS,
+  GRAPHQL_PATH_RE,
+  PR_MERGE_SPEC,
+  PR_REVIEW_SPEC,
+  REST_PR_MERGE_RE,
+  REST_PR_REVIEW_RE,
+  REST_REPO_MERGE_RE,
+  matchRepoArg,
+  parseDeployApproval,
+  parseGhApiArgs,
+  parseGhArgs,
+  parseRemoteBranchDelete,
+  validateBranchName,
+  type ParsedGhArgs,
+} from "../shell/gh.ts"
 import { checkShell } from "../shell/rules.ts"
 import { evaluateAutoMerge, isAutoMergeRepo, withMatchHeadCommit } from "./auto-merge.ts"
 import { CLEANUP_AUTO_HOURLY_CAP, countRecentAutoCleanups, evaluateCleanupAuto, type CleanupKind } from "./cleanup-auto.ts"
-import { evaluateDeployAuto, type PlanCounts } from "./deploy-auto.ts"
+import { ANSI_RE, GHA_TS_RE, NO_CHANGES_RE, PLAN_COUNTS_RE, evaluateDeployAuto, type PlanCounts } from "./deploy-auto.ts"
 import { REPO_RE, runGhForRepo, spawnGh, spawnGit, type Gh, type Git } from "./merge.ts"
+
+export { ANSI_RE, GHA_TS_RE, NO_CHANGES_RE, PLAN_COUNTS_RE } from "./deploy-auto.ts"
 
 const MAX_COMMAND_LEN = 1000
 const MAX_REASON_LEN = 300
@@ -82,8 +100,6 @@ const GH_BUILTINS = new Set([
   "api", "attestation", "browse", "cache", "gist", "gpg-key", "issue", "label", "org", "pr", "project",
   "release", "repo", "ruleset", "run", "search", "secret", "ssh-key", "status", "variable", "workflow",
 ])
-const PROTECTED_BRANCHES = new Set(["main", "master", "head"])
-const BAD_REF_CHAR = /[\x00-\x1f\x7f ~^:?*\[\\]/
 const CTRL_OR_BIDI = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g
 const MAX_COMMIT_LINES = 10
 const MAX_STATUS_LINES = 15
@@ -161,24 +177,6 @@ function validateAbsPath(p: string | undefined, label: string): string | null {
   if (!p) return `missing ${label}`
   if (!p.startsWith("/")) return `${label} must be an absolute path: ${p}`
   if (p.includes("..")) return `${label} must not contain '..': ${p}`
-  return null
-}
-
-function validateBranchName(name: string | undefined): string | null {
-  if (!name) return "missing branch name"
-  if (name.startsWith("-")) return `branch name must not start with '-': ${name}`
-  if (PROTECTED_BRANCHES.has(name.toLowerCase())) return `refusing to delete protected branch: ${name}`
-  if (name === "@" || name.startsWith("/") || name.endsWith("/") || name.endsWith(".")) {
-    return `invalid branch name: ${name}`
-  }
-  if (name.includes("..") || name.includes("//") || name.includes("@{") || BAD_REF_CHAR.test(name)) {
-    return `invalid branch name: ${name}`
-  }
-  for (const part of name.split("/")) {
-    if (!part || part.startsWith(".") || part.endsWith(".lock")) {
-      return `invalid branch name: ${name}`
-    }
-  }
   return null
 }
 
@@ -379,205 +377,10 @@ function prepareGitCommand(
   }
 }
 
-const HOST_RE = /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*$/
-
-function normalizeRepo(raw: string | undefined): string | null {
-  if (!raw) return null
-  if (REPO_RE.test(raw)) return raw
-  const slash = raw.indexOf("/")
-  if (slash > 0 && HOST_RE.test(raw.slice(0, slash))) {
-    const rest = raw.slice(slash + 1)
-    if (REPO_RE.test(rest)) return rest
-  }
-  return null
-}
-
-function parseBoolFlag(raw: string): boolean | null {
-  const v = raw.toLowerCase()
-  if (v === "true" || v === "1" || v === "t") return true
-  if (v === "false" || v === "0" || v === "f") return false
-  return null
-}
-
-function matchRepoArg(args: string[], i: number): { nextIdx: number; repo: string | null } | null {
-  const a = args[i]!
-  if (a === "-R" || a === "--repo") return { nextIdx: i + 1, repo: normalizeRepo(args[i + 1]) }
-  if (a.startsWith("--repo=")) return { nextIdx: i, repo: normalizeRepo(a.slice("--repo=".length)) }
-  if (a.startsWith("-R=")) return { nextIdx: i, repo: normalizeRepo(a.slice("-R=".length)) }
-  if (a.length > 2 && a.startsWith("-R")) return { nextIdx: i, repo: normalizeRepo(a.slice(2)) }
-  return null
-}
-
-function scanRepo(args: string[], start: number, initial: string | null, skipValueFlags?: Set<string>): string | null {
-  let repo = initial
-  for (let i = start; i < args.length; i++) {
-    const a = args[i]!
-    if (a === "--") break
-    const m = matchRepoArg(args, i)
-    if (m) {
-      repo = m.repo
-      i = m.nextIdx
-    } else if (skipValueFlags && a.startsWith("-") && !a.includes("=") && skipValueFlags.has(a)) {
-      i++
-    }
-  }
-  return repo
-}
-
-function firstPositional(args: string[], start: number, valueFlags: Set<string>): string | null {
-  let afterDoubleDash = false
-  for (let i = start; i < args.length; i++) {
-    const a = args[i]!
-    if (!afterDoubleDash && a === "--") {
-      afterDoubleDash = true
-      continue
-    }
-    if (!afterDoubleDash && a.startsWith("-")) {
-      if (!a.includes("=") && valueFlags.has(a)) i++
-      continue
-    }
-    return a
-  }
-  return null
-}
-
 function formatPrTarget(repo: string | null, pr: string | null): string {
   if (pr && /^\d+$/.test(pr)) return repo ? `${repo}#${pr}` : `#${pr}`
   if (pr) return repo ? `${repo} ${pr}` : pr
   return repo ? `current PR in ${repo}` : "current PR"
-}
-
-interface FlagSpec {
-  valueLong: Set<string>
-  valueShort: Set<string>
-  boolCanon: Record<string, string>
-}
-
-const PR_MERGE_SPEC: FlagSpec = {
-  valueLong: new Set(["--repo", "--body", "--body-file", "--subject", "--match-head-commit", "--author-email"]),
-  valueShort: new Set(["R", "b", "F", "t", "A"]),
-  boolCanon: {
-    "--merge": "--merge", "-m": "--merge",
-    "--squash": "--squash", "-s": "--squash",
-    "--rebase": "--rebase", "-r": "--rebase",
-    "--admin": "--admin",
-    "--auto": "--auto",
-    "--delete-branch": "--delete-branch", "-d": "--delete-branch",
-  },
-}
-
-const PR_REVIEW_SPEC: FlagSpec = {
-  valueLong: new Set(["--repo", "--body", "--body-file"]),
-  valueShort: new Set(["R", "b", "F"]),
-  boolCanon: {
-    "--approve": "--approve", "-a": "--approve",
-  },
-}
-
-const API_VALUE_FLAGS = new Set(["-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "--input", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "--preview", "-p"])
-
-interface ParsedGhArgs {
-  repo: string | null
-  prSubcmd: string | null
-  prTarget: string | null
-  flags: Set<string>
-}
-
-function parseGhArgs(args: string[]): ParsedGhArgs {
-  const flags = new Set<string>()
-  if (args[0] !== "pr") {
-    let repo = scanRepo(args, 1, null, args[0] === "api" ? API_VALUE_FLAGS : undefined)
-    if (!repo && args[0] === "api") {
-      // `gh api repos/<owner>/<repo>/...` has no -R: take the repo from the endpoint so
-      // runGhForRepo picks that repo's account, not whichever gh account is active.
-      const m = /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/([\w.-]+\/[\w.-]+)(?:[/?#]|$)/.exec(firstPositional(args, 1, API_VALUE_FLAGS) ?? "")
-      if (m) repo = normalizeRepo(m[1])
-    }
-    return { repo, prSubcmd: null, prTarget: null, flags }
-  }
-
-  let repo: string | null = null
-  let prSubcmd: string | null = null
-  let i = 1
-  for (; i < args.length; i++) {
-    const a = args[i]!
-    if (a === "--") break
-    const m = matchRepoArg(args, i)
-    if (m) {
-      repo = m.repo
-      i = m.nextIdx
-      continue
-    }
-    if (a === "-h" || a === "--help" || a.startsWith("--help=") || a.startsWith("-h=")) continue
-    if (a.startsWith("-")) {
-      if (/^-h+R/.test(a)) {
-        const rest = a.slice(a.indexOf("R") + 1)
-        repo = normalizeRepo(rest.startsWith("=") ? rest.slice(1) : rest || args[++i])
-        continue
-      }
-      break
-    }
-    prSubcmd = a
-    i++
-    break
-  }
-
-  const spec = prSubcmd === "merge" ? PR_MERGE_SPEC : prSubcmd === "review" ? PR_REVIEW_SPEC : null
-  if (!spec) {
-    return { repo: scanRepo(args, i, repo), prSubcmd, prTarget: null, flags }
-  }
-
-  let prTarget: string | null = null
-  let afterDoubleDash = false
-  for (; i < args.length; i++) {
-    const a = args[i]!
-    if (!afterDoubleDash && a === "--") {
-      afterDoubleDash = true
-      continue
-    }
-    if (afterDoubleDash || !a.startsWith("-") || a === "-") {
-      if (prTarget === null) prTarget = a
-      continue
-    }
-    if (a.startsWith("--")) {
-      const eq = a.indexOf("=")
-      const name = eq === -1 ? a : a.slice(0, eq)
-      const hasEq = eq !== -1
-      const val = hasEq ? a.slice(eq + 1) : undefined
-      if (name === "--repo") {
-        repo = normalizeRepo(hasEq ? val : args[++i])
-      } else if (spec.valueLong.has(name)) {
-        if (!hasEq) i++
-      } else {
-        const canon = spec.boolCanon[name]
-        if (canon) {
-          const b = hasEq ? parseBoolFlag(val!) : true
-          if (b === true) flags.add(canon)
-          else if (b === false) flags.delete(canon)
-        }
-      }
-      continue
-    }
-    const s = a.slice(1)
-    for (let j = 0; j < s.length; j++) {
-      const ch = s[j]!
-      if (spec.valueShort.has(ch)) {
-        const rest = s.slice(j + 1)
-        const val = rest.length > 0 ? (rest.startsWith("=") ? rest.slice(1) : rest) : args[++i]
-        if (ch === "R") repo = normalizeRepo(val)
-        break
-      }
-      const canon = spec.boolCanon[`-${ch}`]
-      const hasEq = s[j + 1] === "="
-      if (canon) {
-        const b = hasEq ? parseBoolFlag(s.slice(j + 2)) : true
-        if (b === true) flags.add(canon)
-        else if (b === false) flags.delete(canon)
-      }
-      if (hasEq) break
-    }
-  }
-  return { repo, prSubcmd, prTarget, flags }
 }
 
 function formatCommand(argv: string[]): string {
@@ -686,45 +489,8 @@ function formatGhCommand(args: string[], parsed: ParsedGhArgs, repo: string | nu
   }
 
   if (args[0] === "api") {
-    let method: string | null = null
-    let hasBody = false
-    for (let i = 1; i < args.length; i++) {
-      const a = args[i]!
-      if (a === "--") break
-      if (a === "-X" || a === "--method") {
-        const v = args[++i]
-        if (v) method = v.toUpperCase()
-      } else if (a.startsWith("--method=")) {
-        const v = a.slice("--method=".length)
-        if (v) method = v.toUpperCase()
-      } else if (a.startsWith("-X=")) {
-        const v = a.slice("-X=".length)
-        if (v) method = v.toUpperCase()
-      } else if (a.length > 2 && a.startsWith("-X")) {
-        method = a.slice(2).toUpperCase()
-      } else if (
-        a === "-f" ||
-        a === "-F" ||
-        a === "--field" ||
-        a === "--raw-field" ||
-        a === "--input"
-      ) {
-        hasBody = true
-        i++
-      } else if (
-        a.startsWith("--field=") ||
-        a.startsWith("--raw-field=") ||
-        a.startsWith("--input=") ||
-        (a.length > 2 && (a.startsWith("-f") || a.startsWith("-F")))
-      ) {
-        hasBody = true
-      } else if (a.startsWith("-") && !a.includes("=") && API_VALUE_FLAGS.has(a)) {
-        i++
-      }
-    }
-    const resolvedMethod = method ?? (hasBody ? "POST" : "GET")
-    const path = firstPositional(args, 1, API_VALUE_FLAGS)
-    return path ? `API ${resolvedMethod} ${path}` : `API ${resolvedMethod}`
+    const api = parseGhApiArgs(args)
+    return api.path ? `API ${api.effectiveMethod} ${api.path}` : `API ${api.effectiveMethod}`
   }
 
   if (args[0] === "pr" && parsed.prSubcmd && SUBCMD_WORD.test(parsed.prSubcmd)) {
@@ -852,19 +618,7 @@ const REVIEW_FACTORS: Record<string, GateFactor> = {
 }
 
 const PR_URL_RE = /^https?:\/\/[^/\s]+\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/
-const PENDING_DEPLOY_RE = /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/([\w.-]+\/[\w.-]+)\/actions\/runs\/(\d+)\/pending_deployments(?:[?#].*)?$/
-const REST_PR_MERGE_RE = /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/([\w.-]+\/[\w.-]+)\/pulls?\/(\d+)\/merge(?:[?#].*)?$/
-const REST_REPO_MERGE_RE = /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/([\w.-]+\/[\w.-]+)\/merges(?:[?#].*)?$/
-const REST_PR_REVIEW_RE = /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/([\w.-]+\/[\w.-]+)\/pulls?\/(\d+)\/reviews(?:[?#].*)?$/
-const GRAPHQL_PATH_RE = /^(?:https?:\/\/[^/\s]+\/)?\/?graphql(?:[?#].*)?$/
 const GRAPHQL_SENSITIVE_RE = /\b(?:mergePullRequest|enablePullRequestAutoMerge|approveDeployments|addPullRequestReview)\b/
-const API_WRITE_METHODS = new Set(["POST", "PUT", "PATCH"])
-const API_VALUE_SHORTS = new Set(["X", "H", "f", "F", "q", "t", "p", "R"])
-const API_VALUE_LONGS = new Set(["--method", "--header", "--raw-field", "--field", "--input", "--jq", "--template", "--hostname", "--cache", "--preview", "--repo"])
-export const ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g
-export const GHA_TS_RE = /^\ufeff?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+/
-export const PLAN_COUNTS_RE = /\bPlan:\s*(\d+\s+to\s+add,\s*\d+\s+to\s+change,\s*\d+\s+to\s+destroy)\b/
-export const NO_CHANGES_RE = /\bNo changes\./
 const PLAN_RESOURCE_RE = /^#\s+\S+.*\b(?:will be created|will be updated in-place|will be destroyed|must be replaced)\b/
 const DEPLOY_JOB_RE = /plan|apply|tofu|terraform|deploy/i
 const IAC_JOB_RE = /tofu|terraform|plan/i
@@ -1187,158 +941,6 @@ async function checkMergeCi(
       unsure: (_s, jev) => [ciStatusLine, jev("unsure — check before you tap Yes")],
     }),
   )
-}
-
-interface ParsedGhApi {
-  method: string | null
-  effectiveMethod: string
-  hasBody: boolean
-  hasInput: boolean
-  inputFiles: string[]
-  hasAtFile: boolean
-  atFiles: string[]
-  fields: Array<{ key: string; value: string; typed: boolean }>
-  path: string | null
-}
-
-function parseGhApiArgs(args: string[]): ParsedGhApi {
-  let method: string | null = null
-  let hasBody = false
-  let hasInput = false
-  const inputFiles: string[] = []
-  let hasAtFile = false
-  const atFiles: string[] = []
-  const fields: Array<{ key: string; value: string; typed: boolean }> = []
-  let path: string | null = null
-
-  const addField = (kv: string | undefined, typed: boolean) => {
-    hasBody = true
-    if (!kv) return
-    const eq = kv.indexOf("=")
-    if (eq > 0) {
-      const key = kv.slice(0, eq)
-      const value = kv.slice(eq + 1)
-      fields.push({ key, value, typed })
-      if (typed && value.startsWith("@")) {
-        hasAtFile = true
-        atFiles.push(value.slice(1))
-      }
-    } else {
-      fields.push({ key: kv, value: "", typed })
-    }
-  }
-
-  let afterDoubleDash = false
-  for (let i = 1; i < args.length; i++) {
-    const a = args[i]!
-    if (!afterDoubleDash && a === "--") {
-      afterDoubleDash = true
-      continue
-    }
-    if (afterDoubleDash || !a.startsWith("-") || a === "-") {
-      if (path === null) path = a
-      continue
-    }
-    if (a.startsWith("--")) {
-      const eq = a.indexOf("=")
-      const name = eq === -1 ? a : a.slice(0, eq)
-      const hasEq = eq !== -1
-      const val = hasEq ? a.slice(eq + 1) : API_VALUE_LONGS.has(name) ? args[++i] : undefined
-      if (name === "--method") {
-        if (val) method = val.toUpperCase()
-      } else if (name === "--raw-field") {
-        addField(val, false)
-      } else if (name === "--field") {
-        addField(val, true)
-      } else if (name === "--input") {
-        hasInput = true
-        hasBody = true
-        if (val) inputFiles.push(val)
-      }
-      continue
-    }
-    const s = a.slice(1)
-    for (let j = 0; j < s.length; j++) {
-      const ch = s[j]!
-      if (API_VALUE_SHORTS.has(ch)) {
-        const rest = s.slice(j + 1)
-        const val = rest.length > 0 ? (rest.startsWith("=") ? rest.slice(1) : rest) : args[++i]
-        if (ch === "X") {
-          if (val) method = val.toUpperCase()
-        } else if (ch === "f") {
-          addField(val, false)
-        } else if (ch === "F") {
-          addField(val, true)
-        }
-        break
-      }
-      if (s[j + 1] === "=") break
-    }
-  }
-
-  const effectiveMethod = method ?? (hasBody || hasInput ? "POST" : "GET")
-  return { method, effectiveMethod, hasBody, hasInput, inputFiles, hasAtFile, atFiles, fields, path }
-}
-
-const REMOTE_HEAD_REF_RE = /^\/?repos\/([\w.-]+\/[\w.-]+)\/git\/refs\/heads\/(.+)$/
-
-function parseRemoteBranchDelete(args: string[]): { repo: string; branch: string; argsAllowed: boolean } | null {
-  if (args[0] !== "api") return null
-  const api = parseGhApiArgs(args)
-  if (api.effectiveMethod !== "DELETE" || !api.path) return null
-  const m = REMOTE_HEAD_REF_RE.exec(api.path)
-  if (!m) return null
-  const repo = m[1]!
-  const branch = m[2]!
-
-  let methodCount = 0
-  let pathCount = 0
-  let strict = true
-  for (let i = 1; i < args.length; i++) {
-    const a = args[i]!
-    if (a === "-X" || a === "--method") {
-      const v = args[++i]
-      if (!v || v.toUpperCase() !== "DELETE") {
-        strict = false
-        break
-      }
-      methodCount++
-    } else if (/^(?:--method=|-X=?)delete$/i.test(a)) {
-      methodCount++
-    } else if (a === api.path) {
-      pathCount++
-    } else {
-      strict = false
-      break
-    }
-  }
-
-  const branchSyntaxOk =
-    !branch.includes("%") &&
-    !branch.includes("?") &&
-    !branch.includes("#") &&
-    !branch.includes("$") &&
-    !branch.includes("`") &&
-    (PROTECTED_BRANCHES.has(branch.toLowerCase()) || validateBranchName(branch) === null)
-
-  const argsAllowed = strict && methodCount === 1 && pathCount === 1 && REPO_RE.test(repo) && branchSyntaxOk
-  return { repo, branch, argsAllowed }
-}
-
-function parseDeployApproval(args: string[]): { repo: string; runId: string; environmentIds: string[]; path: string } | null {
-  const api = parseGhApiArgs(args)
-  if (!API_WRITE_METHODS.has(api.effectiveMethod)) return null
-  const m = PENDING_DEPLOY_RE.exec(api.path ?? "")
-  if (!m) return null
-  const stateVals: string[] = []
-  const environmentIds: string[] = []
-  for (const f of api.fields) {
-    if (/^state(?:$|\[)/i.test(f.key)) stateVals.push(f.value.toLowerCase())
-    else if (f.key === "environment_ids[]" && f.value.trim()) environmentIds.push(f.value.trim())
-  }
-  // Only skip the deploy gate for an unambiguous literal rejection with no opaque file payloads.
-  if (stateVals.length === 1 && stateVals[0] === "rejected" && !api.hasInput && !api.hasAtFile) return null
-  return { repo: m[1]!, runId: m[2]!, environmentIds, path: api.path! }
 }
 
 function isProdApplyJob(name: string): boolean {
@@ -1911,7 +1513,7 @@ async function runApprovalGate(
     }
     const deploy = parseDeployApproval(args)
     if (deploy) return checkDeployApproval(db, session, deploy.repo, deploy.runId, run, runJudge, deploy.environmentIds)
-    if (API_WRITE_METHODS.has(api.effectiveMethod) && api.path) {
+    if (GH_API_WRITE_METHODS.has(api.effectiveMethod) && api.path) {
       const prMerge = REST_PR_MERGE_RE.exec(api.path)
       if (prMerge) return checkMergeCi(db, session, prMerge[1]!, prMerge[2]!, run, runJudge, false)
       if (REST_REPO_MERGE_RE.test(api.path)) {
@@ -2033,7 +1635,7 @@ function computeStateBinding(
       prRef = resolvePrTarget(opts.repo, opts.gh.prTarget, run)
     } else if (opts.args[0] === "api") {
       const api = parseGhApiArgs(opts.args)
-      if (API_WRITE_METHODS.has(api.effectiveMethod) && api.path) {
+      if (GH_API_WRITE_METHODS.has(api.effectiveMethod) && api.path) {
         const m = REST_PR_MERGE_RE.exec(api.path)
         if (m) prRef = { repo: m[1]!, pr: m[2]! }
       }
@@ -2354,7 +1956,7 @@ export async function approveCommand(
     args[0] === "api" &&
     (() => {
       const api = parseGhApiArgs(args)
-      return API_WRITE_METHODS.has(api.effectiveMethod) && !!api.path && REST_PR_MERGE_RE.test(api.path)
+      return GH_API_WRITE_METHODS.has(api.effectiveMethod) && !!api.path && REST_PR_MERGE_RE.test(api.path)
     })()
   const isMerge = (!isGit && args[0] === "pr" && gh?.prSubcmd === "merge") || isRestPrMerge
   const ws = activeWorkstream(db, a.session)
@@ -2383,7 +1985,7 @@ export async function approveCommand(
         return `🚀 WHAT: Approve ${envLabel || "deploy"} on ${deploy.repo} run ${deploy.runId}${whatSuffix}`
       }
       const api = parseGhApiArgs(args)
-      if (API_WRITE_METHODS.has(api.effectiveMethod) && api.path) {
+      if (GH_API_WRITE_METHODS.has(api.effectiveMethod) && api.path) {
         const prMerge = REST_PR_MERGE_RE.exec(api.path)
         if (prMerge) return `🔀 WHAT: Merge ${prMerge[1]}#${prMerge[2]} (API ${api.effectiveMethod})${whatSuffix}`
         const prReview = REST_PR_REVIEW_RE.exec(api.path)
@@ -2715,7 +2317,7 @@ export async function approveCommand(
         return { action_kind: "cleanup", repo: remoteDel.repo, branch: remoteDel.branch }
       }
       const api = parseGhApiArgs(args)
-      if (API_WRITE_METHODS.has(api.effectiveMethod) && api.path) {
+      if (GH_API_WRITE_METHODS.has(api.effectiveMethod) && api.path) {
         const prMerge = REST_PR_MERGE_RE.exec(api.path)
         if (prMerge) return { action_kind: "merge", repo: prMerge[1]!, pr: Number.parseInt(prMerge[2]!, 10) }
         const prReview = REST_PR_REVIEW_RE.exec(api.path)

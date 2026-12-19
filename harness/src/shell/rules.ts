@@ -2,6 +2,24 @@
 // The guard stops agent mistakes, not a hostile agent (D72).
 import { realpathSync } from "node:fs"
 import { posix as path } from "node:path"
+import {
+  GH_API_WRITE_METHODS,
+  GH_PR_MERGE_VAL_FLAGS,
+  MERGE_URL,
+  PENDING_DEPLOY_URL,
+  REVIEW_URL,
+  dangerousGithubPathWhat,
+  ghApiFieldValues,
+  ghApiInputValues,
+  ghApiMethod,
+  ghApiPath,
+  ghApiPendingDeployRejected,
+  ghApiWrites,
+  ghBoolFlag,
+  hasHelpFlag,
+  isGithubGraphqlPath,
+  prReviewApproves,
+} from "./gh"
 import { AGENT_CLIS, INLINE_FLAG, INTERP_CODE, parse, unresolvedExec, type Dirs, type Parsed } from "./parse"
 import { CONFIG_MSG, LEDGER_MSG, inside, isHarnessConfigPath, isLedgerPath } from "./paths"
 
@@ -478,155 +496,16 @@ const isMainName = (a: string) => /(^|\/)(main|master)$/.test(a)
 
 // GitHub's merge and approval endpoints: PUT /repos/o/r/pulls/N/merge, POST /repos/o/r/merges,
 // POST /repos/o/r/actions/runs/ID/pending_deployments, POST /repos/o/r/pulls/N/reviews (with APPROVE).
-const MERGE_URL = /\/pulls?\/[^/\s]+\/merge(?![\w-])|\/repos\/[^/\s]+\/[^/\s]+\/merges(?![\w-])/
-const PENDING_DEPLOY_URL = /(?:^|\/)pending_deployments(?![\w-])/
-const REVIEW_URL = /\/pulls?\/[^/\s"'\x60]+\/reviews(?![\w-])/
 const MERGE_GRAPHQL = /mergePullRequest|enablePullRequestAutoMerge|approveDeployments/
 const REVIEW_APPROVE_GRAPHQL = /\baddPullRequestReview\b[\s\S]*\bAPPROVE\b|\bAPPROVE\b[\s\S]*\baddPullRequestReview\b/
 const HTTP_CLIENTS = set("curl", "wget", "http", "https", "xh")
 const BARE_VAR = /^\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)$/
-const REVIEW_VAL_FLAGS = set("-b", "--body", "-F", "--body-file", "-R", "--repo")
-const WRITE_METHODS = set("POST", "PUT", "PATCH")
-const GH_API_WRITE_FLAGS = set("-f", "-F", "--field", "--raw-field", "--input")
-const GH_API_VAL_FLAGS = set(
-  "-R",
-  "--repo",
-  "-X",
-  "--method",
-  "-f",
-  "-F",
-  "-H",
-  "-q",
-  "-t",
-  "-p",
-  "--field",
-  "--raw-field",
-  "--header",
-  "--jq",
-  "--template",
-  "--preview",
-  "--hostname",
-  "--cache",
-  "--input",
-)
-
-function prReviewApproves(args: string[]): boolean {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]
-    if (a === "--") break
-    if (REVIEW_VAL_FLAGS.has(a)) {
-      i++
-      continue
-    }
-    if (a === "--approve" || a === "--approve=true" || /^-[A-Za-z]*a[A-Za-z]*$/.test(a)) return true
-  }
-  return false
-}
-
-// `gh api` writes when given POST/PUT/PATCH or any field/input flag (gh switches to POST automatically).
-function ghApiWrites(args: string[]): boolean {
-  const method = httpMethod("gh", args)
-  if (method && WRITE_METHODS.has(method)) return true
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]
-    if (a === "--") break
-    if (GH_API_WRITE_FLAGS.has(a) || /^-[fF]./.test(a) || /^--(?:field|raw-field|input)=/.test(a)) return true
-    if (GH_API_VAL_FLAGS.has(a)) i++
-  }
-  return false
-}
-
-const REJECT_DEPLOY_PATH =
-  /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/(?:[\w.-]+|:[a-z]+|\{(?:owner|repo)\})\/(?:[\w.-]+|:[a-z]+|\{(?:owner|repo)\})\/actions\/runs\/\d+\/pending_deployments$/
-const GH_API_SAFE_VAL_FLAGS = set("-H", "--header", "-q", "--jq", "-t", "--template", "-p", "--preview", "--hostname", "--cache", "-R", "--repo")
-const GH_API_SAFE_BOOL_FLAGS = set("-i", "--include", "--silent", "--verbose", "--paginate", "--slurp", "--allow-escape-sequences", "-h", "--help")
-
-// True only when `gh api` POSTs to repos/<o>/<r>/actions/runs/<id>/pending_deployments with an unambiguous literal
-// `state=rejected` and no `--input`, duplicate `state`, variable/file state, or unknown flags. Fail closed when unsure.
-function ghApiPendingDeployRejected(args: string[], apiPath: string): boolean {
-  if (!REJECT_DEPLOY_PATH.test(apiPath) || apiPath.includes("..")) return false
-  let stateCount = 0
-  let pathCount = 0
-  let method: string | null = null
-  let sawApi = false
-
-  const checkField = (kv: string): boolean => {
-    const eq = kv.indexOf("=")
-    if (eq <= 0) return false
-    const key = kv.slice(0, eq)
-    const val = kv.slice(eq + 1)
-    if (/[$`]/.test(key)) return false
-    if (/^state(?:$|\[)/i.test(key)) {
-      if (key !== "state" || val !== "rejected") return false
-      stateCount++
-      if (stateCount > 1) return false
-    }
-    return true
-  }
-
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]
-    if (!sawApi && a === "api") {
-      sawApi = true
-      continue
-    }
-    if (a === "--") return false
-    if (a === "--input" || a.startsWith("--input=")) return false
-    if (a === "-X" || a === "--method") {
-      const m = args[++i]
-      if (!m || m.toUpperCase() !== "POST") return false
-      method = "POST"
-      continue
-    }
-    const mm = /^(?:--method=|-X=?)(.+)$/.exec(a)
-    if (mm) {
-      if (mm[1].toUpperCase() !== "POST") return false
-      method = "POST"
-      continue
-    }
-    if (a === "-f" || a === "-F" || a === "--raw-field" || a === "--field") {
-      const kv = args[++i]
-      if (kv === undefined || !checkField(kv)) return false
-      continue
-    }
-    const fm = /^(?:--raw-field=|--field=|-[fF]=?)(.+)$/.exec(a)
-    if (fm) {
-      if (!checkField(fm[1])) return false
-      continue
-    }
-    if (GH_API_SAFE_VAL_FLAGS.has(a)) {
-      if (++i >= args.length) return false
-      continue
-    }
-    if (/^--(?:header|jq|template|preview|hostname|cache|repo)=/.test(a) || /^-[HqtpR]./.test(a)) continue
-    if (GH_API_SAFE_BOOL_FLAGS.has(a) || /^--(?:include|silent|verbose|paginate|slurp|allow-escape-sequences|help)=(?:true|false)$/.test(a)) continue
-    if (a.startsWith("-")) return false
-    if (a !== apiPath || ++pathCount > 1) return false
-  }
-  return sawApi && (method === null || method === "POST") && pathCount === 1 && stateCount === 1
-}
-
-const GH_API_SHORT_X_CLUSTER = /^-[a-eg-pr-zA-EG-QS-WYZ]+X(.*)$/
 const CURL_SHORT_X_CLUSTER = /^-[sSLfIkivgNOJn46qRZ]+X(.*)$/
-
-// Extract the endpoint path positional from `gh api` args, skipping combined short-flag clusters ending in `X` (`-iX DELETE`).
-function ghApiPath(args: string[]): string {
-  const out: string[] = []
-  let dd = false
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]
-    if (dd) out.push(a)
-    else if (a === "--") dd = true
-    else if (GH_API_VAL_FLAGS.has(a)) i++
-    else if (GH_API_SHORT_X_CLUSTER.test(a) && a.endsWith("X")) i++
-    else if (!(a.startsWith("-") && a.length > 1)) out.push(a)
-  }
-  return out[1] ?? ""
-}
 
 // The HTTP method of a curl, wget or httpie command line, upper case, or null when the line sets none.
 // Last method flag wins (matches curl and gh api behaviour).
 function httpMethod(prog: string, args: string[]): string | null {
+  if (prog === "gh") return ghApiMethod(args)
   let method: string | null = null
   for (let i = 0; i < args.length; i++) {
     const a = args[i]
@@ -640,8 +519,8 @@ function httpMethod(prog: string, args: string[]): string | null {
       method = m[1].toUpperCase()
       continue
     }
-    // Combined short flags before -X (e.g. `curl -sSX DELETE`, `gh api -iX DELETE`, `-pX DELETE`, `-sX DELETE`, `-iXDELETE`).
-    const bundle = prog === "curl" ? CURL_SHORT_X_CLUSTER.exec(a) : prog === "gh" ? GH_API_SHORT_X_CLUSTER.exec(a) : null
+    // Combined short flags before -X (e.g. `curl -sSX DELETE`).
+    const bundle = prog === "curl" ? CURL_SHORT_X_CLUSTER.exec(a) : null
     if (bundle) {
       const rest = bundle[1]
       if (rest.length > 0) method = (rest.startsWith("=") ? rest.slice(1) : rest).toUpperCase()
@@ -660,7 +539,7 @@ function httpMethod(prog: string, args: string[]): string | null {
 const isHttpWrite = (prog: string, args: string[]) => {
   const m = httpMethod(prog, args)
   return (
-    (m !== null && WRITE_METHODS.has(m)) ||
+    (m !== null && GH_API_WRITE_METHODS.has(m)) ||
     args.some(
       (a) =>
         a === "-d" ||
@@ -678,33 +557,6 @@ const isHttpWrite = (prog: string, args: string[]) => {
         /^-T./.test(a),
     )
   )
-}
-
-const GH_PR_MERGE_VAL_FLAGS = set("-b", "--body", "-F", "--body-file", "-t", "--subject", "-R", "--repo", "--match-head-commit", "--author-email")
-
-function hasHelpFlag(args: string[], valFlags: ReadonlySet<string>): boolean {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]
-    if (a === "--") break
-    if (valFlags.has(a)) {
-      i++
-      continue
-    }
-    if (a === "--help" || a === "-h") return true
-  }
-  return false
-}
-
-// Values supplied to `gh api --input <val>` or `--input=<val>`.
-function ghApiInputValues(args: string[]): string[] {
-  const vals: string[] = []
-  const b = beforeDD(args)
-  for (let i = 0; i < b.length; i++) {
-    const a = b[i]
-    if (a === "--input") vals.push(b[++i] ?? "")
-    else if (a.startsWith("--input=")) vals.push(a.slice("--input=".length))
-  }
-  return vals
 }
 
 function ghApiOpaqueInput(args: string[], fromInline: boolean, P: Parsed, inlinePattern: RegExp): boolean {
@@ -779,15 +631,6 @@ function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
 
 // ---- github-delete ----
 // Alex 2026-12-13: deny dangerous GitHub DELETEs (denylist; other DELETE paths stay allowed) and route to approve_command.
-const GH_SEG = String.raw`(?:[\w.-]+|:[a-zA-Z_]\w*|\{(?:owner|repo|)\})`
-const GH_DEL_REPO = new RegExp(`^repos/${GH_SEG}/${GH_SEG}$`, "i")
-const GH_DEL_REPO_ID = /^repositories\/[^/]+(?:\/.*)?$/i
-const GH_DEL_REF = new RegExp(`^repos/${GH_SEG}/${GH_SEG}/git/refs/.+`, "i")
-const GH_DEL_PROTECTION = new RegExp(`^repos/${GH_SEG}/${GH_SEG}/branches/.+/protection(?:/.*)?$`, "i")
-const GH_DEL_RULESET = new RegExp(`^(?:repos/${GH_SEG}/${GH_SEG}|orgs/${GH_SEG}|enterprises/${GH_SEG})/rulesets/[^/]+$`, "i")
-const GH_DEL_ENV = new RegExp(`^repos/${GH_SEG}/${GH_SEG}/environments/[^/]+(?:/.*)?$`, "i")
-const GH_DEL_ORG = new RegExp(`^orgs/${GH_SEG}$`, "i")
-
 const DELETE_GRAPHQL_MUTATIONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bdeleteRepository\b/, "a repository"],
   [/\bdeleteRef\b/, "a git ref"],
@@ -816,62 +659,6 @@ const HTTP_CLIENT_VAL_FLAGS = set(
   "-x", "--proxy", "-T", "--upload-file",
   "-K", "--config", "--url", "--request-target", "--resolve", "--cacert", "--cert", "--key",
 )
-
-function dangerousGithubPathWhat(rawPath: string): string | null {
-  let noQuery = rawPath.split(/[?#]/)[0]
-  if (noQuery.includes("%")) {
-    try {
-      noQuery = decodeURIComponent(noQuery).split(/[?#]/)[0]
-    } catch {
-      return "a GitHub resource"
-    }
-  }
-  const noLead = noQuery.replace(/^\//, "")
-  if (
-    noLead.startsWith("/") ||
-    noLead.includes("//") ||
-    /(?:^|\/)\.\.?(?:\/|$)/.test(noLead)
-  ) {
-    return "a GitHub resource"
-  }
-  const clean = noLead.replace(/^api\/v3\//i, "").replace(/\/+$/, "")
-  const withoutAllowedBraces = clean.replace(/\{(?:owner|repo|)\}/g, "")
-  if (
-    withoutAllowedBraces.includes("{") ||
-    withoutAllowedBraces.includes("}") ||
-    withoutAllowedBraces.includes("[") ||
-    withoutAllowedBraces.includes("]")
-  ) {
-    return "a GitHub resource"
-  }
-  if (
-    clean === "{}" ||
-    /^repos\/[^/]+\/[^/]+\/\{\}(?:\/|$)/i.test(clean) ||
-    /^orgs\/[^/]+\/\{\}(?:\/|$)/i.test(clean) ||
-    /^enterprises\/[^/]+\/\{\}(?:\/|$)/i.test(clean)
-  ) {
-    return "a GitHub resource"
-  }
-  if (GH_DEL_REPO_ID.test(clean)) return "a repository"
-  if (GH_DEL_REPO.test(clean)) return "a repository"
-  if (GH_DEL_REF.test(clean)) return "a git ref"
-  if (GH_DEL_PROTECTION.test(clean)) return "branch protection"
-  if (GH_DEL_RULESET.test(clean)) return "a ruleset"
-  if (GH_DEL_ENV.test(clean)) return "an environment"
-  if (GH_DEL_ORG.test(clean)) return "an organization"
-  return null
-}
-
-function isGithubGraphqlPath(rawPath: string): boolean {
-  const norm = rawPath
-    .split(/[?#]/)[0]
-    .replace(/^https?:\/\/[^/\s]+(?:\/api\/v3)?\//i, "")
-    .replace(/^\/+/, "")
-    .replace(/^api\/v3\//i, "")
-    .replace(/\/+$/, "")
-    .toLowerCase()
-  return norm === "graphql" || norm === "api/graphql"
-}
 
 function stripGraphqlStringsAndComments(q: string): string {
   return q
@@ -1007,21 +794,6 @@ function ghDeleteMsg(what: string, viaHttp: boolean): string {
     : `Deleting ${what} on GitHub needs Alex. Call approve_command with the exact \`gh\` command (resolve every variable first).`
 }
 
-function ghApiFieldValues(args: string[]): string[] {
-  const vals: string[] = []
-  const b = beforeDD(args)
-  for (let i = 0; i < b.length; i++) {
-    const a = b[i]
-    if (a === "-f" || a === "-F" || a === "--field" || a === "--raw-field") {
-      if (b[i + 1] !== undefined) vals.push(b[++i])
-    } else {
-      const m = /^(?:--raw-field=|--field=|-[fF]=?)(.+)$/.exec(a)
-      if (m) vals.push(m[1])
-    }
-  }
-  return vals
-}
-
 function httpClientUrls(prog: string, args: string[]): string[] {
   const urls: string[] = []
   const b = beforeDD(args)
@@ -1127,21 +899,6 @@ function normalizeUrlHost(authority: string): string {
   const noUser = authority.includes("@") ? authority.slice(authority.lastIndexOf("@") + 1) : authority
   const noPort = noUser.replace(/:\d*$/, "")
   return noPort.replace(/\.+$/, "").toLowerCase()
-}
-
-// True when a gh boolean flag is set (`--long`, `--long=true`, or `short` inside a short cluster), skipping values of valFlags.
-function ghBoolFlag(args: string[], long: string, short: string | null, valFlags: ReadonlySet<string>): boolean {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]
-    if (a === "--") break
-    if (valFlags.has(a)) {
-      i++
-      continue
-    }
-    if (a === long || a === `${long}=true`) return true
-    if (short && /^-[A-Za-z]+$/.test(a) && !a.startsWith("--") && a.includes(short)) return true
-  }
-  return false
 }
 
 const GITHUB_API_HOSTS = set("api.github.com", "uploads.github.com")
