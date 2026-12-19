@@ -44,6 +44,7 @@ The state JSON schema is `{"version":1,"bucket":"<bucket>","files":{"<relpath>":
 - List uses `?per_page=1000` and follows `result_info.cursor` until the response has no cursor or `is_truncated` is false. GET, PUT, and DELETE use the percent-encoded key.
 - Never commit a token or account id.
 - The Cloudflare REST objects endpoint documents no custom metadata. `kb` does not set custom metadata and does not fake it.
+- A key whose URL path contains `..` cannot be written through the Cloudflare REST API or Wrangler: the API answers HTTP 403 with a Cloudflare challenge page. Three vault files had `..` in the name and were renamed in the working copy before the first push: `Evidence/.../ir-current-process/Runbooks.._.pdf` to `Runbooks.pdf`, the matching `Runbooks.._.md` to `Runbooks.md` (catalog link updated), and `Scribe/Meetings/Transcripts/2026-09-15 1330 Architecture 1 on 1 ..md` to `... 1 on 1.md`. Never import the old names back from the source vault.
 
 ## Commands
 
