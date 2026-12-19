@@ -2,6 +2,13 @@
 
 Updated: 2026-12-19, PRs #104–#111 merged to `main`; architecture deepening ready on `harness-arch-deepen`
 
+## 2026-12-18: Sync hot/cold journal storage and export (`harness-sync-hot-cold`)
+
+- **Why:** R2-primary ingest put one manifest row per batch and made history read cold objects too often. Journal rows must be hot in the DO and cold in dated, never-rewritten R2 objects. History reads and export need the full chain.
+- **What changed:** Ingest writes rows hot into the DO `journal` table with the stream cursor in one transaction (no R2 write). Retry returns `journal_duplicates`; gap or fork returns 409 and writes nothing. `maybeArchive` moves the oldest rows past `ARCHIVE_MAX_ROWS` to dated keys `journal/<machine_id>/<stream_id>/<YYYY>/<MM>/<DD>/<first>-<last>.jsonl`, calls `head` before put, and commits manifests with deletes. Legacy 3-segment manifests rehydrate at most 20 per ingest before archive; `status` adds `legacy_batches_pending`. `history` uses one hot SQL query and reads cold objects only when needed (max 20 newest manifests; cap sets `next_before` to the last scanned `first_time`). New route `GET /v1/ledgers/:ledger/export` and CLI `harness sync export --out FILE` with `checkChain`. Spec and README updated.
+- **Check:** `cd harness && bun test tests/sync.test.ts` (9 pass); `cd harness && bun cloud/scripts/probe.ts` (ends `PROBE-OK`); `cd harness/cloud && npx --no-install wrangler deploy --dry-run`.
+- **Do not:** touch `~/.local/state/harness` or the live Worker. Never rewrite an existing archive key. Never write R2 on ingest. Do not edit `harness/tests/sync.test.ts` (owned by test-writer).
+
 ## 2026-12-19: Architecture deepening across 6 seams (`harness-arch-deepen`)
 
 - **Why:** Deepening review identified 6 shallow/duplicated seams across the highest-churn `harness/` modules: 3 duplicated confirmation state machines, 3 separate `gh`/`gh api` argv parsers + a circular import (`command.ts <-> deploy-auto.ts`), inverted adapter imports + fallback drift, duplicated process-kill loops, 6 diverging `isWorker` checks, and `ledger <-> proof` / `policies <-> proof` import cycles.
