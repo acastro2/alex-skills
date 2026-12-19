@@ -102,3 +102,5 @@ For a two-root test against the scratch bucket, push a small root, pull into an 
 - AI Search is not built yet.
 - R2 custom metadata is not set because the REST objects endpoint does not document it.
 - `import` fails with an `unreadable:` list when a cloud placeholder cannot be read, such as a dataless OneDrive file with no local content.
+- A key containing `..` gets a Cloudflare 403 challenge from the REST API and Wrangler. Rename such files before push; never re-import the old names.
+- `push` saves state only when the loop ends. After a failure, rerun it: remote files that match local content are adopted by etag.

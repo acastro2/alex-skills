@@ -1,6 +1,19 @@
 # HANDOFF: alex-skills
 
-Updated: 2026-12-15, upstream refresh branch for archify, security-audit, impeccable and smaller upstream copies
+Updated: 2026-12-19, knowledge vault moved to R2 (`kb`), vault skills off Obsidian
+
+## knowledge vault to R2 (2026-12-18/19)
+
+State: live. PR #115 merged as `ae35c6b` (`kb` CLI under `kb/`, skills `scribe`, `desk`, `archeologist`, `alex-voice` moved to `$(kb root)` with `kb pull`/`kb push`). Spec: `docs/specs/knowledge-base.md`, CLI: `kb/README.md`.
+
+- **On this Mac:** `kb` is a symlink `~/.local/bin/kb -> ~/.agents/skills/kb/bin/kb`. Account id is in `~/.config/kb/config.json`; the token comes from `CLOUDFLARE_API_TOKEN` or the wrangler OAuth token. Working copy is `~/Knowledge`; state is `~/.local/state/kb/state.json`. Bucket `knowledge` is the source of truth; `knowledge-scratch` was only for probes (empty).
+- **Moved:** Bard, Scribe, Evidence, Reports, `40 Writing/Voice`, `40 Writing/Forge Drafts` from the OneDrive Obsidian vault (source untouched, not deleted). First push to bucket `knowledge`: 1,617 uploads, 1,883 files adopted by etag, 0 conflicts, 18 min. Bucket lists 3,500 keys; `kb status` shows 3,500 state entries and 0 local changes. PR #116 added retries for transient R2 5xx/429 (one push died on a 502) and saves state every 25 uploads.
+- **Working copy does not come from the source:** the three `..` renames exist only in `~/Knowledge` and bucket `knowledge`. The 17 dataless files are in neither.
+- **17 dataless files:** under `Evidence`, OneDrive returned `EDEADLK`; `kb import` lists them. After they download, run `kb import` again (it also copies the three old `..` names back, so delete those three from `~/Knowledge` right away), then `kb push`.
+- **Secrets skipped and listed, never copied:** `tbb-oscar.pem`, two `attachments/*.pem`, and the four files in `10 Work/credentials/`. Move them to a password manager and delete them from OneDrive yourself.
+- **`..` in a file name cannot go through the Cloudflare API.** Three files were renamed before the push (see the spec); never re-import the old names from the source vault.
+- **Open:** AI Search over bucket `knowledge` for cloud agents is not built. Forge's Flue service (`~/Developer/the-forge`) still reads the Obsidian vault. The harness apply path is broken separately: `current` points at the main checkout and `harness_request` fails with a hidden error.
+- **Check:** `kb status --json` (local), `kb pull --dry-run` (remote changes, writes nothing), `python3 scripts/validate_skill_graph.py`.
 
 ## upstream refresh (2026-12-15)
 
