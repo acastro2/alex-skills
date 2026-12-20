@@ -477,6 +477,27 @@ test("a blocked workstream still runs stop-finish; done skips it; a pending ques
   }
 })
 
+test("a done workstream skips stop-finish only in the turn it was updated; a new prompt runs it again", async () => {
+  const session = "s-ws-done-old"
+  const now = Date.now()
+  await decide(ev({ event: "prompt", session, prompt: "first task", time: now }))
+  db.query("insert into workstreams(id, owner_session_id, title, state, updated_at, objective) values(?, ?, ?, ?, ?, ?)").run(
+    "ws-old",
+    session,
+    "Old work",
+    "done",
+    now + 10,
+    "Old objective",
+  )
+  const sameTurn = await stop("Next I will check the logs.", { session, time: now + 20 })
+  expect(sameTurn.outcome).toBe("allow")
+
+  await decide(ev({ event: "prompt", session, prompt: "new task", time: now + 1000 }))
+  const nextTurn = await stop("Next I will check the logs.", { session, time: now + 1010 })
+  expect(nextTurn.outcome).toBe("deny")
+  expect(nextTurn.ruleId).toBe("stop-finish")
+})
+
 test("resets stop-finish nudge budget after wake.delivered or question.answered within the same turn", async () => {
   const s = "s-wake-reset"
   const now = Date.now()

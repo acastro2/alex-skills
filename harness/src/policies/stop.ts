@@ -263,14 +263,17 @@ function hasPendingQuestionOrApproval(db: Database, session: string, turn: numbe
   )
 }
 
-function workstreamClosed(db: Database, session: string): boolean {
-  const row = q1<{ state: string | null }>(
+// A workstream closed by an earlier turn must not silence stop-finish on a new prompt: skip only when the
+// session's newest workstream became `done` during this turn (its updated_at is at or after the turn start).
+function workstreamClosed(db: Database, session: string, turnStart: number | null): boolean {
+  if (turnStart == null) return false
+  const row = q1<{ state: string | null; updated_at: number | null }>(
     db,
-    "select state from workstreams where owner_session_id = ? order by updated_at desc, id desc limit 1",
+    "select state, updated_at from workstreams where owner_session_id = ? order by updated_at desc, id desc limit 1",
     session,
   )
   const st = (row?.state ?? "").trim().toLowerCase()
-  return st === "done"
+  return st === "done" && (row?.updated_at ?? 0) >= turnStart
 }
 
 async function finishCheck(c: StopCtx): Promise<Check | null> {
@@ -415,7 +418,10 @@ export const STOP_CHECKS: StopCheck[] = [
   single(
     "stop-finish",
     (c) => finishCheck(c),
-    (c) => !c.worker && !wrappedThisTurn(c.env.db, c.env.ev.session, c.env.turn) && !workstreamClosed(c.env.db, c.env.ev.session),
+    (c) =>
+      !c.worker &&
+      !wrappedThisTurn(c.env.db, c.env.ev.session, c.env.turn) &&
+      !workstreamClosed(c.env.db, c.env.ev.session, c.turn.startedAt),
   ),
 ]
 

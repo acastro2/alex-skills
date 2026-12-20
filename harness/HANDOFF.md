@@ -1,6 +1,16 @@
 # HANDOFF: harness
 
-Updated: 2026-12-19, `later-restart-gate` (gate live service restart to the default state dir)
+Updated: 2026-12-20, `stop-finish-after-wrapup` (done workstream skip is turn-scoped)
+
+## 2026-12-20: `stop-finish` re-arms on a new prompt after a done workstream (`stop-finish-after-wrapup`)
+
+- **Why:** `stop-finish` checked `workstreamClosed` with no turn limit, and `wrap_up` sets owned workstreams to `done`. After one wrap-up in a chat, every later prompt had `stop-finish` skipped, so the agent could stop early with no nudge. Ledger proof: 211 of 213 root stops with no finish classification in 2 days had a newest workstream in `done`; skipped/total root stops Dec 20 was 72/82.
+- **What changed:**
+  - `harness/src/policies/stop.ts`: `workstreamClosed(db, session, turnStart)` skips only when the latest owned workstream state is `done` and its `updated_at` is at or after the current turn start (`c.turn.startedAt`). A done workstream from an earlier turn no longer silences a new prompt; the same-turn skip is unchanged.
+  - `harness/tests/smart-stop.test.ts`: regression test that a done workstream skips stop-finish in its own turn but a new prompt denies an `announced` stop again.
+  - `harness/README.md`, `docs/specs/harness-safety.md`: `stop-finish` skip description now says done-in-this-turn.
+- **Check:** `cd harness && bun test tests/smart-stop.test.ts tests/stop-worker.test.ts tests/wrap-up.test.ts`.
+- **Do not:** remove `wrappedThisTurn`; keep the same-turn `done` skip covered by the existing `blocked`/`done` test.
 
 ## 2026-12-19: Later fixes (`later-fixes`)
 
