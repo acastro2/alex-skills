@@ -1,6 +1,20 @@
 # HANDOFF: alex-skills
 
-Updated: 2026-12-19, knowledge vault moved to R2 (`kb`), vault skills off Obsidian
+Updated: 2026-12-20, Peekaboo speed router under review
+
+## peekaboo speed route (2026-12-20)
+
+State: branch `peekaboo-speed-route`, worktree `~/.worktrees/skills/peekaboo-speed-route`. Adds `peekaboo/scripts/pb-route` and the `### Speed route (local edit)` section to `peekaboo/SKILL.md`; updates `peekaboo/PROVENANCE.md` and the README provenance row. `PB` defaults to the router; it adds `--no-remote` only to `app list`, `window list`, and `see --no-screenshot` in a local Aqua session. Screenshots and actions stay on the Bridge host. Checked 2026-12-20 by stub routing checks and live timings.
+
+Measured on this Mac (v4.9.12, medians of 3 runs, with router): app list 0.14 s vs 0.35 s via bridge; window list 0.21 s vs 0.38 s; Finder AX tree 0.25 s vs 0.39 s; Finder window capture 0.58 s on bridge vs 0.83 s local.
+
+Next:
+1. Review and merge the PR.
+2. After merge, confirm `peekaboo/scripts/pb-route app list --json` on main reports `local (in-process)`.
+
+Gotchas and dead ends:
+- The router is not live until the PR merges, because `$HOME/.agents/skills/peekaboo/scripts/pb-route` resolves in the main checkout.
+- `verify` polls for stable state (~5 s) on both hosts; do not route it.
 
 ## knowledge vault to R2 (2026-12-18/19)
 
