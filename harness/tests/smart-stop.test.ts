@@ -6,7 +6,7 @@ import { closeCore, decide } from "../src/core.ts"
 import { openLedger } from "../src/ledger/db.ts"
 import { append, upsertSession } from "../src/ledger/journal.ts"
 import { ulid } from "../src/ledger/ulid.ts"
-import { classifyFinishFallback } from "../src/policies/stop.ts"
+import { classifyFinishFallback, SENDBACK_CAP } from "../src/policies/stop.ts"
 import type { HarnessEvent } from "../src/types.ts"
 
 const ANNOUNCED_MSG = "You said what you will do next but stopped. Do it now, in this turn."
@@ -153,12 +153,14 @@ test("classifies stop replies, sends specific nudges, catches self-doable needs_
   }
 })
 
-test("allows the 2nd nudge in one turn (cap 1) and never nudges a worker session", async () => {
+test("repeats stop-finish up to the send-back cap in one turn and never nudges a worker session", async () => {
   await decide(ev({ event: "prompt", prompt: "go" }))
   const reply = "Now the template sync. First I'll check what the interrupted call left in the local clone."
-  const d = await stop(reply)
-  expect(d.outcome).toBe("deny")
-  expect(d.ruleId).toBe("stop-finish")
+  for (let i = 0; i < SENDBACK_CAP; i++) {
+    const d = await stop(reply)
+    expect(d.outcome).toBe("deny")
+    expect(d.ruleId).toBe("stop-finish")
+  }
   expect((await stop(reply)).outcome).toBe("allow")
   expect((await stop(reply, { session: "w1", parentSession: "s1" })).outcome).toBe("allow")
 })
@@ -432,14 +434,14 @@ test("catches prose waits for GitHub Actions deployment/PR approvals via self_do
   }
 })
 
-// Rule (Alex 2026-12-19): only a `done` workstream skips stop-finish. `blocked` is a label the agent sets itself,
-// so it must not hide a prose wait on an approval the agent can send through approve_command.
-test("a blocked workstream still runs stop-finish; done skips it; a pending question still allows the stop", async () => {
+// Rule (Alex 2026-12-20): only a wrap_up in this turn ends stop-finish. A workstream state the agent
+// sets itself (`blocked` or `done`) must not hide a prose wait on an approval it can send through approve_command.
+test("blocked and done workstreams still run stop-finish; a pending question still allows the stop", async () => {
   const reply =
     "Still waiting on you: approve `tf-production` on [run 48454545086](https://github.com/acme/infra/actions/runs/48454545086)."
   const cases: { state: "blocked" | "done"; question?: boolean; outcome: "allow" | "deny" }[] = [
     { state: "blocked", outcome: "deny" },
-    { state: "done", outcome: "allow" },
+    { state: "done", outcome: "deny" },
     { state: "blocked", question: true, outcome: "allow" },
   ]
   for (let i = 0; i < cases.length; i++) {
@@ -477,7 +479,7 @@ test("a blocked workstream still runs stop-finish; done skips it; a pending ques
   }
 })
 
-test("a done workstream skips stop-finish only in the turn it was updated; a new prompt runs it again", async () => {
+test("a done workstream does not skip stop-finish, in the same turn or on a new prompt", async () => {
   const session = "s-ws-done-old"
   const now = Date.now()
   await decide(ev({ event: "prompt", session, prompt: "first task", time: now }))
@@ -490,7 +492,8 @@ test("a done workstream skips stop-finish only in the turn it was updated; a new
     "Old objective",
   )
   const sameTurn = await stop("Next I will check the logs.", { session, time: now + 20 })
-  expect(sameTurn.outcome).toBe("allow")
+  expect(sameTurn.outcome).toBe("deny")
+  expect(sameTurn.ruleId).toBe("stop-finish")
 
   await decide(ev({ event: "prompt", session, prompt: "new task", time: now + 1000 }))
   const nextTurn = await stop("Next I will check the logs.", { session, time: now + 1010 })
@@ -503,13 +506,13 @@ test("resets stop-finish nudge budget after wake.delivered or question.answered 
   const now = Date.now()
   await decide(ev({ event: "prompt", session: s, prompt: "Ship it", time: now }))
 
-  // Burn the single FINISH_NUDGES (1) on an announced stop.
-  const first = await stop("Next I will run the deploy.", { session: s, time: now + 10 })
-  expect(first.outcome).toBe("deny")
-  expect(first.ruleId).toBe("stop-finish")
-  // 2nd stop in the same phase is capped -> allow (advise).
-  const capped = await stop("Next I will run the deploy.", { session: s, time: now + 20 })
-  expect(capped.outcome).toBe("allow")
+  // Burn the per-turn send-back cap on announced stops.
+  for (let i = 0; i < SENDBACK_CAP; i++) {
+    const d = await stop("Next I will run the deploy.", { session: s, time: now + 10 + i })
+    expect(d.outcome).toBe("deny")
+    expect(d.ruleId).toBe("stop-finish")
+  }
+  expect((await stop("Next I will run the deploy.", { session: s, time: now + 20 })).outcome).toBe("allow")
 
   // wake.delivered arrives with turn = null (matches deliver.ts) -> resets nudge budget.
   append(db, {
@@ -522,10 +525,12 @@ test("resets stop-finish nudge budget after wake.delivered or question.answered 
   expect(afterWake.outcome).toBe("deny")
   expect(afterWake.ruleId).toBe("stop-finish")
 
-  // The wake granted one nudge; the next stop is capped again.
-  expect((await stop("Next I will run the deploy.", { session: s, time: now + 41 })).outcome).toBe("allow")
-
-  // question.answered in the same turn also resets the nudge budget.
+  // Burn the rest of the budget; question.answered in the same turn also resets the nudge budget.
+  for (let i = 0; i < SENDBACK_CAP - 1; i++) {
+    const d = await stop("Next I will run the deploy.", { session: s, time: now + 41 + i })
+    expect(d.outcome).toBe("deny")
+  }
+  expect((await stop("Next I will run the deploy.", { session: s, time: now + 46 })).outcome).toBe("allow")
   append(db, { session_id: s, turn: 1, time: now + 50, event: "question.answered" })
   const afterAnswer = await stop("Next I will run the deploy.", { session: s, time: now + 60 })
   expect(afterAnswer.outcome).toBe("deny")

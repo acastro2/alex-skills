@@ -84,9 +84,11 @@ function linksCheck(env: Env, reply: string): Check | null {
   return { id: "stop-links", message: LINKS_MSG }
 }
 
-// stop-finish: classify why a root session is stopping and send back a specific nudge at most
-// FINISH_NUDGES (1) time per turn. A question-tool call, a done reply, or a true Alex-only blocker ends the turn.
-export const FINISH_NUDGES = 1
+// stop-finish: classify why a root session is stopping and send back a specific nudge until the
+// send-back cap is reached. A question-tool call, a chat-only done reply, a wrap_up this turn, or a
+// true Alex-only blocker ends the turn. Repeating the nudge keeps driving until wrap_up (which
+// refuses without live prod proof), not one nudge and then stop.
+export const FINISH_NUDGES = SENDBACK_CAP
 const FINISH_TIMEOUT_MS = 1800
 const FINISH_STATE_CHARS = 1500
 const FINISH_MAX_STATE_CHARS = 2500
@@ -263,19 +265,6 @@ function hasPendingQuestionOrApproval(db: Database, session: string, turn: numbe
   )
 }
 
-// A workstream closed by an earlier turn must not silence stop-finish on a new prompt: skip only when the
-// session's newest workstream became `done` during this turn (its updated_at is at or after the turn start).
-function workstreamClosed(db: Database, session: string, turnStart: number | null): boolean {
-  if (turnStart == null) return false
-  const row = q1<{ state: string | null; updated_at: number | null }>(
-    db,
-    "select state, updated_at from workstreams where owner_session_id = ? order by updated_at desc, id desc limit 1",
-    session,
-  )
-  const st = (row?.state ?? "").trim().toLowerCase()
-  return st === "done" && (row?.updated_at ?? 0) >= turnStart
-}
-
 async function finishCheck(c: StopCtx): Promise<Check | null> {
   if (hasPendingQuestionOrApproval(c.env.db, c.env.ev.session, c.env.turn)) {
     c.data.finish_pending_input = true
@@ -344,13 +333,6 @@ async function finishCheck(c: StopCtx): Promise<Check | null> {
       return null
     }
     if (!hasRealWorkThisTurn(c.env.db, c.env.ev.session, c.env.turn, c.turn)) return null
-    const nudged = q1(
-      c.env.db,
-      "select 1 as x from journal where session_id = ? and turn = ? and event in ('stop.sendback', 'stop') and json_extract(data_json, '$.wrapup_nudge') = 1 limit 1",
-      c.env.ev.session,
-      c.env.turn,
-    )
-    if (nudged) return null
     c.data.wrapup_nudge = true
     return { id: "stop-finish", message: WRAPUP_NUDGE_MSG, data: { wrapup_nudge: true } }
   }
@@ -418,10 +400,7 @@ export const STOP_CHECKS: StopCheck[] = [
   single(
     "stop-finish",
     (c) => finishCheck(c),
-    (c) =>
-      !c.worker &&
-      !wrappedThisTurn(c.env.db, c.env.ev.session, c.env.turn) &&
-      !workstreamClosed(c.env.db, c.env.ev.session, c.turn.startedAt),
+    (c) => !c.worker && !wrappedThisTurn(c.env.db, c.env.ev.session, c.env.turn),
   ),
 ]
 

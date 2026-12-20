@@ -1,16 +1,16 @@
 # HANDOFF: harness
 
-Updated: 2026-12-20, `stop-finish-after-wrapup` (done workstream skip is turn-scoped)
+Updated: 2026-12-20, `stop-finish-after-wrapup` (drive to wrap_up until the send-back cap)
 
-## 2026-12-20: `stop-finish` re-arms on a new prompt after a done workstream (`stop-finish-after-wrapup`)
+## 2026-12-20: `stop-finish` drives to `wrap_up` until the send-back cap (`stop-finish-after-wrapup`)
 
-- **Why:** `stop-finish` checked `workstreamClosed` with no turn limit, and `wrap_up` sets owned workstreams to `done`. After one wrap-up in a chat, every later prompt had `stop-finish` skipped, so the agent could stop early with no nudge. Ledger proof: 211 of 213 root stops with no finish classification in 2 days had a newest workstream in `done`; skipped/total root stops Dec 20 was 72/82.
+- **Why:** two gaps let an agent stop before prod. First, `stop-finish` checked `workstreamClosed` with no turn limit, and `wrap_up` sets owned workstreams to `done`, so after one wrap-up every later prompt skipped the rule (ledger: 211 of 213 root stops with no finish classification in 2 days had a newest workstream in `done`; skipped/total root stops Dec 20 was 72/82). Second, the rule sent back at most once per turn (`FINISH_NUDGES = 1`) and one-shot the `wrapup_nudge`, so a second done/announced stop went through without `wrap_up`. Alex 2026-12-20: the harness must not stop until the work is driven all the way to prod, constantly.
 - **What changed:**
-  - `harness/src/policies/stop.ts`: `workstreamClosed(db, session, turnStart)` skips only when the latest owned workstream state is `done` and its `updated_at` is at or after the current turn start (`c.turn.startedAt`). A done workstream from an earlier turn no longer silences a new prompt; the same-turn skip is unchanged.
-  - `harness/tests/smart-stop.test.ts`: regression test that a done workstream skips stop-finish in its own turn but a new prompt denies an `announced` stop again.
-  - `harness/README.md`, `docs/specs/harness-safety.md`: `stop-finish` skip description now says done-in-this-turn.
-- **Check:** `cd harness && bun test tests/smart-stop.test.ts tests/stop-worker.test.ts tests/wrap-up.test.ts`.
-- **Do not:** remove `wrappedThisTurn`; keep the same-turn `done` skip covered by the existing `blocked`/`done` test.
+  - `harness/src/policies/stop.ts`: removed `workstreamClosed` from the `stop-finish` check (only `!worker && !wrappedThisTurn` skips; a workstream state the agent sets itself, `blocked` or `done`, never skips). `FINISH_NUDGES = SENDBACK_CAP` (5). Removed the once-per-turn `wrapup_nudge` guard, so a done-stop with real work and no `session.wrapup` keeps sending back until `wrap_up` succeeds or the per-phase cap is reached. A chat-only done, a pending question/approval, a live tracked worker, or a true Alex-only blocker still allow the stop.
+  - `harness/tests/smart-stop.test.ts`, `harness/tests/wrap-up.test.ts`: repeat-until-cap tests, a new prompt re-arms after resetting, and blocked/done workstreams both deny while a pending question allows.
+  - `harness/README.md`, `docs/specs/harness-safety.md`: `stop-finish` repeat count and skip rule updated.
+- **Check:** `cd harness && bun test tests/smart-stop.test.ts tests/stop-worker.test.ts tests/wrap-up.test.ts`; also `tests/approval-gates.test.ts tests/merge-ci-gate.test.ts tests/deploy-auto.test.ts tests/auto-merge.test.ts`.
+- **Do not:** skip `stop-finish` on agent-set workstream states, or restore the one-nudge cap; `wrap_up` is the only prod gate the stop rule trusts.
 
 ## 2026-12-19: Later fixes (`later-fixes`)
 
