@@ -9,6 +9,7 @@ import { ulid } from "../src/ledger/ulid.ts"
 import { TOOLS } from "../src/mcp/agent.ts"
 import { query } from "../src/mcp/query.ts"
 import { objectiveLine } from "../src/policies/objective.ts"
+import { SENDBACK_CAP } from "../src/policies/stop.ts"
 import type { HarnessEvent } from "../src/types.ts"
 
 const WRAPUP_NUDGE_MSG =
@@ -303,8 +304,17 @@ test("after wrap_up, wait_own/announced stops are allowed, focus/stale/objective
   expect(nudged).toBe(true)
 })
 
-test("done-stop with real work and no wrap_up sends back once per turn; second done-stop is allowed; chat-only done-stop is allowed", async () => {
+test("done-stop with real work and no wrap_up keeps sending back to wrap_up until the cap; chat-only done-stop is allowed", async () => {
   const now = Date.now()
+  const untilCap = async (session: string, reply: string) => {
+    for (let i = 0; i < SENDBACK_CAP; i++) {
+      const d = await decide(ev({ event: "stop", session, reply, time: now + 20 + i }))
+      expect(d.outcome).toBe("deny")
+      expect(d.ruleId).toBe("stop-finish")
+      expect(d.message).toBe(WRAPUP_NUDGE_MSG)
+    }
+    expect((await decide(ev({ event: "stop", session, reply, time: now + 30 }))).outcome).toBe("allow")
+  }
 
   // 1. Shell push real work
   await decide(ev({ event: "prompt", session: "s_shell", prompt: "push the fix", time: now }))
@@ -317,28 +327,17 @@ test("done-stop with real work and no wrap_up sends back once per turn; second d
       time: now + 10,
     }),
   )
-  const first = await decide(ev({ event: "stop", session: "s_shell", reply: "Pushed the fix to feat-wrap-up.", time: now + 20 }))
-  expect(first.outcome).toBe("deny")
-  expect(first.ruleId).toBe("stop-finish")
-  expect(first.message).toBe(WRAPUP_NUDGE_MSG)
-
-  const second = await decide(ev({ event: "stop", session: "s_shell", reply: "Pushed the fix to feat-wrap-up.", time: now + 30 }))
-  expect(second.outcome).toBe("allow")
+  await untilCap("s_shell", "Pushed the fix to feat-wrap-up.")
 
   // 2. Worker spawned this turn
   await decide(ev({ event: "prompt", session: "s_worker_parent", prompt: "delegate", time: now }))
   db.query("insert into workers(id, parent_session_id) values(?, ?)").run(ulid(now + 5), "s_worker_parent")
-  const wFirst = await decide(ev({ event: "stop", session: "s_worker_parent", reply: "All set.", time: now + 20 }))
-  expect(wFirst.outcome).toBe("deny")
-  expect(wFirst.message).toBe(WRAPUP_NUDGE_MSG)
-  expect((await decide(ev({ event: "stop", session: "s_worker_parent", reply: "All set.", time: now + 30 }))).outcome).toBe("allow")
+  await untilCap("s_worker_parent", "All set.")
 
   // 3. Bundle recorded this turn
   await decide(ev({ event: "prompt", session: "s_bundle", prompt: "verify", time: now }))
   append(db, { session_id: "s_bundle", event: "bundle", outcome: "green", data: { bundleId: ulid(now + 5), verdict: "green" }, time: now + 5 })
-  const bFirst = await decide(ev({ event: "stop", session: "s_bundle", reply: "Verified green.", time: now + 20 }))
-  expect(bFirst.outcome).toBe("deny")
-  expect(bFirst.message).toBe(WRAPUP_NUDGE_MSG)
+  await untilCap("s_bundle", "Verified green.")
 
   // 4. approve_command tool.after this turn
   await decide(ev({ event: "prompt", session: "s_approve", prompt: "merge", time: now }))
@@ -351,9 +350,7 @@ test("done-stop with real work and no wrap_up sends back once per turn; second d
       time: now + 10,
     }),
   )
-  const aFirst = await decide(ev({ event: "stop", session: "s_approve", reply: "PR #10 merged.", time: now + 20 }))
-  expect(aFirst.outcome).toBe("deny")
-  expect(aFirst.message).toBe(WRAPUP_NUDGE_MSG)
+  await untilCap("s_approve", "PR #10 merged.")
 
   // 5. Chat-only turn (no real work): done-stop allowed immediately
   await decide(ev({ event: "prompt", session: "s_chat", prompt: "what does wrap_up do?", time: now }))
