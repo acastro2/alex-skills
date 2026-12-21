@@ -404,7 +404,7 @@ flowchart LR
 ```
 
 - Local code: `harness/src/sync/protocol.ts`, `harness/src/sync/config.ts`, `harness/src/sync/client.ts`, `harness/src/sync/history.ts`, `harness/src/sync/export.ts`, migration `harness/src/ledger/migrations/020_sync.sql`, CLI `harness/src/cli.ts`, job in `harness/src/jobs/jobs.ts`.
-- Cloud code: `harness/cloud/src/index.ts`, `harness/cloud/src/ledger-do.ts`, `harness/cloud/src/archive.ts`, `harness/cloud/src/auth.ts`, `harness/cloud/wrangler.jsonc`, probe `harness/cloud/scripts/probe.ts`.
+- Cloud code: `harness/cloud/src/index.ts`, `harness/cloud/src/ledger-do.ts`, `harness/cloud/src/archive.ts`, `harness/cloud/src/auth.ts`, `harness/cloud/cloudflare.config.ts`, probe `harness/cloud/scripts/probe.ts`.
 - Commands: `harness sync`, `harness sync status`, `harness sync export --out FILE`, `harness sync setup --endpoint URL [--ledger NAME] [--machine NAME]` (token on stdin), `harness history [--limit N] [--machine ID] [--event NAME] [--before MS] [--json]`.
 - `harness history` and `harness sync export` use a read token from `HARNESS_READ_TOKEN` or `~/.config/harness/read-token` (`0600`); they never use the machine write token.
 - The `sync` job runs every minute through `harness serve` and skips when no config exists. `prune` can delete local journal rows because the outbox keeps an unsynced copy.
@@ -414,7 +414,7 @@ flowchart LR
 - Legacy manifests with the old 3-segment key `journal/<stream_id>/<first>-<last>.jsonl` rehydrate into the DO on each ingest (at most 20 per ingest, before archive). The R2 object is deleted only after the compact commit; a missing object keeps the manifest and records `archive_error`. `status` shows `legacy_batches_pending`.
 - `history` reads hot rows with one indexed query and reads cold R2 objects only when needed, at most 20 newest manifests per request. `GET /v1/ledgers/:ledger/export` exports full journal rows or state rows with paging cursors.
 - `harness sync export` pages every stream and all state into one JSONL file and checks each stream chain across pages.
-- Deploy only from `harness/cloud`: `wrangler deploy`; set secrets `SYNC_TOKENS` and `READ_TOKENS` with `wrangler secret put`. Create the archive bucket with `wrangler r2 bucket create harness-sync-archive`.
+- Deploy only from `harness/cloud`: `cf deploy`; set secrets `SYNC_TOKENS` and `READ_TOKENS` with `cf workers secrets update SYNC_TOKENS --worker harness-sync` and `cf workers secrets update READ_TOKENS --worker harness-sync`. Create the archive bucket with `cf r2 buckets create --name harness-sync-archive`.
 - Live Worker: `https://harness-sync.alexandre-castro.workers.dev`.
 - Spec: `docs/specs/harness-cloud-sync.md`. Test: `cd harness && bun test tests/sync.test.ts`. Local proof: `cd harness && bun cloud/scripts/probe.ts`.
 

@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { checkChain } from "../../src/sync/export.ts"
@@ -57,33 +57,43 @@ function tail(text: string, lines = 40): string {
   return text.split("\n").slice(-lines).join("\n")
 }
 
-function wranglerCommand(): string {
-  return process.env.WRANGLER_BIN || "wrangler"
+function cfCommand(): string {
+  return process.env.CF_BIN || "cf"
+}
+
+function stageWorkerDir(runDir: string, srcDir: string, archiveMax: string): void {
+  mkdirSync(runDir, { recursive: true })
+  for (const file of ["package.json", "cloudflare.config.ts", "vite.config.ts"]) {
+    copyFileSync(join(cloudDir, file), join(runDir, file))
+  }
+  const nodeModules = join(cloudDir, "node_modules")
+  if (!existsSync(nodeModules)) {
+    throw new Error(`missing ${nodeModules}; run \`cd harness/cloud && bun install\` first`)
+  }
+  symlinkSync(nodeModules, join(runDir, "node_modules"), "dir")
+  symlinkSync(srcDir, join(runDir, "src"), "dir")
+  const devVars = [
+    `SYNC_TOKENS=${syncTokens}`,
+    `READ_TOKENS=${readTokens}`,
+    `ARCHIVE_MAX_ROWS=${archiveMax}`,
+    "",
+  ].join("\n")
+  writeFileSync(join(runDir, ".dev.vars"), devVars, "utf8")
 }
 
 async function startWorker(cwd: string, persistDir: string, archiveMax: string, label: string): Promise<ChildProcess> {
   const args = [
     "dev",
-    "--local",
-    "--ip",
+    "--",
+    "--host",
     "127.0.0.1",
     "--port",
     String(PORT),
-    "--inspector-port",
-    "9237",
-    "--persist-to",
-    persistDir,
-    "--var",
-    `SYNC_TOKENS:${syncTokens}`,
-    "--var",
-    `READ_TOKENS:${readTokens}`,
-    "--var",
-    `ARCHIVE_MAX_ROWS:${archiveMax}`,
-    "--show-interactive-dev-session=false",
+    "--strictPort",
   ]
-  const proc = spawn(wranglerCommand(), args, {
+  const proc = spawn(cfCommand(), args, {
     cwd,
-    env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false", NO_COLOR: "1" },
+    env: { ...process.env, CI: "1", CF_PERSIST_TO: persistDir, ARCHIVE_MAX_ROWS: archiveMax, NO_COLOR: "1" },
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
   })
@@ -104,14 +114,14 @@ async function startWorker(cwd: string, persistDir: string, archiveMax: string, 
   })
   const deadline = Date.now() + 60_000
   for (;;) {
-    if (exited) throw new Error(`${label} wrangler dev exited before it was ready (${exitInfo}):\n${tail(log)}`)
+    if (exited) throw new Error(`${label} cf dev exited before it was ready (${exitInfo}):\n${tail(log)}`)
     try {
       const res = await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(1000) })
       if (res.ok) return proc
     } catch {}
     if (Date.now() > deadline) {
       await stopWorker(proc)
-      throw new Error(`${label} wrangler dev did not become ready in 60s:\n${tail(log)}`)
+      throw new Error(`${label} cf dev did not become ready in 60s:\n${tail(log)}`)
     }
     await sleep(200)
   }
@@ -324,13 +334,15 @@ async function main(): Promise<void> {
     const tar = spawnSync("tar", ["-x", "-C", legacyRoot], { input: archive.stdout, maxBuffer: 64 * 1024 * 1024 })
     if (tar.error) throw new Error(`phase A tar extract failed: ${tar.error.message}`)
     if (tar.status !== 0) throw new Error(`phase A tar extract failed: ${tar.stderr?.toString()}`)
-    const legacyCloudDir = join(legacyRoot, "harness", "cloud")
-    if (!existsSync(join(legacyCloudDir, "wrangler.jsonc"))) {
-      throw new Error("phase A could not find origin/main harness/cloud/wrangler.jsonc")
+    const legacySrcDir = join(legacyRoot, "harness", "cloud", "src")
+    if (!existsSync(join(legacySrcDir, "index.ts"))) {
+      throw new Error("phase A could not find origin/main harness/cloud/src/index.ts")
     }
+    const phaseADir = join(tempRoot, "phase-a")
+    stageWorkerDir(phaseADir, legacySrcDir, "500000")
 
     console.log("phase A: starting origin/main worker")
-    worker = await startWorker(legacyCloudDir, persistDir, "500000", "phase A")
+    worker = await startWorker(phaseADir, persistDir, "500000", "phase A")
 
     const rows1to6: ProbeRow[] = []
     for (let seq = 1; seq <= 6; seq++) rows1to6.push(makeNextRow(seq))
@@ -343,8 +355,11 @@ async function main(): Promise<void> {
     worker = null
     console.log("phase A: seeded 3 legacy manifests")
 
+    const phaseBDir = join(tempRoot, "phase-b")
+    stageWorkerDir(phaseBDir, join(cloudDir, "src"), String(ARCHIVE_MAX_ROWS))
+
     console.log("phase B: starting worktree worker")
-    worker = await startWorker(cloudDir, persistDir, String(ARCHIVE_MAX_ROWS), "phase B")
+    worker = await startWorker(phaseBDir, persistDir, String(ARCHIVE_MAX_ROWS), "phase B")
 
     const rows7to10 = [7, 8, 9, 10].map((seq) => makeNextRow(seq))
     const ingestFirst = await ingest(rows7to10, "phase B first batch")
