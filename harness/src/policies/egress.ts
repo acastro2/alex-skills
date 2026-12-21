@@ -7,7 +7,16 @@ import type { Env, Out } from "./util.ts"
 
 const RULE = "egress"
 
-const ALLOW = ["github.com", "api.github.com", "*.atlassian.net", "*.myqlocal.com", "opencode.ai", "*.opencode.ai", "context7.com", "*.context7.com"]
+const ALLOW = [
+  "github.com",
+  "api.github.com",
+  "*.atlassian.net",
+  "*.myqlocal.com",
+  "opencode.ai",
+  "*.opencode.ai",
+  "context7.com",
+  "*.context7.com",
+]
 const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|::1|\[::1\]|0\.0\.0\.0|.*\.localhost)$/
 
 const NET = new Set(["curl", "wget", "http", "https", "httpie", "xh", "nc", "ncat", "netcat", "scp", "rsync"])
@@ -26,14 +35,19 @@ const ENV_SECRET = /\$\{?\w*(TOKEN|SECRET|PASSW(?:OR)?D|CREDENTIAL|KEY)\w*/
 const AUTH_HEADER = /\bauthorization["']?\s*[:=]/i
 const BEARER_TOKEN = /\bBearer\s+(?:\$\{?\w+|\S{16,})/i
 const PEM_HEADER = /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/
-const DOTFILE_DATA = /(?:--(?:data(?:-binary|-raw|-ascii|-urlencode)?|form|post-file)|-d|-F)\s*=?\s*["']?(?:\w+=)?@(?:\S*\/)?\.[A-Za-z_][\w.-]*|(?:--upload-file|-T)\s*=?\s*["']?(?:\S*\/)?\.[A-Za-z_][\w.-]*/
-const TOKEN_PREFIX = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abp]-[\w-]{10,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})/
+const DOTFILE_DATA =
+  /(?:--(?:data(?:-binary|-raw|-ascii|-urlencode)?|form|post-file)|-d|-F)\s*=?\s*["']?(?:\w+=)?@(?:\S*\/)?\.[A-Za-z_][\w.-]*|(?:--upload-file|-T)\s*=?\s*["']?(?:\S*\/)?\.[A-Za-z_][\w.-]*/
+const TOKEN_PREFIX =
+  /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abp]-[\w-]{10,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})/
 const ASSIGNED_SECRET =
   /\b[A-Z0-9_]*(?:TOKEN|SECRET|PASSW(?:OR)?D|CREDENTIAL|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY)\b["']?\s*[:=]\s*["']?([A-Za-z0-9/+._-]{16,})["']?/gi
 const UUID_OR_SHA = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{40})$/i
 const PUBLIC_TLD =
   "(?:com|org|net|io|dev|app|ai|co|gov|edu|mil|info|biz|me|us|uk|ca|de|fr|jp|br|au|in|eu|cloud|tools|site|xyz|tech|gg|sh|ly|to|cc|tv|pro|run|so|page|link|live|online|store|work|systems|services|network|digital|solutions|example|test|arpa)"
-const BARE_HOST = new RegExp(`^(?:localhost|(?:\\d{1,3}\\.){3}\\d{1,3}|[\\w-]+(?:\\.[\\w-]+)*\\.${PUBLIC_TLD})(?::\\d+)?(?:/|$)`, "i")
+const BARE_HOST = new RegExp(
+  `^(?:localhost|(?:\\d{1,3}\\.){3}\\d{1,3}|[\\w-]+(?:\\.[\\w-]+)*\\.${PUBLIC_TLD})(?::\\d+)?(?:/|$)`,
+  "i",
+)
 
 function hasAssignedSecret(text: string): boolean {
   for (const m of text.matchAll(ASSIGNED_SECRET)) {
@@ -64,7 +78,10 @@ export function secretKinds(text: string): string[] {
 function allowed(host: string): boolean {
   const h = host.toLowerCase()
   if (LOOPBACK.test(h)) return true
-  const extra = (process.env.HARNESS_EGRESS_ALLOW ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
+  const extra = (process.env.HARNESS_EGRESS_ALLOW ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
   return [...ALLOW, ...extra].some((a) => (a.startsWith("*.") ? h.endsWith(a.slice(1)) : h === a))
 }
 

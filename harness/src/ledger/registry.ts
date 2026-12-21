@@ -107,10 +107,13 @@ export function seed(db: Database, rules: Rule[] = RULES): void {
 // Only apply() calls this: a changed live mode needs his tap (D71). Returns the ids it changed.
 export function raiseDefaults(db: Database, rules: Rule[] = RULES): string[] {
   const now = Date.now()
-  const raise = db.query("update rules set mode = ?, default_mode = ?, updated_at = ? where id = ? and mode = default_mode and default_mode != ?")
+  const raise = db.query(
+    "update rules set mode = ?, default_mode = ?, updated_at = ? where id = ? and mode = default_mode and default_mode != ?",
+  )
   const changed: string[] = []
   db.transaction(() => {
-    for (const r of rules) if (raise.run(r.default_mode, r.default_mode, now, r.id, r.default_mode).changes === 1) changed.push(r.id)
+    for (const r of rules)
+      if (raise.run(r.default_mode, r.default_mode, now, r.id, r.default_mode).changes === 1) changed.push(r.id)
   }).immediate()
   return changed
 }
@@ -122,7 +125,14 @@ function isDisabledByEnv(id: string): boolean {
   const raw = process.env.HARNESS_DISABLE ?? ""
   if (raw !== disableEnv) {
     disableEnv = raw
-    disableSet = new Set(raw ? raw.split(",").map((s) => s.trim()).filter(Boolean) : [])
+    disableSet = new Set(
+      raw
+        ? raw
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [],
+    )
   }
   return disableSet.size > 0 && disableSet.has(id)
 }
@@ -143,7 +153,9 @@ export function setMode(db: Database, id: string, to: Mode): void {
   known(id)
   // A rule that comes back on starts a fresh count, or one more wrong would flip it again (D28).
   const changed = db
-    .query("update rules set mode = ?, wrong_today = case when ? = 'enforce' then 0 else wrong_today end, updated_at = ? where id = ?")
+    .query(
+      "update rules set mode = ?, wrong_today = case when ? = 'enforce' then 0 else wrong_today end, updated_at = ? where id = ?",
+    )
     .run(to, to, Date.now(), id).changes
   if (changed !== 1) throw new Error(`rule not seeded: ${id}`)
 }

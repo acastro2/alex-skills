@@ -287,11 +287,14 @@ export function readWorkerSessionMetrics(
       tokens_cache_write: unknown
     } | null
     if (!row) return null
-    const nonNegInt = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0)
-    const ts = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.trunc(v) : null)
+    const nonNegInt = (v: unknown): number =>
+      typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0
+    const ts = (v: unknown): number | null =>
+      typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.trunc(v) : null
     const timeCreated = ts(row.time_created)
     const finishedAt = ts(row.time_idle) ?? ts(row.time_updated)
-    const durationMs = finishedAt != null && timeCreated != null && finishedAt >= timeCreated ? finishedAt - timeCreated : null
+    const durationMs =
+      finishedAt != null && timeCreated != null && finishedAt >= timeCreated ? finishedAt - timeCreated : null
     const costUsd = typeof row.cost === "number" && Number.isFinite(row.cost) ? roundUsd(row.cost) : null
     const tokensJson = JSON.stringify({
       input: nonNegInt(row.tokens_input),

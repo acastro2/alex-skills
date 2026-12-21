@@ -26,7 +26,8 @@ export const allow = (extra: Partial<Out> = {}): Out => ({ decision: { outcome: 
 export function hit(env: Env, ruleId: string, message: string, data?: Record<string, unknown>): Out | null {
   const m = mode(env.db, ruleId)
   if (m === "off") return null
-  if (m === "advise") return { decision: { outcome: "allow", ruleId }, ruleId, outcome: "advise", reason: message, data }
+  if (m === "advise")
+    return { decision: { outcome: "allow", ruleId }, ruleId, outcome: "advise", reason: message, data }
   return { decision: { outcome: "deny", message, ruleId }, ruleId, reason: message, data }
 }
 
@@ -61,13 +62,15 @@ export function toolData(ev: HarnessEvent): Record<string, any> {
   if (ev.toolName === "shell") {
     d.arg = shortArg(String(i.command ?? ""), 600)
     if (i.run_in_background === true) d.run_in_background = true
-  }
-  else if (typeof i.path === "string") {
+  } else if (typeof i.path === "string") {
     d.path = i.path
     d.arg = i.path
   } else d.arg = shortArg(JSON.stringify(i) ?? "", 160)
   if (Array.isArray(i.todos)) {
-    d.todos = i.todos.map((t: any) => ({ content: String(t?.content ?? t?.text ?? "").slice(0, 200), status: String(t?.status ?? "") }))
+    d.todos = i.todos.map((t: any) => ({
+      content: String(t?.content ?? t?.text ?? "").slice(0, 200),
+      status: String(t?.status ?? ""),
+    }))
   }
   if (ev.failed) d.failed = true
   return d

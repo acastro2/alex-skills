@@ -97,7 +97,11 @@ async function callJev(
       send({ jsonrpc: "2.0", id, method, params })
     })
   try {
-    await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "harness", version: "1" } })
+    await rpc("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "harness", version: "1" },
+    })
     send({ jsonrpc: "2.0", method: "notifications/initialized" })
     const tools = (await rpc("tools/list", {})).tools as { name: string }[]
     const tool = tools.find((t) => t.name === "ask_jev") ?? tools.find((t) => t.name.includes("ask_jev"))
@@ -109,9 +113,15 @@ async function callJev(
           ? { type: "choice", instructions: `Judging \`state\`: ${q.q}`, criteria: q.criteria }
           : { type: "noul", instructions: `Judging \`state\`: ${q.q}` }
     }
-    const res = await rpc("tools/call", { name: tool.name, arguments: { state: state.slice(0, maxState), questions: qs } })
+    const res = await rpc("tools/call", {
+      name: tool.name,
+      arguments: { state: state.slice(0, maxState), questions: qs },
+    })
     if (res.isError) throw new Error(String(res.content?.[0]?.text ?? "jev failed").slice(0, 200))
-    const answers = JSON.parse(res.content[0].text).answers as Record<string, { noul?: number; choice?: string; confidence?: number }>
+    const answers = JSON.parse(res.content[0].text).answers as Record<
+      string,
+      { noul?: number; choice?: string; confidence?: number }
+    >
     const out: Record<string, { value: number; choice?: string }> = {}
     for (const [id, q] of Object.entries(questions)) {
       const a = answers?.[id]
@@ -137,7 +147,8 @@ async function callJev(
 // Circuit breaker for latency-critical callers (opts.failFast). Each hook is a new process, so the state is a file:
 // its mtime is the time of the last Jev failure. While it is fresh, Jev is skipped and the fallbacks answer.
 const BREAKER_MS = 15_000
-const breakerFile = () => join(process.env.HARNESS_STATE_DIR ?? join(process.env.HOME || homedir(), ".local", "state", "harness"), "jev-down")
+const breakerFile = () =>
+  join(process.env.HARNESS_STATE_DIR ?? join(process.env.HOME || homedir(), ".local", "state", "harness"), "jev-down")
 const breakerOpen = (): boolean => {
   try {
     return Date.now() - statSync(breakerFile()).mtimeMs < BREAKER_MS
@@ -179,7 +190,9 @@ export async function judge(
     try {
       jev = await Promise.race([
         callJev(specs, summary, deadline, opts.maxState),
-        new Promise<never>((_, rej) => (timer = setTimeout(() => rej(new Error("jev timed out")), Math.max(1, deadline - Date.now())))),
+        new Promise<never>(
+          (_, rej) => (timer = setTimeout(() => rej(new Error("jev timed out")), Math.max(1, deadline - Date.now()))),
+        ),
       ])
       if (opts.failFast) clearBreaker()
     } catch {

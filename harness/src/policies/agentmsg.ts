@@ -27,7 +27,14 @@ const FORBIDDEN: [RegExp, string][] = [
 ]
 const refuse = (reason: string): SendMessageResult => ({ ok: false, status: "refused", reason })
 
-export type SendMessageResult = { ok: boolean; status: "sent" | "queued" | "failed" | "refused"; msg_id?: string; to?: string; via?: string; reason?: string }
+export type SendMessageResult = {
+  ok: boolean
+  status: "sent" | "queued" | "failed" | "refused"
+  msg_id?: string
+  to?: string
+  via?: string
+  reason?: string
+}
 
 export function forbiddenPhrase(text: string): string | null {
   for (const [re, label] of FORBIDDEN) if (re.test(text)) return label
@@ -117,7 +124,14 @@ export async function sendAgentMessage(
         event: "agent.message",
         outcome: "queued",
         reason: deliveryText,
-        data: { msg_id: msgId, from: sender, to: target.session, text: scrubbed, delivery_text: deliveryText, fallback_from: r.via },
+        data: {
+          msg_id: msgId,
+          from: sender,
+          to: target.session,
+          text: scrubbed,
+          delivery_text: deliveryText,
+          fallback_from: r.via,
+        },
       })
       return { ok: true, status: "queued", msg_id: msgId, to: target.session, via: r.via }
     }

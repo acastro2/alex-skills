@@ -97,7 +97,11 @@ function collectSideCounts(
     if (typeof job.id !== "number" && typeof job.id !== "string") {
       return { ok: false, reason: "invalid_job_id" }
     }
-    const logRes = safeRunGhRepo(repo, ["api", "--allow-escape-sequences", `repos/${repo}/actions/jobs/${job.id}/logs`], run)
+    const logRes = safeRunGhRepo(
+      repo,
+      ["api", "--allow-escape-sequences", `repos/${repo}/actions/jobs/${job.id}/logs`],
+      run,
+    )
     if (logRes.code !== 0) {
       return { ok: false, reason: "plan_log_unavailable" }
     }
@@ -167,10 +171,7 @@ export async function evaluateDeployAuto(db: Database, input: DeployAutoInput): 
       })
     }
 
-    const matched =
-      requestedEnvIds.length > 0
-        ? pendingEnvs.filter((e) => requestedEnvIds.includes(e.id))
-        : pendingEnvs
+    const matched = requestedEnvIds.length > 0 ? pendingEnvs.filter((e) => requestedEnvIds.includes(e.id)) : pendingEnvs
     if (matched.length === 0) return { decision: "skip", reason: "no_pending_envs" }
     if (requestedEnvIds.length > 0 && requestedEnvIds.some((id) => !matched.some((e) => e.id === id))) {
       return { decision: "skip", reason: "env_mismatch" }
@@ -225,7 +226,10 @@ export async function evaluateDeployAuto(db: Database, input: DeployAutoInput): 
     )
     if (devPlanJobs.length === 0) return { decision: "skip", reason: "dev_plan_missing" }
     if (prodPlanJobs.length === 0) return { decision: "skip", reason: "prod_plan_missing" }
-    if (!devPlanJobs.every((j) => j.conclusion === "success") || !prodPlanJobs.every((j) => j.conclusion === "success")) {
+    if (
+      !devPlanJobs.every((j) => j.conclusion === "success") ||
+      !prodPlanJobs.every((j) => j.conclusion === "success")
+    ) {
       return { decision: "skip", reason: "plan_job_not_success" }
     }
 

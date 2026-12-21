@@ -23,7 +23,9 @@ type Ctx = {
     synthetic: (input: { sessionID: string; text: string }) => Promise<unknown>
   }
   event: {
-    subscribe: (options?: { signal?: AbortSignal }) => AsyncIterable<{ type?: string; location?: { directory?: string }; data?: any }>
+    subscribe: (options?: {
+      signal?: AbortSignal
+    }) => AsyncIterable<{ type?: string; location?: { directory?: string }; data?: any }>
   }
 }
 
@@ -158,7 +160,11 @@ export default {
       }
     }
 
-    async function ask(name: EventName, data: Record<string, unknown>, extra: Partial<HarnessEvent> = {}): Promise<Decision> {
+    async function ask(
+      name: EventName,
+      data: Record<string, unknown>,
+      extra: Partial<HarnessEvent> = {},
+    ): Promise<Decision> {
       await syncCurrent()
       const sessionID = String(data.sessionID ?? "")
       const meta = await sessionMeta(sessionID)
@@ -235,7 +241,9 @@ export default {
 
     await ctx.permission.hook("evaluate", async (e: any) => {
       if (argsHidden(e.action)) return
-      const strs: string[] = (Array.isArray(e.resources) ? e.resources : []).filter((r: unknown) => typeof r === "string")
+      const strs: string[] = (Array.isArray(e.resources) ? e.resources : []).filter(
+        (r: unknown) => typeof r === "string",
+      )
       const shell = e.action === "shell"
       if (shell && coveredByRaw(String(e.sessionID ?? ""), strs, e.id ? String(e.id) : undefined)) return
       // Every resource is checked, never only the first. For a shell call the joined text is checked too.
@@ -302,7 +310,10 @@ export default {
       if (isPatchTool(e.tool)) return guardRawPatch(e)
       if (!argsHidden(e.tool)) return
       const input = e.input && typeof e.input === "object" ? e.input : {}
-      if (e.tool.startsWith("harness_") && (input.session === undefined || input.session === null || input.session === "")) {
+      if (
+        e.tool.startsWith("harness_") &&
+        (input.session === undefined || input.session === null || input.session === "")
+      ) {
         input.session = e.sessionID // fill when omitted; never overwrite a caller-supplied session so guardMcp denies mismatches
         e.input = input
       }

@@ -54,7 +54,14 @@ let scratchCache: { key: string; roots: string[] } | null = null
 function scratchRoots(home: string): string[] {
   const key = `${home}\0${process.env.TMPDIR ?? ""}\0${process.env.HARNESS_SCRATCH_ROOTS ?? ""}`
   if (scratchCache?.key === key) return scratchCache.roots
-  const given = (process.env.HARNESS_SCRATCH_ROOTS?.split(":") ?? [tmpdir(), "/tmp", process.env.TMPDIR, `${home}/.agents/skill-workspace`]).filter(Boolean) as string[]
+  const given = (
+    process.env.HARNESS_SCRATCH_ROOTS?.split(":") ?? [
+      tmpdir(),
+      "/tmp",
+      process.env.TMPDIR,
+      `${home}/.agents/skill-workspace`,
+    ]
+  ).filter(Boolean) as string[]
   // macOS: tmpdir() is /var/folders/..., but git reports /private/var/...; match both forms.
   const roots = given.flatMap((r) => {
     try {
@@ -73,7 +80,11 @@ function scratchRoots(home: string): string[] {
 function scratch(dir: string): boolean {
   const home = process.env.HOME ?? ""
   // Claude Code's own folders: its scratchpad under /tmp/claude-<uid>/ and its memory under ~/.claude/projects/.
-  if (/^\/tmp\/claude-\d+(\/|$)/.test(dir) || (home && (dir === `${home}/.claude/projects` || dir.startsWith(`${home}/.claude/projects/`)))) return true
+  if (
+    /^\/tmp\/claude-\d+(\/|$)/.test(dir) ||
+    (home && (dir === `${home}/.claude/projects` || dir.startsWith(`${home}/.claude/projects/`)))
+  )
+    return true
   return scratchRoots(home).some((r) => dir === r || dir.startsWith(r.endsWith("/") ? r : `${r}/`))
 }
 
@@ -90,7 +101,10 @@ function inMainCheckout(dir: string): boolean {
   }
   if (scratch(cur)) return false
   if (process.env.GIT_DIR || process.env.GIT_WORK_TREE) {
-    const r = git(["rev-parse", "--path-format=absolute", "--is-inside-work-tree", "--git-dir", "--git-common-dir"], cur)
+    const r = git(
+      ["rev-parse", "--path-format=absolute", "--is-inside-work-tree", "--git-dir", "--git-common-dir"],
+      cur,
+    )
     const [inside, gitDir, common] = r.out.split("\n")
     return r.ok && inside === "true" && !!gitDir && gitDir === common
   }
@@ -186,7 +200,12 @@ const under = (p: string, root: string) => p === root || p.startsWith(root + sep
 // A worktree made by hand under ~/.worktrees/ is recorded on the first write in it. Returns its new id.
 function lazyRegister(env: Env, dir: string | null): string | null {
   if (!dir || !under(resolve(dir), worktreesRoot())) return null
-  const known = q1(env.db, "select 1 as x from worktrees where substr(?, 1, length(path) + 1) = path || '/' or path = ?", dir, dir)
+  const known = q1(
+    env.db,
+    "select 1 as x from worktrees where substr(?, 1, length(path) + 1) = path || '/' or path = ?",
+    dir,
+    dir,
+  )
   if (known) return null
   const top = git(["rev-parse", "--show-toplevel"], dir)
   if (!top.ok || !top.out || !under(top.out, worktreesRoot())) return null
@@ -210,7 +229,11 @@ export function guardWorktree(env: Env): Out | null {
   const extra = registered ? { data: { worktreeRegistered: registered } } : {}
 
   if (mode(db, "main-checkout-write") === "off") return registered ? allow(extra) : null
-  const hitDir = isShell ? gitWriteDirs(String(i.command ?? ""), target).find(inMainCheckout) : dir && inMainCheckout(dir) ? dir : undefined
+  const hitDir = isShell
+    ? gitWriteDirs(String(i.command ?? ""), target).find(inMainCheckout)
+    : dir && inMainCheckout(dir)
+      ? dir
+      : undefined
   if (hitDir) {
     const o = hit(env, "main-checkout-write", MESSAGE, { dir: hitDir, ...(extra.data ?? {}) })
     if (o) return o

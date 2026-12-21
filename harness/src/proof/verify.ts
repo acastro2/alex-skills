@@ -1,6 +1,18 @@
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs"
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, relative } from "node:path"
 import { append, upsertSession } from "../ledger/journal.ts"
@@ -71,11 +83,14 @@ const isTrivial = (cmd: string): boolean => {
   return P.commands.every(isTrivialSimple)
 }
 
-const RUNNER_CONFIG = /^(?:package\.json|bunfig\.toml|Makefile|pytest\.ini|pyproject\.toml|(?:vitest|jest)\.config\..+)$/
+const RUNNER_CONFIG =
+  /^(?:package\.json|bunfig\.toml|Makefile|pytest\.ini|pyproject\.toml|(?:vitest|jest)\.config\..+)$/
 
 function changedRunnerConfigs(cwd: string, base: string, head: string): string[] {
   const out: string[] = []
-  for (const line of lines(gitOk(cwd, "-c", "core.quotepath=false", "diff", "--raw", "--no-renames", `${base}..${head}`))) {
+  for (const line of lines(
+    gitOk(cwd, "-c", "core.quotepath=false", "diff", "--raw", "--no-renames", `${base}..${head}`),
+  )) {
     const m = /^:(\d+)\s+(\d+)\s+\S+\s+\S+\s+\S+\t(.+)$/.exec(line)
     if (!m) continue
     const [, oldMode, newMode, file] = m
@@ -92,7 +107,10 @@ const ANSI = /\x1b\[[0-9;]*[a-zA-Z]/g
 // failure rather than a code or assertion failure; returns null for real failures.
 export function classifyInfra(tailRaw: string): string | null {
   const tail = tailRaw.replace(ANSI, "")
-  let m = /(?:^|\n)(?:\/(?:usr\/)?bin\/)?(?:sh|dash):\s*(?:\d+:\s*)?([^\n:]+):\s*(?:not found|Too many levels of symbolic links)\b/.exec(tail)
+  let m =
+    /(?:^|\n)(?:\/(?:usr\/)?bin\/)?(?:sh|dash):\s*(?:\d+:\s*)?([^\n:]+):\s*(?:not found|Too many levels of symbolic links)\b/.exec(
+      tail,
+    )
   if (m) return m[1]!.trim()
   m = /(?:^|\n)(?:\/(?:usr\/)?bin\/)?(?:bash|zsh):\s*(?:line \d+:\s*)?([^\n:]+):\s*command not found\b/.exec(tail)
   if (m) return m[1]!.trim()
@@ -103,7 +121,9 @@ export function classifyInfra(tailRaw: string): string | null {
   m = /mise ERROR No version is set for shim:\s*([^\s.]+)/.exec(tail)
   if (m) return m[1]!.trim()
   if (/To get access to the TypeScript compiler,\s*tsc\b/.test(tail)) return "tsc"
-  m = /(?:^|\n)(?:E\s+)?(?:ModuleNotFoundError:\s*|[^\n]*python[^\n]*:\s*)No module named ['"]?([^\s'"]+)['"]?/.exec(tail)
+  m = /(?:^|\n)(?:E\s+)?(?:ModuleNotFoundError:\s*|[^\n]*python[^\n]*:\s*)No module named ['"]?([^\s'"]+)['"]?/.exec(
+    tail,
+  )
   if (m) return m[1]!.trim()
   m = /Cannot find package ['"]([^'"]+)['"]/.exec(tail)
   if (m) return m[1]!.trim()
@@ -128,7 +148,9 @@ function verdictOf(clean: boolean, reruns: Rerun[], commands: string[], configCh
   const checked = commands.length ? commands : reruns.map((r) => r.command)
   if (checked.every(isTrivial)) reasons.push("trivial acceptance")
   if (configChanged.length) reasons.push(`runner config changed: ${configChanged.join(", ")}`)
-  return reasons.length ? { clean, reruns, verdict: "partial", reason: reasons.join("; ") } : { clean, reruns, verdict: "green" }
+  return reasons.length
+    ? { clean, reruns, verdict: "partial", reason: reasons.join("; ") }
+    : { clean, reruns, verdict: "green" }
 }
 
 function blob(cwd: string, rev: string, path: string): string | null {
@@ -138,7 +160,9 @@ function blob(cwd: string, rev: string, path: string): string | null {
 
 function filesAt(cwd: string, rev: string, globs: string[]): string[] {
   const matchers = globs.map((g) => new Bun.Glob(g))
-  return lines(gitOk(cwd, "ls-tree", "-r", "--full-tree", "--name-only", rev)).filter((f) => matchers.some((m) => m.match(f)))
+  return lines(gitOk(cwd, "ls-tree", "-r", "--full-tree", "--name-only", rev)).filter((f) =>
+    matchers.some((m) => m.match(f)),
+  )
 }
 
 function hasBaseExecVerify(cwd: string, rev: string): boolean {
@@ -150,7 +174,8 @@ function repoVerifyAtRev(cwd: string, rev: string): string | null {
   const pkg = git(cwd, "show", `${rev}:package.json`)
   if (pkg.code === 0) {
     try {
-      if (JSON.parse(pkg.out).scripts?.["harness.verify"]) return `${JSON.stringify(process.execPath)} run harness.verify`
+      if (JSON.parse(pkg.out).scripts?.["harness.verify"])
+        return `${JSON.stringify(process.execPath)} run harness.verify`
     } catch {
       // not valid JSON: no verify from here
     }
@@ -165,7 +190,8 @@ function repoVerify(root: string): string | null {
   const pkg = join(root, "package.json")
   if (existsSync(pkg)) {
     try {
-      if (JSON.parse(readFileSync(pkg, "utf8")).scripts?.["harness.verify"]) return `${JSON.stringify(process.execPath)} run harness.verify`
+      if (JSON.parse(readFileSync(pkg, "utf8")).scripts?.["harness.verify"])
+        return `${JSON.stringify(process.execPath)} run harness.verify`
     } catch {
       // not valid JSON: no verify from here
     }
@@ -183,12 +209,24 @@ async function runCommand(command: string, cwd: string, env?: Record<string, str
   // Output goes to a file, not a pipe: a child that outlives a timeout cannot hold the read open.
   const fd = openSync(file, "w")
   try {
-    const p = Bun.spawn(["sh", "-c", command], { cwd, env, stdin: "ignore", stdout: fd, stderr: fd, timeout: TIMEOUT_MS, killSignal: "SIGKILL" })
+    const p = Bun.spawn(["sh", "-c", command], {
+      cwd,
+      env,
+      stdin: "ignore",
+      stdout: fd,
+      stderr: fd,
+      timeout: TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    })
     const code = await p.exited
     const timedOut = p.signalCode === "SIGKILL"
     closeSync(fd)
     const tail = lines(readFileSync(file, "utf8")).slice(-TAIL_LINES).join("\n")
-    return { command, exit: timedOut ? 124 : (code ?? 1), tail: timedOut ? `${tail}\n[timed out after 10 minutes]`.trim() : tail }
+    return {
+      command,
+      exit: timedOut ? 124 : (code ?? 1),
+      tail: timedOut ? `${tail}\n[timed out after 10 minutes]`.trim() : tail,
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -224,11 +262,37 @@ function store(
       db.query(
         `insert into bundles(id, worker_id, session_id, journal_seq, head_sha, did_json, works_json, verified_json, verdict, summary, known_gaps)
          values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(id, o.workerId ?? null, o.session, seq, head, row.did_json, row.works_json, row.verified_json, verdict, row.summary, row.known_gaps)
+      ).run(
+        id,
+        o.workerId ?? null,
+        o.session,
+        seq,
+        head,
+        row.did_json,
+        row.works_json,
+        row.verified_json,
+        verdict,
+        row.summary,
+        row.known_gaps,
+      )
       return seq
     })
     .immediate()
-  if (head) git(o.cwd, "-c", "user.name=harness", "-c", "user.email=harness@localhost", "notes", "--ref=harness", "add", "-f", "-m", `Verified: ${verdict} ${id}`, head)
+  if (head)
+    git(
+      o.cwd,
+      "-c",
+      "user.name=harness",
+      "-c",
+      "user.email=harness@localhost",
+      "notes",
+      "--ref=harness",
+      "add",
+      "-f",
+      "-m",
+      `Verified: ${verdict} ${id}`,
+      head,
+    )
   return {
     id,
     sessionId: o.session,
@@ -308,7 +372,9 @@ export function resolveBaseSha(
   } = {},
 ): { sha: string; matchedHead: boolean } | null {
   const refs = opts.includeLocal ? DEFAULT_BASE_REFS : REMOTE_BASE_REFS
-  const refSha = opts.resolveRef ?? ((_ref: string, rev: string) => git(cwd, "rev-parse", "--verify", "--quiet", `${rev}^{commit}`).out.trim())
+  const refSha =
+    opts.resolveRef ??
+    ((_ref: string, rev: string) => git(cwd, "rev-parse", "--verify", "--quiet", `${rev}^{commit}`).out.trim())
   const seen = new Set<string>()
   for (const [ref, rev] of refs) {
     const tip = refSha(ref, rev)
@@ -334,7 +400,10 @@ function effectiveBase(cwd: string, recorded: string, head: string): { base: str
   const found = resolveBaseSha(cwd, head, { includeLocal: true, allowHeadMatch: false, recordedBase: recorded })
   if (found) return { base: found.sha }
   if (isAncestor(cwd, recorded, head)) return { base: recorded }
-  return { base: recorded, gap: `base not an ancestor: ${recorded.slice(0, 12)} is not under HEAD or a default branch, so tests restore from it as recorded` }
+  return {
+    base: recorded,
+    gap: `base not an ancestor: ${recorded.slice(0, 12)} is not under HEAD or a default branch, so tests restore from it as recorded`,
+  }
 }
 
 // Default base when the caller passes no baseSha (e.g. the `verify` MCP tool) or when a recorded base
@@ -346,7 +415,10 @@ function defaultBase(cwd: string, head = "HEAD"): string | null {
 export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
   let o = opts
   // A worktree that landed is removed; spawning in it fails as "posix_spawn 'git' ENOENT", which names the wrong thing.
-  if (!existsSync(o.cwd)) throw new Error(`cwd does not exist: ${o.cwd} (a landed worktree is removed after its push; verify where the code is now)`)
+  if (!existsSync(o.cwd))
+    throw new Error(
+      `cwd does not exist: ${o.cwd} (a landed worktree is removed after its push; verify where the code is now)`,
+    )
   // Terminal work (a host, /etc, a scratch dir) has no repo: run the checks where they are and record the end state.
   // No sha, so push-gate never matches this bundle; stop-proof accepts it.
   if (git(o.cwd, "rev-parse", "--is-inside-work-tree").code !== 0) {
@@ -407,7 +479,8 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
     ...(snapshot ? { snapshot: true } : {}),
   }
 
-  if (!clean && !snapshot) return store(db, o, head, "partial", did, { clean, reruns: [], verdict: "partial", reason: "uncommitted changes" })
+  if (!clean && !snapshot)
+    return store(db, o, head, "partial", did, { clean, reruns: [], verdict: "partial", reason: "uncommitted changes" })
   if (!o.commands.length && changed.length && changed.every(isDocPath))
     return store(db, o, head, "green", did, { clean, reruns: [], verdict: "green", reason: "docs only" })
 
@@ -441,7 +514,9 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
     if (base && hasBaseExecVerify(o.cwd, base) && !intended.has("verify")) gitOk(wt, "checkout", base, "--", "verify")
     for (const f of drop) rmSync(join(wt, f), { force: true })
     const binDirs = linkDeps(o.cwd, wt)
-    const runEnv = binDirs.length ? { ...process.env, PATH: [...binDirs, process.env.PATH ?? ""].filter(Boolean).join(":") } : undefined
+    const runEnv = binDirs.length
+      ? { ...process.env, PATH: [...binDirs, process.env.PATH ?? ""].filter(Boolean).join(":") }
+      : undefined
     const commands = [...o.commands]
     const committed = base ? repoVerifyAtRev(o.cwd, base) : repoVerify(wt)
     if (committed && !commands.includes(committed)) commands.push(committed)
@@ -461,7 +536,20 @@ export async function verify(db: Database, opts: VerifyOpts): Promise<Bundle> {
   return store(db, o, head, verified.verdict, did, verified)
 }
 
-const SKIP_DIRS = new Set([".git", "dist", "build", "target", ".next", ".turbo", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", "coverage"])
+const SKIP_DIRS = new Set([
+  ".git",
+  "dist",
+  "build",
+  "target",
+  ".next",
+  ".turbo",
+  "__pycache__",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  ".cache",
+  "coverage",
+])
 const VENV_DIR = /^\.venv(?:[-_].+)?$/
 
 // The re-run worktree has only tracked files. Link the source checkout's installed

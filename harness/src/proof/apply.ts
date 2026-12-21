@@ -1,6 +1,18 @@
 import type { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs"
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { consume, holds, requestApply } from "../ledger/authority.ts"
@@ -16,6 +28,10 @@ const SHA_RE = /^[0-9a-f]{40}$/
 const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("hex")
 
 const stateDir = () => process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness")
+const bunBin = () => {
+  const stable = join(stateDir(), "bin", "bun")
+  return existsSync(stable) ? stable : process.execPath
+}
 export const appliedDir = (sha: string) => join(stateDir(), "applied", sha)
 
 // Same algorithm as the inline copy in bin/harness-rollback, which must not depend on the code it restores.
@@ -27,7 +43,11 @@ export function treeHash(root: string): string {
       const path = join(dir, e.name)
       const r = rel ? `${rel}/${e.name}` : e.name
       if (e.isDirectory()) walk(path, r)
-      else entries.push([r, lstatSync(path).isSymbolicLink() ? sha256(`link:${readlinkSync(path)}`) : sha256(readFileSync(path))])
+      else
+        entries.push([
+          r,
+          lstatSync(path).isSymbolicLink() ? sha256(`link:${readlinkSync(path)}`) : sha256(readFileSync(path)),
+        ])
     }
   }
   walk(root, "")
@@ -69,7 +89,8 @@ function gitCommonDir(path: string): string {
 function pinnedHarnessRepo(db: Database, installedRequestId: string | null): string | null {
   const envRepo = process.env.HARNESS_REPO?.trim()
   if (envRepo) return mainRepo(envRepo)
-  const stored = getMeta(db, "harness_repo") ?? (installedRequestId ? getMeta(db, `request_repo:${installedRequestId}`) : null)
+  const stored =
+    getMeta(db, "harness_repo") ?? (installedRequestId ? getMeta(db, `request_repo:${installedRequestId}`) : null)
   if (stored) return mainRepo(stored)
   if (installedRequestId) {
     const selfTop = git(resolve(import.meta.dir, "../.."), "rev-parse", "--show-toplevel").out.trim()
@@ -104,7 +125,12 @@ function appliedRules(dir: string): Rule[] | null {
   const reg = join(dir, "harness", "src", "ledger", "registry.ts")
   if (!existsSync(reg)) return null
   const p = Bun.spawnSync(
-    [process.execPath, "-e", "const { RULES } = await import(process.argv[1]); console.log(JSON.stringify(RULES))", reg],
+    [
+      process.execPath,
+      "-e",
+      "const { RULES } = await import(process.argv[1]); console.log(JSON.stringify(RULES))",
+      reg,
+    ],
     {
       cwd: join(dir, "harness"),
       env: process.env,
@@ -124,7 +150,7 @@ function appliedRules(dir: string): Rule[] | null {
 }
 
 function runInstall(script: string, extra: string[] = []): { code: number; out: string } {
-  const p = Bun.spawnSync([process.execPath, script, ...extra, ...installArgs()], {
+  const p = Bun.spawnSync([bunBin(), script, ...extra, ...installArgs()], {
     env: process.env,
     stdin: "ignore",
     stdout: "pipe",
@@ -177,7 +203,10 @@ export function request(db: Database, o: { session: string; sha: string; cwd?: s
   // and always diff the candidate tree against the installed tree (never fall back to sha^).
   const cur = getMeta(db, "current_apply")
   const installedRow = cur
-    ? (db.query("select sha, request_id from applies where id = ?").get(cur) as { sha: string; request_id: string } | null)
+    ? (db.query("select sha, request_id from applies where id = ?").get(cur) as {
+        sha: string
+        request_id: string
+      } | null)
     : null
   const installed = installedRow?.sha ?? null
   assertPinnedRepo(db, repo, installedRow?.request_id ?? null)
@@ -206,7 +235,15 @@ export function request(db: Database, o: { session: string; sha: string; cwd?: s
         const a = join(installedTree, sub)
         const b = join(candidateTree, sub)
         if (!existsSync(a) && !existsSync(b)) return []
-        return git(tmp, "diff", "--no-index", "--name-status", "--", existsSync(a) ? a : "/dev/null", existsSync(b) ? b : "/dev/null")
+        return git(
+          tmp,
+          "diff",
+          "--no-index",
+          "--name-status",
+          "--",
+          existsSync(a) ? a : "/dev/null",
+          existsSync(b) ? b : "/dev/null",
+        )
           .out.split("\n")
           .filter(Boolean)
       }
@@ -216,7 +253,15 @@ export function request(db: Database, o: { session: string; sha: string; cwd?: s
       const regB = join(candidateTree, "src/ledger/registry.ts")
       registry =
         existsSync(regA) || existsSync(regB)
-          ? git(tmp, "diff", "--no-index", "-U0", "--", existsSync(regA) ? regA : "/dev/null", existsSync(regB) ? regB : "/dev/null")
+          ? git(
+              tmp,
+              "diff",
+              "--no-index",
+              "-U0",
+              "--",
+              existsSync(regA) ? regA : "/dev/null",
+              existsSync(regB) ? regB : "/dev/null",
+            )
               .out.split("\n")
               .filter((l) => /^[+-](?![+-])/.test(l) && /rule\(|mode/.test(l))
           : []
@@ -227,9 +272,7 @@ export function request(db: Database, o: { session: string; sha: string; cwd?: s
       const range = `${base}..${o.sha}`
       diff = git(repo, "diff", range, "--", "harness/").out.trim()
       const status = (path: string) =>
-        git(repo, "diff", "--name-status", range, "--", path)
-          .out.split("\n")
-          .filter(Boolean)
+        git(repo, "diff", "--name-status", range, "--", path).out.split("\n").filter(Boolean)
       tests = status("harness/tests").filter((l) => !l.startsWith("A"))
       manifest = status("harness/src/manifest.ts")
       registry = git(repo, "diff", "-U0", range, "--", "harness/src/ledger/registry.ts")
@@ -273,10 +316,14 @@ export function request(db: Database, o: { session: string; sha: string; cwd?: s
   if (cleanWhy) setMeta(db, `request_why:${requestId}`, cleanWhy)
   // A newer request for the same repo supersedes the older open ones; they can no longer be granted or applied.
   // Same repo: the stored path resolves to this main repo, or the older commit is an ancestor of this one.
-  const older = db.query("select id, session_id, sha from requests where state = 'open' and id != ?").all(requestId) as { id: string; session_id: string | null; sha: string }[]
+  const older = db
+    .query("select id, session_id, sha from requests where state = 'open' and id != ?")
+    .all(requestId) as { id: string; session_id: string | null; sha: string }[]
   for (const q of older) {
     const stored = getMeta(db, `request_repo:${q.id}`)
-    const sameRepo = (stored !== null && existsSync(stored) && mainRepo(stored) === repo) || git(repo, "merge-base", "--is-ancestor", q.sha, o.sha).code === 0
+    const sameRepo =
+      (stored !== null && existsSync(stored) && mainRepo(stored) === repo) ||
+      git(repo, "merge-base", "--is-ancestor", q.sha, o.sha).code === 0
     if (!sameRepo) continue
     // A request Alex already approved keeps its grant; closing it would waste his approval.
     if (holds(db, { kind: "harness", session: q.session_id ?? "", requestId: q.id, now: Date.now() })) continue
@@ -300,7 +347,11 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
   if (req.state !== "open") return { ok: false, reason: `request is ${req.state}` }
   if (!SHA_RE.test(req.sha)) return { ok: false, reason: "invalid sha" }
   const tokenId = holds(db, { kind: "harness", session: req.session_id ?? "", requestId: req.id, now })
-  if (!tokenId) return { ok: false, reason: `no grant for this request: call \`harness_apply\`, or ask Alex to approve on the harness page or run \`harness approve ${req.sha.slice(0, 8)}\` in a terminal` }
+  if (!tokenId)
+    return {
+      ok: false,
+      reason: `no grant for this request: call \`harness_apply\`, or ask Alex to approve on the harness page or run \`harness approve ${req.sha.slice(0, 8)}\` in a terminal`,
+    }
 
   // The stored main repo outlives the worktree the request came from; check the commit before the grant is spent.
   const repo = getMeta(db, `request_repo:${req.id}`) ?? o.cwd ?? process.cwd()
@@ -319,7 +370,13 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
 
   const fail = (reason: string): ApplyResult => {
     db.query("update requests set state = 'failed' where id = ?").run(req.id)
-    append(db, { session_id: req.session_id, event: "harness.apply", outcome: "deny", reason, data: { request_id: req.id, sha: req.sha } })
+    append(db, {
+      session_id: req.session_id,
+      event: "harness.apply",
+      outcome: "deny",
+      reason,
+      data: { request_id: req.id, sha: req.sha },
+    })
     return { ok: false, reason }
   }
 
@@ -330,9 +387,8 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
   } catch (e) {
     return fail((e as Error).message)
   }
-  const tree = treeHash(join(dir, "harness"))
   if (existsSync(join(dir, "harness", "bun.lock"))) {
-    const i = Bun.spawnSync([process.execPath, "install", "--frozen-lockfile", "--ignore-scripts"], {
+    const i = Bun.spawnSync([bunBin(), "install", "--frozen-lockfile", "--ignore-scripts"], {
       cwd: join(dir, "harness"),
       env: process.env,
       stdin: "ignore",
@@ -341,7 +397,20 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
       timeout: 120_000,
     })
     if (i.exitCode !== 0) return fail(`bun install failed: ${i.stderr.toString().trim()}`)
+    const compiler = join(dir, "harness", "src", "compile.ts")
+    if (existsSync(compiler)) {
+      const c = Bun.spawnSync([bunBin(), compiler], {
+        cwd: join(dir, "harness"),
+        env: process.env,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 120_000,
+      })
+      if (c.exitCode !== 0) return fail(`compile.ts failed: ${(c.stderr.toString() + c.stdout.toString()).trim()}`)
+    }
   }
+  const tree = treeHash(join(dir, "harness"))
 
   const ins = runInstall(join(dir, "harness", "src", "install.ts"))
   if (ins.code !== 0) return fail(`install.ts failed: ${ins.out}`)
@@ -363,11 +432,15 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
         timeout: 120_000,
       }).exitCode === 0
     ) {
-      Bun.spawn(["sh", "-c", "sleep 3; systemctl --user restart harness-serve"], { stdout: "ignore", stderr: "ignore" }).unref()
+      Bun.spawn(["sh", "-c", "sleep 3; systemctl --user restart harness-serve"], {
+        stdout: "ignore",
+        stderr: "ignore",
+      }).unref()
     }
     if (process.platform === "darwin" && restartLive) {
-      const uid = process.getuid()
+      const uid = process.getuid?.()
       const present =
+        uid !== undefined &&
         Bun.spawnSync(["launchctl", "print", `gui/${uid}/com.alex.harness-serve`], {
           env: process.env,
           stdin: "ignore",
@@ -388,15 +461,9 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
 
   const applyId = ulid(now)
   db.transaction(() => {
-    db.query("insert into applies(id, request_id, token_id, sha, tree_hash, schema_version, applied_at) values(?, ?, ?, ?, ?, ?, ?)").run(
-      applyId,
-      req.id,
-      tokenId,
-      req.sha,
-      tree,
-      Number(getMeta(db, "schema_version") ?? 0),
-      now,
-    )
+    db.query(
+      "insert into applies(id, request_id, token_id, sha, tree_hash, schema_version, applied_at) values(?, ?, ?, ?, ?, ?, ?)",
+    ).run(applyId, req.id, tokenId, req.sha, tree, Number(getMeta(db, "schema_version") ?? 0), now)
     setMeta(db, "current_apply", applyId)
     if (!getMeta(db, "harness_repo")) setMeta(db, "harness_repo", mainRepo(repo))
     db.query("update requests set state = 'applied' where id = ?").run(req.id)
@@ -412,7 +479,13 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
   const rules = appliedRules(dir) ?? RULES
   seed(db, rules)
   const raised = raiseDefaults(db, rules)
-  if (raised.length) append(db, { session_id: req.session_id, event: "rules.raised", data: { apply_id: applyId, rules: raised }, time: now })
+  if (raised.length)
+    append(db, {
+      session_id: req.session_id,
+      event: "rules.raised",
+      data: { apply_id: applyId, rules: raised },
+      time: now,
+    })
   return { ok: true, sha: req.sha, applyId, dir }
 }
 
@@ -472,7 +545,11 @@ export function getApplyRequest(db: Database, requestId: string): ApplyRequestRo
 
 function commitSubject(repoDir: string, sha: string): string {
   if (repoDir && existsSync(repoDir)) {
-    const g = Bun.spawnSync(["git", "log", "-1", "--format=%s", sha], { cwd: repoDir, stdout: "pipe", stderr: "ignore" })
+    const g = Bun.spawnSync(["git", "log", "-1", "--format=%s", sha], {
+      cwd: repoDir,
+      stdout: "pipe",
+      stderr: "ignore",
+    })
     if (g.exitCode === 0) {
       const s = g.stdout.toString().trim()
       if (s) return s
@@ -512,7 +589,10 @@ export function harnessApplySpec(
   if (req.state !== "open") return { ok: false, message: `request is ${req.state}` }
 
   const repoDir = getMeta(db, `request_repo:${req.id}`) ?? a.cwd ?? process.cwd()
-  const rawSubject = (sanitizeLine(commitSubject(repoDir, req.sha), 120) ?? "(commit subject unavailable)").replace(/"/g, "'")
+  const rawSubject = (sanitizeLine(commitSubject(repoDir, req.sha), 120) ?? "(commit subject unavailable)").replace(
+    /"/g,
+    "'",
+  )
   const subject = rawSubject.endsWith("?") ? rawSubject.slice(0, -1) : rawSubject
   const diffstat = commitDiffStat(repoDir, req.sha)
   const storedWhy = sanitizeLine(getMeta(db, `request_why:${req.id}`), 300)
@@ -532,8 +612,13 @@ function viaFresh(fn: "request" | "apply", args: unknown): unknown {
   const ledger = join(import.meta.dir, "..", "ledger", "db.ts")
   const code = `const m = await import(${JSON.stringify(file)}); const { openLedger } = await import(${JSON.stringify(ledger)});
 const db = openLedger(); try { console.log(JSON.stringify(await m[${JSON.stringify(fn)}](db, JSON.parse(process.env.HARNESS_ARGS)))) } finally { db.close() }`
-  const p = Bun.spawnSync([process.execPath, "-e", code], { env: { ...process.env, HARNESS_ARGS: JSON.stringify(args) }, stdout: "pipe", stderr: "pipe" })
-  if (p.exitCode !== 0) throw new Error(p.stderr.toString().trim().split("\n").slice(-3).join(" ") || `proof/apply.ts ${fn} failed`)
+  const p = Bun.spawnSync([bunBin(), "-e", code], {
+    env: { ...process.env, HARNESS_ARGS: JSON.stringify(args) },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  if (p.exitCode !== 0)
+    throw new Error(p.stderr.toString().trim().split("\n").slice(-3).join(" ") || `proof/apply.ts ${fn} failed`)
   return JSON.parse(p.stdout.toString().trim().split("\n").pop() || "null")
 }
 

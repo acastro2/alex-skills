@@ -86,7 +86,10 @@ export async function deliver(db: Database, msg: WakeMessage, runner: Runner = r
   try {
     if (msg.tool === "opencode") {
       const r = await runner(opencodeRequest(msg.session, msg.text))
-      result = { ok: r.code === 0, via: r.code === 0 ? "opencode:synthetic" : `opencode:synthetic failed: ${r.stderr.trim().slice(0, 200)}` }
+      result = {
+        ok: r.code === 0,
+        via: r.code === 0 ? "opencode:synthetic" : `opencode:synthetic failed: ${r.stderr.trim().slice(0, 200)}`,
+      }
     } else {
       const f = inboxFile(msg.session)
       mkdirSync(dirname(f), { recursive: true })

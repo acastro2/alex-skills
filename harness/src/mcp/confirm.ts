@@ -172,8 +172,7 @@ export type ConfirmPrepared =
   | { status: "invalid"; message: string }
 
 export type ConfirmUseGrantResult =
-  | { ok: true; message?: string }
-  | { ok: false; retryOffer?: boolean; message?: string }
+  { ok: true; message?: string } | { ok: false; retryOffer?: boolean; message?: string }
 
 export interface ConfirmSpec {
   kind: "merge" | "harness"
@@ -256,7 +255,7 @@ export async function confirmOrOffer(
       session,
       kind: spec.kind,
       target: prep.target,
-      requestId: prep.requestId !== undefined ? prep.requestId : spec.requestId ?? null,
+      requestId: prep.requestId !== undefined ? prep.requestId : (spec.requestId ?? null),
       header: spec.header,
       question: prep.message,
       options: [

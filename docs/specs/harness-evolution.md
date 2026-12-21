@@ -207,7 +207,7 @@ If the deny test fails, the OpenCode adapter uses `execute.before` to replace th
 
 | Probe | Result | Consequence |
 | --- | --- | --- |
-| Bun pinned | `bun = "1.4.5"` in mac-bootstrap `42-mise.sh` and `~/.config/mise/config.toml`; `bun:sqlite` 3.54.1 and `Bun.cron` load | Runtime ready |
+| Bun pinned | `bun = "1.5.0"` (upgraded from `1.4.5` on 2026-12-21) in mac-bootstrap `42-mise.sh`, `~/.config/mise/config.toml`, and `.github/workflows/checks.yml`; `bun:sqlite`, `Bun.cron`, built-in `bun check`/`bun lint`/`bun fmt`, and AOT `bun compile --no-compile-runtime --compile-in-place` load | Runtime ready |
 | OpenCode deny under the default permission flow | `permission.hook("evaluate")` with `effect = "deny"` blocked `echo PROBE-DENY`; the model saw `Permission denied: harness probe: denied` (OpenCode 2.4.1, `opencode run --standalone`) | The OpenCode guard works as designed |
 | OpenCode `execute.before` input change | Not applied, by replacing or by editing in place | Spawn rules deny with the contract text in OpenCode, the planned fallback |
 | OpenCode `execute.after` output change | Applied: pushing to `result.content` reached the model | Verify results and nudges go in as tool-result context |
@@ -611,7 +611,7 @@ All taken by Alex on 2026-11-25.
 | D8 | Steering fixes | In this spec, as Phase 2 | Alex picked it |
 | D9 | When a watched PR merges | Resume the session and run the next step: the todo list first, then the HANDOFF Next list. If neither has a step, notify Alex | It never invents work |
 | D10 | Stop cap | 5 send-backs per turn, then stop and say which check failed | Alex picked 5 over 3 |
-| D11 | Core runtime | TypeScript on Bun, pinned, installed on both hosts | Native to OpenCode plugins |
+| D11 | Core runtime | TypeScript on Bun `1.5.0` (upgraded from `1.4.5`), pinned on both hosts and CI; built-in `bun check`/`bun lint`/`bun fmt` and per-host AOT compilation (`harness/src/compile.ts` -> `dist/*.aot`) during `apply` with `.ts` fallback | Native to OpenCode plugins, fast hook/CLI startup, zero extra lint/format deps |
 | D12 | Adapters | OpenCode imports the core in-process; Claude Code per D32 | One runtime and one code path |
 | D13 | Events | The 6 in the Interface table | `session.end` gives a point to record leftovers |
 | D14 | Decisions | `allow`, `deny`, `modify`, `ask`, plus an optional message | `ask` maps to a question-tool deny in OpenCode |

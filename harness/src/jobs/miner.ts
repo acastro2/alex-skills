@@ -36,8 +36,26 @@ export function bwrapArgv(): string[] {
   const state = `${h}/.local/state`
   const data = `${h}/.local/share/opencode`
   const argv = [
-    "bwrap", "--chdir", "/tmp", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
-    "--tmpfs", state, "--ro-bind-try", `${state}/opencode`, `${state}/opencode`, "--bind-try", data, data,
+    "bwrap",
+    "--chdir",
+    "/tmp",
+    "--ro-bind",
+    "/",
+    "/",
+    "--dev",
+    "/dev",
+    "--proc",
+    "/proc",
+    "--tmpfs",
+    "/tmp",
+    "--tmpfs",
+    state,
+    "--ro-bind-try",
+    `${state}/opencode`,
+    `${state}/opencode`,
+    "--bind-try",
+    data,
+    data,
   ]
   for (const dir of [`${h}/.ssh`, `${h}/.config/gh`, `${h}/.aws`, `${h}/.gnupg`]) {
     if (existsSync(dir)) argv.push("--tmpfs", dir)
@@ -62,19 +80,31 @@ export function parseRunJson(stdout: string): { text: string; cost: number; erro
     }
     if (m?.type === "text" && typeof m.part?.text === "string") texts.push(m.part.text)
     else if (m?.type === "step_finish" && typeof m.part?.cost === "number") cost += m.part.cost
-    else if (m?.type === "error") error = String(m.error?.data?.message ?? m.error?.message ?? m.error?.name ?? "error").slice(0, 300)
+    else if (m?.type === "error")
+      error = String(m.error?.data?.message ?? m.error?.message ?? m.error?.name ?? "error").slice(0, 300)
   }
   return { text: texts.join("\n").trim(), cost, error }
 }
 
 async function runOnce(model: string, call: ModelCall): Promise<ModelResult> {
   const cwd = call.cwd ?? mkdtempSync(join(tmpdir(), "harness-model-"))
-  const argv = [...(call.sandbox ? bwrapArgv() : []), opencodeBin(), "run", "--format", "json", "--archived", "-m", model, call.prompt]
+  const argv = [
+    ...(call.sandbox ? bwrapArgv() : []),
+    opencodeBin(),
+    "run",
+    "--format",
+    "json",
+    "--archived",
+    "-m",
+    model,
+    call.prompt,
+  ]
   const p = Bun.spawn(argv, { cwd, stdout: "pipe", stderr: "pipe" })
   const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()])
   const code = await p.exited
   const r = parseRunJson(out)
-  if (code !== 0 || r.error || !r.text) throw new Error(`${model}: ${r.error ?? (err.trim().split("\n").pop() || `exit ${code}`)}`.slice(0, 300))
+  if (code !== 0 || r.error || !r.text)
+    throw new Error(`${model}: ${r.error ?? (err.trim().split("\n").pop() || `exit ${code}`)}`.slice(0, 300))
   return { text: r.text, cost: r.cost, model }
 }
 
@@ -140,7 +170,8 @@ const MINER_JUDGE_TIMEOUT_MS = 10_000
 const CORRECTS =
   "Does `prompt` correct the agent: say it was wrong, did not do what was asked, or tell it to stop what it was doing?"
 const CONTRADICTS = "Does `prompt` contradict or reject what the harness `sendback` told the agent to do?"
-const KEYWORDS = /^\s*(no\b|nope|wrong|stop\b)|that'?s not what i (asked|said|wanted)|\bi told you\b|\bnot what i asked\b/i
+const KEYWORDS =
+  /^\s*(no\b|nope|wrong|stop\b)|that'?s not what i (asked|said|wanted)|\bi told you\b|\bnot what i asked\b/i
 
 const corrects: Question = { q: CORRECTS, fallback: (s) => (KEYWORDS.test(safe(s).prompt) ? 1 : 0) }
 const contradicts: Question = { q: CONTRADICTS, fallback: (s) => (KEYWORDS.test(safe(s).prompt) ? 1 : 0) }
@@ -159,7 +190,11 @@ export type Judge = (
   opts?: { timeoutMs?: number; failFast?: boolean; maxState?: number },
 ) => Promise<Record<string, Answer>>
 
-export async function collect(db: Database, now: number, judge: Judge): Promise<{ corrections: Correction[]; jevDown: boolean }> {
+export async function collect(
+  db: Database,
+  now: number,
+  judge: Judge,
+): Promise<{ corrections: Correction[]; jevDown: boolean }> {
   const since = now - WEEK
   // Only root sessions (Alex's own corrections), never worker/subagent sessions.
   const rows = db
@@ -183,9 +218,18 @@ export async function collect(db: Database, now: number, judge: Judge): Promise<
     if (r.event !== "harness.wrong" || !r.rule_id) continue
     const data = r.data_json ? JSON.parse(r.data_json) : {}
     const sbSeq = Number(data.sendback_seq ?? data.seq)
-    const sb = Number.isFinite(sbSeq) ? (bySeq.get(sbSeq) ?? (db.query("select * from journal where seq = ?").get(sbSeq) as Row | null)) : null
+    const sb = Number.isFinite(sbSeq)
+      ? (bySeq.get(sbSeq) ?? (db.query("select * from journal where seq = ?").get(sbSeq) as Row | null))
+      : null
     if (sb) used.add(sb.seq)
-    out.push({ seq: r.seq, time: r.time, text: sb?.reason ?? "Alex marked a send-back wrong", kind: "wrong", session: r.session_id, rule_id: r.rule_id })
+    out.push({
+      seq: r.seq,
+      time: r.time,
+      text: sb?.reason ?? "Alex marked a send-back wrong",
+      kind: "wrong",
+      session: r.session_id,
+      rule_id: r.rule_id,
+    })
   }
 
   // 2 and 3. Prompts: the first one after a send-back (contradiction), and short ones (correction).
@@ -217,7 +261,10 @@ export async function collect(db: Database, now: number, judge: Judge): Promise<
     if (c.sendback && used.has(c.sendback.seq)) continue // already counted as a wrong
     judged++
     const text = c.prompt.prompt_text!.trim()
-    const state = JSON.stringify({ prompt: text.slice(0, 400), ...(c.sendback ? { sendback: (c.sendback.reason ?? "").slice(0, 400) } : {}) })
+    const state = JSON.stringify({
+      prompt: text.slice(0, 400),
+      ...(c.sendback ? { sendback: (c.sendback.reason ?? "").slice(0, 400) } : {}),
+    })
     const key = c.sendback ? "contradicts" : "corrects"
     const a = (
       await judge({ [key]: c.sendback ? contradicts : corrects }, state, {
@@ -228,7 +275,14 @@ export async function collect(db: Database, now: number, judge: Judge): Promise<
     if (a.source === "fallback") jevDown = true
     if (a.value < THRESHOLD) continue
     used.add(c.prompt.seq)
-    out.push({ seq: c.prompt.seq, time: c.prompt.time, text, kind: c.sendback ? "sendback-contradicted" : "prompt-correction", session: c.prompt.session_id, rule_id: c.blame.rule_id })
+    out.push({
+      seq: c.prompt.seq,
+      time: c.prompt.time,
+      text,
+      kind: c.sendback ? "sendback-contradicted" : "prompt-correction",
+      session: c.prompt.session_id,
+      rule_id: c.blame.rule_id,
+    })
   }
   return { corrections: out.sort((a, b) => a.seq - b.seq), jevDown }
 }
@@ -310,7 +364,12 @@ export function collectAnomalies(
   const onDbUnavailable = (dbPath: string) => {
     if (loggedDbUnavailable) return
     loggedDbUnavailable = true
-    append(db, { session_id: null, event: "job.note", reason: "opencode-db-unavailable", data: { job: "correction-miner", dbPath } })
+    append(db, {
+      session_id: null,
+      event: "job.note",
+      reason: "opencode-db-unavailable",
+      data: { job: "correction-miner", dbPath },
+    })
   }
 
   let sessionCost: (sessionId: string) => number | null
@@ -350,7 +409,8 @@ export function collectAnomalies(
     const reasons: string[] = []
     if (st.compactions >= ANOMALY_COMPACTIONS) reasons.push(`${st.compactions} compactions (>= ${ANOMALY_COMPACTIONS})`)
     if (st.spawns >= ANOMALY_SPAWNS) reasons.push(`${st.spawns} spawns (>= ${ANOMALY_SPAWNS})`)
-    if (costUsd !== null && costUsd >= ANOMALY_COST_USD) reasons.push(`USD ${costUsd.toFixed(2)} (>= USD ${ANOMALY_COST_USD})`)
+    if (costUsd !== null && costUsd >= ANOMALY_COST_USD)
+      reasons.push(`USD ${costUsd.toFixed(2)} (>= USD ${ANOMALY_COST_USD})`)
     if (!reasons.length) continue
     const topRules = [...st.rules.entries()]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
@@ -382,7 +442,14 @@ export function parseExperience(md: string): ExperienceEntry[] {
     const head = EXP_HEAD.exec(line)
     if (head) {
       if (cur) out.push(cur)
-      cur = { date: head[1]!, rule: head[2]!.trim(), status: head[3] as ExperienceEntry["status"], cue: "", lesson: "", evidence: "" }
+      cur = {
+        date: head[1]!,
+        rule: head[2]!.trim(),
+        status: head[3] as ExperienceEntry["status"],
+        cue: "",
+        lesson: "",
+        evidence: "",
+      }
       continue
     }
     if (!cur) continue
@@ -494,7 +561,12 @@ function sourceFor(rule: string, root: string): string {
     .join("\n\n")
 }
 
-export function proposalPrompt(rule: string, list: Correction[], source: string, experience?: ExperienceEntry[]): string {
+export function proposalPrompt(
+  rule: string,
+  list: Correction[],
+  source: string,
+  experience?: ExperienceEntry[],
+): string {
   const evidence = list.map((c) => `- (${c.kind}) ${c.text.slice(0, 300)}`).join("\n")
   const expLines: string[] = []
   if (experience && experience.length > 0) {
@@ -505,7 +577,10 @@ export function proposalPrompt(rule: string, list: Correction[], source: string,
       expLines.push(
         "",
         "Prior experience (do not repeat rejected proposals):",
-        ...selected.map((e) => `- [${e.date} | ${e.rule} | ${e.status}] cue: ${e.cue} | lesson: ${e.lesson} | evidence: ${e.evidence}`),
+        ...selected.map(
+          (e) =>
+            `- [${e.date} | ${e.rule} | ${e.status}] cue: ${e.cue} | lesson: ${e.lesson} | evidence: ${e.evidence}`,
+        ),
       )
     }
   }
@@ -527,13 +602,23 @@ export function proposalPrompt(rule: string, list: Correction[], source: string,
 export function parseProposal(rule: string, text: string): Proposal | null {
   const j = extractJson<any>(text)
   if (!j || typeof j !== "object" || !["mode", "message", "match"].includes(j.kind)) return null
-  if (typeof j.summary !== "string" || !j.eval?.event || typeof j.eval.event !== "object" || typeof j.eval.event.event !== "string") return null
+  if (
+    typeof j.summary !== "string" ||
+    !j.eval?.event ||
+    typeof j.eval.event !== "object" ||
+    typeof j.eval.event.event !== "string"
+  )
+    return null
   if (typeof j.eval.expect?.outcome !== "string") return null
   const edits: Edit[] = Array.isArray(j.edits)
-    ? j.edits.filter((e: any) => typeof e?.file === "string" && typeof e.find === "string" && typeof e.replace === "string")
+    ? j.edits.filter(
+        (e: any) => typeof e?.file === "string" && typeof e.find === "string" && typeof e.replace === "string",
+      )
     : []
   const proseSuggestions = Array.isArray(j.proseSuggestions)
-    ? j.proseSuggestions.filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0).map((s: string) => s.trim().slice(0, 300))
+    ? j.proseSuggestions
+        .filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0)
+        .map((s: string) => s.trim().slice(0, 300))
     : undefined
   return {
     rule_id: rule,
@@ -601,7 +686,9 @@ export function prBody(plan: Plan): string {
   const byRule = new Map<string, Correction[]>()
   for (const c of plan.corrections) byRule.set(c.rule_id, [...(byRule.get(c.rule_id) ?? []), c])
   const sections = plan.proposals.map((p) => {
-    const rows = (byRule.get(p.rule_id) ?? []).map((c) => `| ${c.seq} | ${iso(c.time)} | ${c.kind} | ${cell(c.text)} |`).join("\n")
+    const rows = (byRule.get(p.rule_id) ?? [])
+      .map((c) => `| ${c.seq} | ${iso(c.time)} | ${c.kind} | ${cell(c.text)} |`)
+      .join("\n")
     const files = p.edits.map((e) => `\`${e.file}\``).join(", ") || "no source change"
     const parts = [
       `## ${p.rule_id}`,
@@ -615,19 +702,28 @@ export function prBody(plan: Plan): string {
       rows,
     ]
     if (p.proseSuggestions?.length) {
-      parts.push("", "### Prose suggestions (AGENTS.md ideas, not auto-edited)", "", ...p.proseSuggestions.map((s) => `- ${s}`))
+      parts.push(
+        "",
+        "### Prose suggestions (AGENTS.md ideas, not auto-edited)",
+        "",
+        ...p.proseSuggestions.map((s) => `- ${s}`),
+      )
     }
     if (p.verification) {
       parts.push("", "### Proof", "", "```text", p.verification.testOut || "(no test output)", "```")
       if (p.verification.replayOut) {
         const replayHeader =
-          p.verification.replayFlips !== undefined ? `Replay diff (${p.verification.replayFlips} flips):` : "Replay diff:"
+          p.verification.replayFlips !== undefined
+            ? `Replay diff (${p.verification.replayFlips} flips):`
+            : "Replay diff:"
         parts.push("", replayHeader, "", "```text", p.verification.replayOut, "```")
       }
     }
     return parts.join("\n")
   })
-  const skipped = plan.skipped.length ? ["", "## Not proposed", "", ...plan.skipped.map((s) => `- ${s.rule_id}: ${s.reason}`)] : []
+  const skipped = plan.skipped.length
+    ? ["", "## Not proposed", "", ...plan.skipped.map((s) => `- ${s.rule_id}: ${s.reason}`)]
+    : []
   const anomalyCount = plan.anomalies?.length ?? 0
   const headline = anomalyCount
     ? `The correction miner (D57) found ${plan.corrections.length} corrections and ${anomalyCount} session anomalies in the last 7 days.`
@@ -668,7 +764,12 @@ export function defaultCorpusPath(): string | undefined {
 }
 
 function sh(argv: string[], o: { cwd: string; env?: Record<string, string> }) {
-  const r = Bun.spawnSync(argv, { cwd: o.cwd, env: { ...(process.env as Record<string, string>), ...(o.env ?? {}) }, stdout: "pipe", stderr: "pipe" })
+  const r = Bun.spawnSync(argv, {
+    cwd: o.cwd,
+    env: { ...(process.env as Record<string, string>), ...(o.env ?? {}) },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
   return { code: r.exitCode ?? 1, out: r.stdout.toString() + r.stderr.toString() }
 }
 
@@ -687,7 +788,19 @@ function defaultVerify(wt: string, _p: Proposal, testFile: string, d: PublishDep
     const corpus = d.corpus ?? defaultCorpusPath()
     if (corpus && existsSync(corpus)) {
       const replayRes = sh(
-        ["bun", "src/eval/replay.ts", "diff", "--old", join(d.repo, "harness"), "--new", harnessDir, "--corpus", corpus, "--limit", "500"],
+        [
+          "bun",
+          "src/eval/replay.ts",
+          "diff",
+          "--old",
+          join(d.repo, "harness"),
+          "--new",
+          harnessDir,
+          "--corpus",
+          corpus,
+          "--limit",
+          "500",
+        ],
         { cwd: harnessDir, env: { HARNESS_STATE_DIR: stateDir, HARNESS_JUDGE: "fallback" } },
       )
       const replayOut = replayRes.out.trim()
@@ -757,7 +870,10 @@ export function publish(plan: Plan, d: PublishDeps): string {
         if (existsSync(abs)) snapshots.set(e.file, readFileSync(abs, "utf8"))
       }
       if (p.edits.length && !applyEdits(wt, p.edits)) {
-        skipped.push({ rule_id: p.rule_id, reason: `proposal "${p.summary}" did not apply (path outside harness/src/ or find text not unique)` })
+        skipped.push({
+          rule_id: p.rule_id,
+          reason: `proposal "${p.summary}" did not apply (path outside harness/src/ or find text not unique)`,
+        })
         continue
       }
       const file = join(wt, "harness", "tests", "miner", `${safeName(p.rule_id)}-${plan.date}.test.ts`)
@@ -768,7 +884,9 @@ export function publish(plan: Plan, d: PublishDeps): string {
       if (!v.ok || flips > maxFlips) {
         for (const [f, content] of snapshots) writeFileSync(join(wt, f), content)
         rmSync(file, { force: true })
-        const reason = !v.ok ? (v.reason ?? "verification failed") : `replay flipped ${flips} decisions (max ${maxFlips})`
+        const reason = !v.ok
+          ? (v.reason ?? "verification failed")
+          : `replay flipped ${flips} decisions (max ${maxFlips})`
         skipped.push({ rule_id: p.rule_id, reason })
         continue
       }
@@ -783,7 +901,22 @@ export function publish(plan: Plan, d: PublishDeps): string {
     const bodyFile = join(tmp, "body.md")
     writeFileSync(bodyFile, prBody(final))
     return must(
-      ["gh", "pr", "create", "--draft", "--repo", "acastro2/alex-skills", "--base", "main", "--head", branch, "--title", `feat(harness): miner proposals ${plan.date}`, "--body-file", bodyFile],
+      [
+        "gh",
+        "pr",
+        "create",
+        "--draft",
+        "--repo",
+        "acastro2/alex-skills",
+        "--base",
+        "main",
+        "--head",
+        branch,
+        "--title",
+        `feat(harness): miner proposals ${plan.date}`,
+        "--body-file",
+        bodyFile,
+      ],
       { cwd: wt, env },
     )
       .split("\n")
@@ -810,7 +943,9 @@ export interface MinerOpts {
 
 export function renderPlan(plan: Plan): string {
   const anomalyPart = plan.anomalies?.length ? `, ${plan.anomalies.length} anomalies` : ""
-  const lines = [`miner plan ${plan.date}: ${plan.corrections.length} corrections${anomalyPart}, ${plan.proposals.length} proposals`]
+  const lines = [
+    `miner plan ${plan.date}: ${plan.corrections.length} corrections${anomalyPart}, ${plan.proposals.length} proposals`,
+  ]
   for (const p of plan.proposals) {
     lines.push(`- ${p.rule_id} [${p.kind}] ${p.summary}`)
     lines.push(`  edits: ${p.edits.map((e) => e.file).join(", ") || "none"}`)
@@ -830,7 +965,8 @@ export async function runMiner(db: Database, o: MinerOpts = {}): Promise<string>
   const experience = readExperience(experiencePath)
 
   const { corrections, jevDown } = await collect(db, now, o.judge ?? realJudge)
-  if (jevDown) append(db, { session_id: null, event: "job.note", reason: "jev-unavailable", data: { job: "correction-miner" } })
+  if (jevDown)
+    append(db, { session_id: null, event: "job.note", reason: "jev-unavailable", data: { job: "correction-miner" } })
   const anomalies = collectAnomalies(db, now)
   if (!corrections.length && !anomalies.length) return "no corrections"
 
@@ -850,15 +986,27 @@ export async function runMiner(db: Database, o: MinerOpts = {}): Promise<string>
       session: a.session,
       rule_id: "session-anomaly",
     }))
-    const anomalySource = sourceFor("compact-state", SRC_ROOT) || sourceFor("workstream-cap", SRC_ROOT) || sourceFor("session-anomaly", SRC_ROOT)
+    const anomalySource =
+      sourceFor("compact-state", SRC_ROOT) ||
+      sourceFor("workstream-cap", SRC_ROOT) ||
+      sourceFor("session-anomaly", SRC_ROOT)
     targets.push({ rule: "session-anomaly", list: anomalyList, source: anomalySource })
   }
 
-  const plan: Plan = { date: new Date(now).toISOString().slice(0, 10), corrections, anomalies, proposals: [], skipped: [] }
+  const plan: Plan = {
+    date: new Date(now).toISOString().slice(0, 10),
+    corrections,
+    anomalies,
+    proposals: [],
+    skipped: [],
+  }
   for (const { rule, list, source } of targets) {
     const rej = recentRejection(experience, rule, now)
     if (rej) {
-      plan.skipped.push({ rule_id: rule, reason: `rejected on ${rej.date} (within ${REJECT_COOLDOWN_DAYS}d cooldown): ${rej.lesson}` })
+      plan.skipped.push({
+        rule_id: rule,
+        reason: `rejected on ${rej.date} (within ${REJECT_COOLDOWN_DAYS}d cooldown): ${rej.lesson}`,
+      })
       continue
     }
     try {
@@ -870,7 +1018,8 @@ export async function runMiner(db: Database, o: MinerOpts = {}): Promise<string>
       plan.skipped.push({ rule_id: rule, reason: `model call failed: ${(e as Error).message.slice(0, 200)}` })
     }
   }
-  if (!plan.proposals.length) return `no proposals (${corrections.length} corrections, ${anomalies.length} anomalies, ${targets.length} rules, ${plan.skipped.length} skipped)`
+  if (!plan.proposals.length)
+    return `no proposals (${corrections.length} corrections, ${anomalies.length} anomalies, ${targets.length} rules, ${plan.skipped.length} skipped)`
 
   if (dry) {
     ;(o.print ?? console.log)(renderPlan(plan))
@@ -878,6 +1027,16 @@ export async function runMiner(db: Database, o: MinerOpts = {}): Promise<string>
   }
   const corpus = o.corpus ?? defaultCorpusPath()
   const url = (o.publish ?? ((p: Plan) => publish(p, { repo, corpus })))(plan)
-  append(db, { session_id: null, event: "miner.pr", reason: url, data: { url, rules: plan.proposals.map((p) => p.rule_id), corrections: corrections.length, anomalies: anomalies.length } })
+  append(db, {
+    session_id: null,
+    event: "miner.pr",
+    reason: url,
+    data: {
+      url,
+      rules: plan.proposals.map((p) => p.rule_id),
+      corrections: corrections.length,
+      anomalies: anomalies.length,
+    },
+  })
   return `ok: ${url}`
 }

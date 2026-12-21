@@ -10,7 +10,12 @@ import { compactState } from "./policies/compact.ts"
 import { repoOf } from "./policies/guard.ts"
 import { injections } from "./policies/inject.ts"
 import { afterTool } from "./policies/after.ts"
-import { endSessionProcesses, keptProcessLine, registerShellProcesses, SESSION_END_BUDGET_MS } from "./policies/processes.ts"
+import {
+  endSessionProcesses,
+  keptProcessLine,
+  registerShellProcesses,
+  SESSION_END_BUDGET_MS,
+} from "./policies/processes.ts"
 import { objectiveLine } from "./policies/objective.ts"
 import { rememberAgentPid } from "./policies/cgroup.ts"
 import { killedLine } from "./policies/janitor.ts"
@@ -170,11 +175,18 @@ function pushToMain(command: string, cwd: string): { dir: string; target: string
     if (dryOrDelete) continue
     const remote = pos[0] ?? repoOpt
     if (remote !== "origin") continue
-    defaultBranch ??= gitOut(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], dir)?.replace(/^origin\//, "") ?? null
+    defaultBranch ??=
+      gitOut(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], dir)?.replace(/^origin\//, "") ?? null
     const mains = new Set(["main", "master", ...(defaultBranch ? [defaultBranch] : [])])
     const target = pos
       .slice(1)
-      .map((r) => r.replace(/^\+/, "").split(":").pop()!.replace(/^refs\/heads\//, ""))
+      .map((r) =>
+        r
+          .replace(/^\+/, "")
+          .split(":")
+          .pop()!
+          .replace(/^refs\/heads\//, ""),
+      )
       .find((t) => mains.has(t))
     if (target) return { dir, target }
   }
@@ -229,12 +241,22 @@ function landOnPush(env: Env): void {
 }
 
 function ensureSession(db: Database, ev: HarnessEvent): void {
-  const row = q1<{ tool: string; ended_at: number | null }>(db, "select tool, ended_at from sessions where id = ?", ev.session)
+  const row = q1<{ tool: string; ended_at: number | null }>(
+    db,
+    "select tool, ended_at from sessions where id = ?",
+    ev.session,
+  )
   if (row && row.tool !== "unknown" && (row.ended_at == null || ev.event === "session.end")) return
   if (ev.parentSession && !q1(db, "select 1 as x from sessions where id = ?", ev.parentSession)) {
     upsertSession(db, { id: ev.parentSession, tool: ev.tool })
   }
-  upsertSession(db, { id: ev.session, tool: ev.tool, parent_session_id: ev.parentSession ?? null, cwd: ev.cwd, repo: repoOf(ev.cwd) })
+  upsertSession(db, {
+    id: ev.session,
+    tool: ev.tool,
+    parent_session_id: ev.parentSession ?? null,
+    cwd: ev.cwd,
+    repo: repoOf(ev.cwd),
+  })
 }
 
 function liveNeighbours(db: Database, ev: HarnessEvent): string[] {
@@ -254,7 +276,11 @@ function liveNeighbours(db: Database, ev: HarnessEvent): string[] {
 
 // D38: render the live handoff of a repo with active worktrees; say so when another live session works there.
 function liveHandoffLine(db: Database, ev: HarnessEvent): string | null {
-  const s = q1<{ repo: string | null; cwd: string | null }>(db, "select repo, cwd from sessions where id = ?", ev.session)
+  const s = q1<{ repo: string | null; cwd: string | null }>(
+    db,
+    "select repo, cwd from sessions where id = ?",
+    ev.session,
+  )
   const main = q1<{ repo: string }>(
     db,
     "select repo from worktrees where state = 'active' and (repo = ? or path = ? or substr(?, 1, length(path) + 1) = path || '/') limit 1",
@@ -281,7 +307,9 @@ function liveHandoffLine(db: Database, ev: HarnessEvent): string | null {
     main,
     ev.time - LIVE_MS,
   )
-  return other ? `Other sessions work in ${main}. Read .harness/HANDOFF.live.md (in each worktree) to see who does what, and update your own entry with \`workstream_update\`.` : null
+  return other
+    ? `Other sessions work in ${main}. Read .harness/HANDOFF.live.md (in each worktree) to see who does what, and update your own entry with \`workstream_update\`.`
+    : null
 }
 
 const joinContext = (parts: (string | null | undefined)[]): string | undefined => {
@@ -353,7 +381,11 @@ async function route(env: Env, off: boolean): Promise<Out> {
       const workerSessions = [
         ...new Set(
           (
-            db.query("select worker_session_id as s from workers where parent_session_id = ? and worker_session_id is not null").all(ev.session) as {
+            db
+              .query(
+                "select worker_session_id as s from workers where parent_session_id = ? and worker_session_id is not null",
+              )
+              .all(ev.session) as {
               s: string
             }[]
           ).map((r) => r.s),
@@ -391,7 +423,11 @@ async function route(env: Env, off: boolean): Promise<Out> {
       landOnPush(env)
       if (!worker) return o
       const context = joinContext([o.decision.context, worker.context])
-      return { ...o, decision: { ...o.decision, outcome: "modify", context }, data: { ...(o.data ?? {}), workerId: worker.workerId, ...workerStartData(env, worker.workerId) } }
+      return {
+        ...o,
+        decision: { ...o.decision, outcome: "modify", context },
+        data: { ...(o.data ?? {}), workerId: worker.workerId, ...workerStartData(env, worker.workerId) },
+      }
     }
     case "stop": {
       if (off) return allow({ data: { reply: (ev.reply ?? "").slice(0, 4000) } })
@@ -419,7 +455,8 @@ export async function decide(ev: HarnessEvent): Promise<Decision> {
   try {
     db = ledger()
     ensureSession(db, ev)
-    const prior = q1<{ t: number | null }>(db, "select max(turn) as t from journal where session_id = ?", ev.session)?.t ?? 0
+    const prior =
+      q1<{ t: number | null }>(db, "select max(turn) as t from journal where session_id = ?", ev.session)?.t ?? 0
     const turn = prior + (ev.event === "prompt" ? 1 : 0)
     const off = isOff(db)
     const env: Env = { db, ev, turn }
@@ -427,14 +464,21 @@ export async function decide(ev: HarnessEvent): Promise<Decision> {
     const procMark = agentOf(ev) && ev.event === "tool.after" ? lastProcId(db) : 0
     let out: Out = await route(env, off)
     // The kill switch allows every call, and the journal says what the rules would have done.
-    if (off && ev.event !== "prompt" && out.event !== "transfer.frozen") out = { ...out, decision: ALLOW, reason: out.reason ?? "harness off" }
+    if (off && ev.event !== "prompt" && out.event !== "transfer.frozen")
+      out = { ...out, decision: ALLOW, reason: out.reason ?? "harness off" }
     const base = out.decision
 
     // Phase 7 injections ride on the call's decision. Each gets its own journal row, so "once per session" can be checked.
     const inj =
       base.outcome === "deny" || base.outcome === "ask"
         ? []
-        : [...injections(env), ...staleInjections(env), ...runtimeInjections(env), ...focusInjections(env), ...agentMessageInjections(env)]
+        : [
+            ...injections(env),
+            ...staleInjections(env),
+            ...runtimeInjections(env),
+            ...focusInjections(env),
+            ...agentMessageInjections(env),
+          ]
     const sent = inj.filter((i) => !i.advise).map((i) => i.text)
     // The outcome stays as it was: an allow that carries context is an allow with a note.
     const d: Decision = sent.length ? { ...base, context: joinContext([base.context, ...sent]) } : base
@@ -471,7 +515,12 @@ export async function decide(ev: HarnessEvent): Promise<Decision> {
     return d
   } catch (e: any) {
     try {
-      if (db) append(db, { session_id: ev.session || null, event: "core.error", reason: String(e?.message ?? e).slice(0, 500) })
+      if (db)
+        append(db, {
+          session_id: ev.session || null,
+          event: "core.error",
+          reason: String(e?.message ?? e).slice(0, 500),
+        })
     } catch {}
     throw e
   }

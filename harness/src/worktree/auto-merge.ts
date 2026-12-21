@@ -33,17 +33,34 @@ const SENSITIVE_PATTERNS: RegExp[] = [
 const DEP_OR_DOCKER_PATTERN =
   /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|pyproject\.toml|poetry\.lock|uv\.lock|go\.mod|go\.sum|Cargo\.toml|Cargo\.lock|Dockerfile(?:\.[^/]+)?|docker-compose[^/]*\.ya?ml)$/i
 
-const MERGE_VALUE_LONG = new Set(["--repo", "--body", "--body-file", "--subject", "--match-head-commit", "--author-email"])
+const MERGE_VALUE_LONG = new Set([
+  "--repo",
+  "--body",
+  "--body-file",
+  "--subject",
+  "--match-head-commit",
+  "--author-email",
+])
 const MERGE_VALUE_SHORT = new Set(["R", "b", "F", "t", "A"])
 
 const noul = (q: string): NoulQuestion => ({ q, fallback: () => 0.5 })
 
 const AUTO_MERGE_QUESTIONS: Record<string, NoulQuestion> = {
-  risk: noul("Judge the change itself from `title`, `files`, `additions`/`deletions`, and `diff_sample` (not the repo name). Does this PR introduce a concrete bug, security/auth vulnerability, breaking API/schema change, or production outage risk? Docs, tests, e2e catalogs, small config tweaks, and routine CVE/base-image upgrades are low risk (near 0)."),
-  blast_radius: noul("From `files` and `diff_sample`, does this PR modify shared runtime code, core routing/auth/storage logic, or multi-service prod config where a mistake would break multiple services or many users? Docs, tests, e2e catalogs, and single-service routine updates are low (near 0)."),
-  logic_change: noul("From `files` and `diff_sample`, does this PR change runtime control flow, API behavior, or business logic (rather than docs, tests, catalogs, config values, or mechanical dependency/image bumps)?"),
-  reversibility: noul("Would `git revert` fail to undo this PR (for example, irreversible data mutation, schema drop, or external state corruption)? Code, config, Dockerfile, docs, and test changes that cleanly revert with `git revert` are low (near 0)."),
-  complete: noul("From `title`, `files`, and `diff_sample`, does this PR look like finished work for its stated title (rather than a WIP stub, TODO placeholder, or half-wired change)? `diff_sample` is truncated to 4000 chars on larger PRs — never penalize truncation itself."),
+  risk: noul(
+    "Judge the change itself from `title`, `files`, `additions`/`deletions`, and `diff_sample` (not the repo name). Does this PR introduce a concrete bug, security/auth vulnerability, breaking API/schema change, or production outage risk? Docs, tests, e2e catalogs, small config tweaks, and routine CVE/base-image upgrades are low risk (near 0).",
+  ),
+  blast_radius: noul(
+    "From `files` and `diff_sample`, does this PR modify shared runtime code, core routing/auth/storage logic, or multi-service prod config where a mistake would break multiple services or many users? Docs, tests, e2e catalogs, and single-service routine updates are low (near 0).",
+  ),
+  logic_change: noul(
+    "From `files` and `diff_sample`, does this PR change runtime control flow, API behavior, or business logic (rather than docs, tests, catalogs, config values, or mechanical dependency/image bumps)?",
+  ),
+  reversibility: noul(
+    "Would `git revert` fail to undo this PR (for example, irreversible data mutation, schema drop, or external state corruption)? Code, config, Dockerfile, docs, and test changes that cleanly revert with `git revert` are low (near 0).",
+  ),
+  complete: noul(
+    "From `title`, `files`, and `diff_sample`, does this PR look like finished work for its stated title (rather than a WIP stub, TODO placeholder, or half-wired change)? `diff_sample` is truncated to 4000 chars on larger PRs — never penalize truncation itself.",
+  ),
 }
 
 const FACTOR_KEYS = ["blast_radius", "logic_change", "reversibility"] as const

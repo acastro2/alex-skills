@@ -1,5 +1,17 @@
 import type { Database } from "bun:sqlite"
-import { closeSync, constants, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, unlinkSync, writeSync } from "node:fs"
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fchmodSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs"
 import { join } from "node:path"
 import { append } from "../ledger/journal.ts"
 
@@ -17,10 +29,17 @@ interface WorkstreamRow {
 // `repo` is the main checkout path, the same value the worktrees table keeps.
 export function renderLive(db: Database, repo: string): string {
   const streams = db
-    .query("select id, owner_session_id, title, objective, non_goals, state, updated_at from workstreams where repo = ? and coalesce(state, '') != 'done' order by updated_at, id")
+    .query(
+      "select id, owner_session_id, title, objective, non_goals, state, updated_at from workstreams where repo = ? and coalesce(state, '') != 'done' order by updated_at, id",
+    )
     .all(repo) as WorkstreamRow[]
 
-  const out = [`# Live handoff: ${repo}`, "", "Rendered by the harness. Read only. Change your entry with the `workstream_update` tool.", ""]
+  const out = [
+    `# Live handoff: ${repo}`,
+    "",
+    "Rendered by the harness. Read only. Change your entry with the `workstream_update` tool.",
+    "",
+  ]
   if (streams.length === 0) out.push("No live workstreams.")
 
   for (const w of streams) {
@@ -32,11 +51,14 @@ export function renderLive(db: Database, repo: string): string {
     if (w.updated_at) out.push(`- Updated: ${new Date(w.updated_at).toISOString()}`)
 
     const trees = db
-      .query("select path, branch, state, sync_state from worktrees where workstream_id = ? and state != 'removed' order by created_at, id")
+      .query(
+        "select path, branch, state, sync_state from worktrees where workstream_id = ? and state != 'removed' order by created_at, id",
+      )
       .all(w.id) as { path: string; branch: string; state: string; sync_state: string | null }[]
     out.push("- Worktrees:")
     if (trees.length === 0) out.push("  - none")
-    for (const t of trees) out.push(`  - \`${t.path}\` on \`${t.branch}\` (${t.state}${t.sync_state ? `, ${t.sync_state}` : ""})`)
+    for (const t of trees)
+      out.push(`  - \`${t.path}\` on \`${t.branch}\` (${t.state}${t.sync_state ? `, ${t.sync_state}` : ""})`)
 
     const steps = db
       .query("select id, text, state from workstream_steps where workstream_id = ? order by position, id")
@@ -48,7 +70,12 @@ export function renderLive(db: Database, repo: string): string {
     const procs = w.owner_session_id
       ? (db
           .query("select pid, command, port, keep from processes where session_id = ? and ended_at is null order by id")
-          .all(w.owner_session_id) as { pid: number; command: string | null; port: number | null; keep: number | null }[])
+          .all(w.owner_session_id) as {
+          pid: number
+          command: string | null
+          port: number | null
+          keep: number | null
+        }[])
       : []
     out.push("- Running processes:")
     if (procs.length === 0) out.push("  - none")
@@ -70,7 +97,9 @@ const liveFailures = new Set<string>()
 // That is not a reason to fail the call: skip it, journal it once, and keep the other trees.
 export function writeLive(db: Database, repo: string): string[] {
   const text = renderLive(db, repo)
-  const trees = db.query("select path from worktrees where repo = ? and state = 'active'").all(repo) as { path: string }[]
+  const trees = db.query("select path from worktrees where repo = ? and state = 'active'").all(repo) as {
+    path: string
+  }[]
   const written: string[] = []
   for (const t of trees) {
     if (!existsSync(t.path)) continue

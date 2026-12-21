@@ -11,7 +11,15 @@ import { command } from "./ledger/authority.ts"
 import { upsertSession } from "./ledger/journal.ts"
 import { openChats } from "./open/chats.ts"
 import { MAX_TRANSFER_INPUT_BYTES, runTransfer } from "./transfer.ts"
-import { loadReadToken, loadSyncConfig, newMachineId, saveSyncConfig, syncConfigPath, validateEndpoint, validateLedger } from "./sync/config.ts"
+import {
+  loadReadToken,
+  loadSyncConfig,
+  newMachineId,
+  saveSyncConfig,
+  syncConfigPath,
+  validateEndpoint,
+  validateLedger,
+} from "./sync/config.ts"
 import { syncOnce, syncStatus } from "./sync/client.ts"
 import { fetchHistory, formatHistory, parseHistoryArgs } from "./sync/history.ts"
 import { exportAll } from "./sync/export.ts"
@@ -48,7 +56,11 @@ interface OpenRequest {
 }
 
 const openRequests = (db: Database) =>
-  db.query("select id, session_id, sha, digest, review_seq, created_at from requests where state = 'open' order by created_at, id").all() as OpenRequest[]
+  db
+    .query(
+      "select id, session_id, sha, digest, review_seq, created_at from requests where state = 'open' order by created_at, id",
+    )
+    .all() as OpenRequest[]
 
 function age(ms: number): string {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000))
@@ -61,7 +73,10 @@ function age(ms: number): string {
 function requests(db: Database): string {
   const rows = openRequests(db)
   if (!rows.length) return "No open harness requests.\n"
-  const out = rows.map((r) => `${r.sha.slice(0, 8)}  ${r.digest.slice(0, 8)}  asked by ${r.session_id ?? "unknown"}  ${age(r.created_at)} ago\n    to approve, run in your terminal: harness approve ${r.sha.slice(0, 8)}`)
+  const out = rows.map(
+    (r) =>
+      `${r.sha.slice(0, 8)}  ${r.digest.slice(0, 8)}  asked by ${r.session_id ?? "unknown"}  ${age(r.created_at)} ago\n    to approve, run in your terminal: harness approve ${r.sha.slice(0, 8)}`,
+  )
   return out.join("\n") + "\n"
 }
 
@@ -145,13 +160,30 @@ function approve(db: Database, prefix: string | undefined, tty: Tty): string {
   const r = matches[0]
   const sha8 = r.sha.slice(0, 8)
   const digest8 = r.digest.slice(0, 8)
-  const review = r.review_seq === null ? null : (db.query("select prompt_text t from journal where seq = ?").get(r.review_seq) as { t: string | null } | null)?.t
+  const review =
+    r.review_seq === null
+      ? null
+      : (db.query("select prompt_text t from journal where seq = ?").get(r.review_seq) as { t: string | null } | null)
+          ?.t
   const lines = sanitizeTtyText(review ?? "(no review text journaled)").split("\n")
-  const shown = lines.slice(0, 15).join("\n") + (lines.length > 15 ? `\n... ${lines.length - 15} more lines (full text on the harness page)` : "")
+  const shown =
+    lines.slice(0, 15).join("\n") +
+    (lines.length > 15 ? `\n... ${lines.length - 15} more lines (full text on the harness page)` : "")
   const asker = sanitizeTtyText(r.session_id ?? "unknown")
-  gate(tty, `\nHarness change ${sha8} (digest ${digest8}), asked by ${asker}, ${age(r.created_at)} ago\n\n${shown}\n\n`, digest8, `the digest (${digest8})`, `Approve harness change ${sha8}`)
+  gate(
+    tty,
+    `\nHarness change ${sha8} (digest ${digest8}), asked by ${asker}, ${age(r.created_at)} ago\n\n${shown}\n\n`,
+    digest8,
+    `the digest (${digest8})`,
+    `Approve harness change ${sha8}`,
+  )
   upsertSession(db, { id: CLI_SESSION, tool: "cli", interactive: true })
-  const out = command(db, { channel: "cli", session: CLI_SESSION, isRootSession: true, text: `HARNESS-OK ${sha8} ${digest8}` })
+  const out = command(db, {
+    channel: "cli",
+    session: CLI_SESSION,
+    isRootSession: true,
+    text: `HARNESS-OK ${sha8} ${digest8}`,
+  })
   if (out.kind !== "grant") throw new Exit(1, "The authority module did not accept this approval. Nothing granted.")
   return `Approved ${sha8} for 30 minutes (token ${out.tokenId}).\n`
 }
@@ -165,7 +197,8 @@ function parseOpenArgs(args: string[]): { hours: number; dryRun: boolean } {
       dryRun = true
     } else if (a === "--hours" || a.startsWith("--hours=")) {
       const raw = a === "--hours" ? args[++i] : a.slice("--hours=".length)
-      if (!raw || !/^\d+$/.test(raw)) throw new Exit(2, "harness open: --hours must be a whole number between 1 and 720")
+      if (!raw || !/^\d+$/.test(raw))
+        throw new Exit(2, "harness open: --hours must be a whole number between 1 and 720")
       const n = Number(raw)
       if (n < 1 || n > 720) throw new Exit(2, "harness open: --hours must be a whole number between 1 and 720")
       hours = n
@@ -219,9 +252,12 @@ function parseSyncSetup(args: string[]): { endpoint: string; ledger: string; mac
       if (v === undefined) throw new Error(`${a} needs a value`)
       return v
     }
-    if (a === "--endpoint" || a.startsWith("--endpoint=")) endpoint = a === "--endpoint" ? val() : a.slice("--endpoint=".length)
-    else if (a === "--ledger" || a.startsWith("--ledger=")) ledger = a === "--ledger" ? val() : a.slice("--ledger=".length)
-    else if (a === "--machine" || a.startsWith("--machine=")) machine = a === "--machine" ? val() : a.slice("--machine=".length)
+    if (a === "--endpoint" || a.startsWith("--endpoint="))
+      endpoint = a === "--endpoint" ? val() : a.slice("--endpoint=".length)
+    else if (a === "--ledger" || a.startsWith("--ledger="))
+      ledger = a === "--ledger" ? val() : a.slice("--ledger=".length)
+    else if (a === "--machine" || a.startsWith("--machine="))
+      machine = a === "--machine" ? val() : a.slice("--machine=".length)
     else throw new Error(`harness sync setup: unknown argument: ${a}`)
   }
   if (!endpoint) throw new Error("harness sync setup needs --endpoint URL")
@@ -240,8 +276,16 @@ async function syncCommand(rest: string[]): Promise<number> {
       const old = loadSyncConfig()
       if (old?.machine_name === opts.machine_name) machineId = old.machine_id
     } catch {}
-    saveSyncConfig({ endpoint: opts.endpoint, ledger: opts.ledger, machine_id: machineId, machine_name: opts.machine_name, token })
-    process.stdout.write(`configured sync: ${opts.endpoint} ledger=${opts.ledger} machine=${opts.machine_name} (${machineId})\nconfig: ${syncConfigPath()}\n`)
+    saveSyncConfig({
+      endpoint: opts.endpoint,
+      ledger: opts.ledger,
+      machine_id: machineId,
+      machine_name: opts.machine_name,
+      token,
+    })
+    process.stdout.write(
+      `configured sync: ${opts.endpoint} ledger=${opts.ledger} machine=${opts.machine_name} (${machineId})\nconfig: ${syncConfigPath()}\n`,
+    )
     return 0
   }
   if (sub === "status") {
@@ -285,12 +329,16 @@ async function syncCommand(rest: string[]): Promise<number> {
     return 0
   }
   if (sub !== "push") {
-    throw new Error("usage: harness sync [push|status|export --out FILE] | harness sync setup --endpoint URL [--ledger NAME] [--machine NAME]")
+    throw new Error(
+      "usage: harness sync [push|status|export --out FILE] | harness sync setup --endpoint URL [--ledger NAME] [--machine NAME]",
+    )
   }
   const db = openLedger()
   try {
     const r = await syncOnce(db)
-    process.stdout.write(`sync: pushed ${r.journal} journal, ${r.state} state in ${r.batches} batch(es); ${r.remaining} pending\n`)
+    process.stdout.write(
+      `sync: pushed ${r.journal} journal, ${r.state} state in ${r.batches} batch(es); ${r.remaining} pending\n`,
+    )
     return 0
   } finally {
     db.close()

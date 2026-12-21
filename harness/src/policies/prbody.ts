@@ -14,7 +14,8 @@ const MAX_BODY_BYTES = 65_536
 // A body written in the same command with the standard sections counts as read standards. `--draft`, a mermaid fence or the text `voice_check.py` alone do not: they are easy to add without reading (Alex, 2026-12-05).
 const WHY_SECTION = /^##\s+Why\b[^\n]*\n+(?!##)\S/im
 const PROOF_SECTION = /^##\s+(?:Proof|How\s+(?:it|the\s+safety|this)\s+was\s+(?:proven|tested))\b[^\n]*\n+(?!##)\S/im
-const DETAIL_SECTION = /^##\s+(?:What|Proof|Before|The\s+fix|How\s+(?:it|the\s+safety|this)\s+was\s+(?:proven|tested))\b[^\n]*\n+(?!##)\S/im
+const DETAIL_SECTION =
+  /^##\s+(?:What|Proof|Before|The\s+fix|How\s+(?:it|the\s+safety|this)\s+was\s+(?:proven|tested))\b[^\n]*\n+(?!##)\S/im
 const NONEMPTY_H2 = /^##\s+\S[^\n]*\n+(?!##)\S/gm
 const hasStructuredBody = (text: string) =>
   (WHY_SECTION.test(text) && DETAIL_SECTION.test(text)) ||

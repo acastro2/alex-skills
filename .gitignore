@@ -36,3 +36,4 @@ synced/
 .scratch/*
 .archify/*
 !harness/evals/
+harness/dist/

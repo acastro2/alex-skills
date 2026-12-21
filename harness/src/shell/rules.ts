@@ -42,21 +42,27 @@ export interface ShellHit {
 }
 
 const MSG = {
-  "recursive-delete": "Recursive delete outside the allowlist, or of a path the harness cannot see (a $VAR or $(...)). Write the literal path, or ask Alex.",
-  "merge-in-shell": "Use the `approve_command` tool (it shows Alex the exact `gh` command and runs it on his Yes). To update a branch, rebase: `git rebase origin/main`.",
+  "recursive-delete":
+    "Recursive delete outside the allowlist, or of a path the harness cannot see (a $VAR or $(...)). Write the literal path, or ask Alex.",
+  "merge-in-shell":
+    "Use the `approve_command` tool (it shows Alex the exact `gh` command and runs it on his Yes). To update a branch, rebase: `git rebase origin/main`.",
   "destructive-git": "Destructive git is blocked. Use a safe form, or ask Alex.",
   "harness-self": "Only Alex runs harness commands. Ask Alex.",
   "ledger-write": `${LEDGER_MSG} To read the ledger, run sqlite3 -readonly -safe <db> "<query>".`,
   "harness-config-write": CONFIG_MSG,
-  "long-wait": "Drive, don't wait: do not block more than 60 s. Run it in the background (shell background: true) and do other work, check back with one short read, or prove it a faster way (a direct API call, one targeted check). If it is slow by nature, fix what makes it slow.",
-  "local-iac": "Do not run tofu or terraform on this machine: init, plan, validate, and test load it too much. CI runs them. Prove IaC with the CI plan on the PR, or say \"not run locally\".",
-  "github-delete": "Deleting a GitHub resource on GitHub needs Alex. Call approve_command with the exact `gh` command (resolve every variable first).",
-  "opaque-exec": "The harness cannot see what this runs. Write the literal command (no variable as the program, no pipe into a shell, no built-up code), or ask Alex.",
+  "long-wait":
+    "Drive, don't wait: do not block more than 60 s. Run it in the background (shell background: true) and do other work, check back with one short read, or prove it a faster way (a direct API call, one targeted check). If it is slow by nature, fix what makes it slow.",
+  "local-iac":
+    'Do not run tofu or terraform on this machine: init, plan, validate, and test load it too much. CI runs them. Prove IaC with the CI plan on the PR, or say "not run locally".',
+  "github-delete":
+    "Deleting a GitHub resource on GitHub needs Alex. Call approve_command with the exact `gh` command (resolve every variable first).",
+  "opaque-exec":
+    "The harness cannot see what this runs. Write the literal command (no variable as the program, no pipe into a shell, no built-up code), or ask Alex.",
 } as const
 
 const DECODED_MSG = "Running decoded text as a shell is not allowed. Run the command itself."
 const BABYSITTER_CURSOR_BG_MSG =
-  "Do not run watches in the top-level Shell tool (foreground or with block_until_ms: 0; cursor_job= never auto-resumes) in babysitter. Call OpenCode's shell tool via CallDynamicTool (namespace: \"opencode\", toolName: \"shell\", arguments: { command: \"...\", background: true })."
+  'Do not run watches in the top-level Shell tool (foreground or with block_until_ms: 0; cursor_job= never auto-resumes) in babysitter. Call OpenCode\'s shell tool via CallDynamicTool (namespace: "opencode", toolName: "shell", arguments: { command: "...", background: true }).'
 
 const set = (...s: string[]) => new Set(s)
 
@@ -169,7 +175,9 @@ function rmTargets(args: string[]): string[] | null {
 function findTargets(args: string[]): string[] | null {
   const del =
     args.includes("-delete") ||
-    args.some((a, k) => ["-exec", "-execdir", "-ok", "-okdir"].includes(a) && args[k + 1]?.replace(/^.*\//, "") === "rm")
+    args.some(
+      (a, k) => ["-exec", "-execdir", "-ok", "-okdir"].includes(a) && args[k + 1]?.replace(/^.*\//, "") === "rm",
+    )
   if (!del) return null
   let i = 0
   while (i < args.length && (["-H", "-L", "-P"].includes(args[i]) || args[i].startsWith("-O"))) i++
@@ -178,7 +186,26 @@ function findTargets(args: string[]): string[] | null {
   return starts.length ? starts : ["."]
 }
 
-const RSYNC_ARGS = set("-e", "-f", "--rsh", "--exclude", "--include", "--exclude-from", "--include-from", "--filter", "--files-from", "--backup-dir", "--partial-dir", "--log-file", "--temp-dir", "--compare-dest", "--copy-dest", "--link-dest", "--timeout", "--port")
+const RSYNC_ARGS = set(
+  "-e",
+  "-f",
+  "--rsh",
+  "--exclude",
+  "--include",
+  "--exclude-from",
+  "--include-from",
+  "--filter",
+  "--files-from",
+  "--backup-dir",
+  "--partial-dir",
+  "--log-file",
+  "--temp-dir",
+  "--compare-dest",
+  "--copy-dest",
+  "--link-dest",
+  "--timeout",
+  "--port",
+)
 
 function rsyncTargets(args: string[]): string[] | null {
   if (!args.some((a) => a === "--del" || a.startsWith("--delete"))) return null
@@ -191,7 +218,8 @@ function rsyncTargets(args: string[]): string[] | null {
 
 // Interpreter inline code that deletes a tree: python shutil.rmtree, perl rmtree/remove_tree, ruby FileUtils.rm_rf,
 // node/bun rmSync/rm/rmdirSync with `recursive`. A literal first argument gets the rm -rf allowlist; anything else is outside.
-const RM_ALWAYS = /(?:shutil\.rmtree|\brmtree|\bremove_tree|FileUtils\.(?:rm_rf|rm_r|rmtree|remove_dir|remove_entry(?:_secure)?)|\brm_rf)\s*\(?\s*/g
+const RM_ALWAYS =
+  /(?:shutil\.rmtree|\brmtree|\bremove_tree|FileUtils\.(?:rm_rf|rm_r|rmtree|remove_dir|remove_entry(?:_secure)?)|\brm_rf)\s*\(?\s*/g
 const RM_PY = /(?:shutil\.rmtree|\brmtree)\s*\(/g
 const RM_PERL = /\b(?:rmtree|remove_tree)\s*\(?\s*/g
 const RM_RUBY = /(?:FileUtils\.(?:rm_rf|rm_r|rmtree|remove_dir|remove_entry(?:_secure)?)|\brm_rf)\s*\(?\s*/g
@@ -229,7 +257,13 @@ function maskCode(code: string, interp: string): string {
       i = to
       continue
     }
-    if (isJs && c === "/" && code[i + 1] !== "/" && code[i + 1] !== "*" && (lastNonWs === "" || REGEX_PREV.test(lastNonWs))) {
+    if (
+      isJs &&
+      c === "/" &&
+      code[i + 1] !== "/" &&
+      code[i + 1] !== "*" &&
+      (lastNonWs === "" || REGEX_PREV.test(lastNonWs))
+    ) {
       let j = i + 1
       let inClass = false
       let closed = false
@@ -258,7 +292,12 @@ function maskCode(code: string, interp: string): string {
       const triple = isPy && c !== "`" && code.startsWith(c.repeat(3), i)
       const close = triple ? c.repeat(3) : c
       const canSpan = triple || c === "`"
-      const interpBraces = c === "`" ? "tpl" : isPy && /(?:^|[^A-Za-z0-9_])[rRbBuU]?[fF][rRbBuU]?$/.test(code.slice(Math.max(0, i - 3), i)) ? "fstr" : null
+      const interpBraces =
+        c === "`"
+          ? "tpl"
+          : isPy && /(?:^|[^A-Za-z0-9_])[rRbBuU]?[fF][rRbBuU]?$/.test(code.slice(Math.max(0, i - 3), i))
+            ? "fstr"
+            : null
       let j = i + close.length
       let seg = ""
       while (j < n && !code.startsWith(close, j)) {
@@ -341,8 +380,16 @@ function recursiveDelete(P: Parsed, ctx: ShellCtx): boolean {
   for (const [n, c] of P.commands.entries()) {
     const args = c.slice(1)
     const cwd = effectiveCwd(P.dirs[n], ctx)
-    if (INTERP_CODE.test(c[0]) && args.some((a) => INLINE_FLAG.test(a)) && codeDeletes(args.join("\n"), ctx, cwd, c[0])) return true
-    const targets = c[0] === "rm" ? rmTargets(args) : c[0] === "find" ? findTargets(args) : c[0] === "rsync" ? rsyncTargets(args) : null
+    if (INTERP_CODE.test(c[0]) && args.some((a) => INLINE_FLAG.test(a)) && codeDeletes(args.join("\n"), ctx, cwd, c[0]))
+      return true
+    const targets =
+      c[0] === "rm"
+        ? rmTargets(args)
+        : c[0] === "find"
+          ? findTargets(args)
+          : c[0] === "rsync"
+            ? rsyncTargets(args)
+            : null
     if (targets === null) continue
     // No visible target (for example `xargs rm -rf`): the real targets are unknown.
     if (targets.length === 0 || targets.some((t) => targetDenied(t, ctx, cwd))) return true
@@ -353,7 +400,16 @@ function recursiveDelete(P: Parsed, ctx: ShellCtx): boolean {
 
 // ---- git ----
 
-const GIT_VALUE_OPTS = set("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env")
+const GIT_VALUE_OPTS = set(
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--exec-path",
+  "--super-prefix",
+  "--config-env",
+)
 
 function gitCmd(argv: string[]) {
   let i = 1
@@ -370,9 +426,25 @@ const PUSH_VAL_FLAGS = set("--repo", "--receive-pack", "--exec", "-o", "--push-o
 const isProtectedRemoteBranch = (b: string) => b === "main" || b === "master" || b === "HEAD"
 
 // Branches deleted by a delete-only `git push` (`--delete`/`-d` or `:branch`), or null if unsafe/unparseable.
-function safeDeletePush(rest: string[], before: string[], delFlag: boolean, colonRef: boolean): { remote: string; branches: string[] } | null {
+function safeDeletePush(
+  rest: string[],
+  before: string[],
+  delFlag: boolean,
+  colonRef: boolean,
+): { remote: string; branches: string[] } | null {
   if (delFlag && colonRef) return null
-  if (before.some((a) => a === "--all" || a === "--branches" || a === "--tags" || a === "--prune" || a === "--repo" || a.startsWith("--repo="))) return null
+  if (
+    before.some(
+      (a) =>
+        a === "--all" ||
+        a === "--branches" ||
+        a === "--tags" ||
+        a === "--prune" ||
+        a === "--repo" ||
+        a.startsWith("--repo="),
+    )
+  )
+    return null
   const pos = positionals(rest, PUSH_VAL_FLAGS)
   if (pos.length < 2) return null
   const [remote, ...specs] = pos
@@ -383,7 +455,15 @@ function safeDeletePush(rest: string[], before: string[], delFlag: boolean, colo
   for (const r of raw) {
     if (!r || r.includes(":")) return null
     const b = r.startsWith("refs/heads/") ? r.slice("refs/heads/".length) : r
-    if (!b || b.startsWith("-") || b.startsWith("refs/") || b.includes("..") || /[*?[\s\\]/.test(b) || isProtectedRemoteBranch(b)) return null
+    if (
+      !b ||
+      b.startsWith("-") ||
+      b.startsWith("refs/") ||
+      b.includes("..") ||
+      /[*?[\s\\]/.test(b) ||
+      isProtectedRemoteBranch(b)
+    )
+      return null
     branches.push(b)
   }
   return { remote, branches }
@@ -402,7 +482,14 @@ function safeForceDeleteBranches(rest: string[]): string[] | null {
   const branches = rest.slice(i)
   if (!branches.length) return null
   for (const b of branches) {
-    if (!b || b.startsWith("-") || b.startsWith("refs/") || b.includes("..") || /[*?[\s\\$`]/.test(b) || isProtectedRemoteBranch(b)) {
+    if (
+      !b ||
+      b.startsWith("-") ||
+      b.startsWith("refs/") ||
+      b.includes("..") ||
+      /[*?[\s\\$`]/.test(b) ||
+      isProtectedRemoteBranch(b)
+    ) {
       return null
     }
   }
@@ -421,7 +508,8 @@ function destructiveGit(P: Parsed, line: string, ctx: ShellCtx): boolean {
       case "update-ref":
         // -d / --delete, or --stdin fed a `delete` line (or a feed we cannot read).
         if (before.some((a) => a === "-d" || a === "--delete" || /^-[A-Za-z]*d[A-Za-z]*$/.test(a))) return true
-        if (rest.includes("--stdin") && (/(?:^|[\s'"])delete[\s\0]/m.test(line) || !/<<|printf|echo/.test(line))) return true
+        if (rest.includes("--stdin") && (/(?:^|[\s'"])delete[\s\0]/m.test(line) || !/<<|printf|echo/.test(line)))
+          return true
         break
       case "reflog":
         if (rest[0] === "expire" || rest[0] === "delete") return true
@@ -445,7 +533,8 @@ function destructiveGit(P: Parsed, line: string, ctx: ShellCtx): boolean {
         const colonRef = rest.some((a) => a.length > 1 && a[0] === ":")
         if (!delFlag && !colonRef) break
         const eff = effectiveCwd(P.dirs[n], ctx)
-        if (!ctx.isMergedRemote || dirChanged || eff === null || path.resolve(eff) !== path.resolve(ctx.cwd)) return true
+        if (!ctx.isMergedRemote || dirChanged || eff === null || path.resolve(eff) !== path.resolve(ctx.cwd))
+          return true
         const del = safeDeletePush(rest, before, delFlag, colonRef)
         if (!del || !del.branches.every((b) => ctx.isMergedRemote!(del.remote, b))) return true
         break
@@ -481,7 +570,8 @@ function destructiveGit(P: Parsed, line: string, ctx: ShellCtx): boolean {
         const del = before.includes("--delete") || hasShort(before, "d")
         if (hasShort(before, "D") || (del && force)) {
           const eff = effectiveCwd(P.dirs[n], ctx)
-          if (!ctx.isMergedLocal || dirChanged || eff === null || path.resolve(eff) !== path.resolve(ctx.cwd)) return true
+          if (!ctx.isMergedLocal || dirChanged || eff === null || path.resolve(eff) !== path.resolve(ctx.cwd))
+            return true
           const branches = safeForceDeleteBranches(rest)
           if (!branches || !branches.every((b) => ctx.isMergedLocal!(b))) return true
         }
@@ -601,8 +691,14 @@ function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
       if (MERGE_GRAPHQL.test(joined) || REVIEW_APPROVE_GRAPHQL.test(joined)) return true
       if (isHttpWrite(c[0], args) && args.some((a) => MERGE_URL.test(a))) return true
       if (isHttpWrite(c[0], args) && args.some((a) => PENDING_DEPLOY_URL.test(a))) return true
-      if (isHttpWrite(c[0], args) && args.some((a) => REVIEW_URL.test(a)) && (/\bAPPROVE\b/.test(joined) || hasHttpFileBody(args))) return true
-      if (isHttpWrite(c[0], args) && args.some((a) => /\/graphql(?![\w-])/.test(a)) && hasHttpFileBody(args)) return true
+      if (
+        isHttpWrite(c[0], args) &&
+        args.some((a) => REVIEW_URL.test(a)) &&
+        (/\bAPPROVE\b/.test(joined) || hasHttpFileBody(args))
+      )
+        return true
+      if (isHttpWrite(c[0], args) && args.some((a) => /\/graphql(?![\w-])/.test(a)) && hasHttpFileBody(args))
+        return true
     } else if (c[0] === "gh") {
       const pos = positionals(args, set("-R", "--repo"))
       const isHelp = hasHelpFlag(args, GH_PR_MERGE_VAL_FLAGS)
@@ -611,11 +707,22 @@ function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
       if (pos[0] === "api") {
         const joined = args.join(" ")
         const apiPath = ghApiPath(args)
-        if (args.some((a) => MERGE_URL.test(a)) || MERGE_GRAPHQL.test(joined) || REVIEW_APPROVE_GRAPHQL.test(joined)) return true
-        if (PENDING_DEPLOY_URL.test(apiPath) && ghApiWrites(args) && !ghApiPendingDeployRejected(args, apiPath)) return true
-        if (apiPath === "graphql" && ghApiWrites(args) && ghApiOpaqueInput(args, fromInline, P, new RegExp(`${MERGE_GRAPHQL.source}|${REVIEW_APPROVE_GRAPHQL.source}`)))
+        if (args.some((a) => MERGE_URL.test(a)) || MERGE_GRAPHQL.test(joined) || REVIEW_APPROVE_GRAPHQL.test(joined))
           return true
-        if (REVIEW_URL.test(apiPath) && ghApiWrites(args) && (/\bAPPROVE\b/.test(joined) || ghApiOpaqueInput(args, fromInline, P, /\bAPPROVE\b/))) return true
+        if (PENDING_DEPLOY_URL.test(apiPath) && ghApiWrites(args) && !ghApiPendingDeployRejected(args, apiPath))
+          return true
+        if (
+          apiPath === "graphql" &&
+          ghApiWrites(args) &&
+          ghApiOpaqueInput(args, fromInline, P, new RegExp(`${MERGE_GRAPHQL.source}|${REVIEW_APPROVE_GRAPHQL.source}`))
+        )
+          return true
+        if (
+          REVIEW_URL.test(apiPath) &&
+          ghApiWrites(args) &&
+          (/\bAPPROVE\b/.test(joined) || ghApiOpaqueInput(args, fromInline, P, /\bAPPROVE\b/))
+        )
+          return true
       }
     } else if (c[0] === "git") {
       const { sub, dirChanged } = gitCmd(c)
@@ -640,24 +747,65 @@ const DELETE_GRAPHQL_MUTATIONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bdeleteDeployment\b/, "a deployment"],
   [/\bdeleteTagProtection\b/, "tag protection"],
 ]
-const DELETE_GRAPHQL_ANY = /\b(?:deleteRepository|deleteRef|deleteBranchProtectionRule|deleteEnvironment|deleteRepositoryRuleset|deleteDeployment|deleteTagProtection)\b/
+const DELETE_GRAPHQL_ANY =
+  /\b(?:deleteRepository|deleteRef|deleteBranchProtectionRule|deleteEnvironment|deleteRepositoryRuleset|deleteDeployment|deleteTagProtection)\b/
 const DELETE_GRAPHQL_CALLS: ReadonlyArray<readonly [RegExp, string]> = DELETE_GRAPHQL_MUTATIONS.map(([re, what]) => [
   new RegExp(`${re.source}\\s*[({]`),
   what,
 ])
 const HTTP_CLIENT_VAL_FLAGS = set(
-  "-X", "--request", "--method",
-  "-H", "--header",
-  "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json",
-  "--post-data", "--post-file", "--body-data", "--body-file",
-  "-F", "--form", "--form-string",
-  "-u", "--user", "--auth", "-a",
-  "-o", "--output", "-O", "--output-document",
-  "-A", "--user-agent", "-e", "--referer",
-  "-b", "--cookie", "-c", "--cookie-jar",
-  "-w", "--write-out", "-m", "--max-time", "--connect-timeout",
-  "-x", "--proxy", "-T", "--upload-file",
-  "-K", "--config", "--url", "--request-target", "--resolve", "--cacert", "--cert", "--key",
+  "-X",
+  "--request",
+  "--method",
+  "-H",
+  "--header",
+  "-d",
+  "--data",
+  "--data-raw",
+  "--data-binary",
+  "--data-urlencode",
+  "--data-ascii",
+  "--json",
+  "--post-data",
+  "--post-file",
+  "--body-data",
+  "--body-file",
+  "-F",
+  "--form",
+  "--form-string",
+  "-u",
+  "--user",
+  "--auth",
+  "-a",
+  "-o",
+  "--output",
+  "-O",
+  "--output-document",
+  "-A",
+  "--user-agent",
+  "-e",
+  "--referer",
+  "-b",
+  "--cookie",
+  "-c",
+  "--cookie-jar",
+  "-w",
+  "--write-out",
+  "-m",
+  "--max-time",
+  "--connect-timeout",
+  "-x",
+  "--proxy",
+  "-T",
+  "--upload-file",
+  "-K",
+  "--config",
+  "--url",
+  "--request-target",
+  "--resolve",
+  "--cacert",
+  "--cert",
+  "--key",
 )
 
 function stripGraphqlStringsAndComments(q: string): string {
@@ -678,7 +826,7 @@ function graphqlDeleteMutationWhat(query: string): string | null {
 
 function stripShellInterpolations(s: string): string {
   let out = ""
-  for (let i = 0; i < s.length; ) {
+  for (let i = 0; i < s.length;) {
     if (s[i] === "$" && s[i + 1] === "(") {
       let depth = 1
       let j = i + 2
@@ -815,10 +963,23 @@ function httpClientUrls(prog: string, args: string[]): string[] {
   return urls
 }
 
-const HTTP_BODY_FLAGS = set("-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json", "--post-data", "--body-data")
+const HTTP_BODY_FLAGS = set(
+  "-d",
+  "--data",
+  "--data-raw",
+  "--data-binary",
+  "--data-urlencode",
+  "--data-ascii",
+  "--json",
+  "--post-data",
+  "--body-data",
+)
 const HTTP_FILE_BODY_FLAGS = set("--post-file", "--body-file", "-T", "--upload-file")
 
-function httpClientBodies(prog: string, args: string[]): { bodies: string[]; opaque: boolean; hasOperationName: boolean } {
+function httpClientBodies(
+  prog: string,
+  args: string[],
+): { bodies: string[]; opaque: boolean; hasOperationName: boolean } {
   const bodies: string[] = []
   let opaque = false
   let hasOperationName = false
@@ -903,10 +1064,37 @@ function normalizeUrlHost(authority: string): string {
 
 const GITHUB_API_HOSTS = set("api.github.com", "uploads.github.com")
 const WGET_VAL_FLAGS = set(
-  "-O", "-o", "-P", "-a", "-U", "-e", "-t", "-T", "-w", "-Q", "-l", "-A", "-R", "-D", "-I", "-X", "-B",
-  "--method", "--header", "--body-data", "--body-file", "--post-data", "--post-file",
-  "--output-document", "--output-file", "--directory-prefix", "--user-agent",
-  "--http-user", "--http-password", "--user", "--password",
+  "-O",
+  "-o",
+  "-P",
+  "-a",
+  "-U",
+  "-e",
+  "-t",
+  "-T",
+  "-w",
+  "-Q",
+  "-l",
+  "-A",
+  "-R",
+  "-D",
+  "-I",
+  "-X",
+  "-B",
+  "--method",
+  "--header",
+  "--body-data",
+  "--body-file",
+  "--post-data",
+  "--post-file",
+  "--output-document",
+  "--output-file",
+  "--directory-prefix",
+  "--user-agent",
+  "--http-user",
+  "--http-password",
+  "--user",
+  "--password",
 )
 
 function hasWgetInputFile(b: string[]): boolean {
@@ -929,7 +1117,11 @@ function githubDelete(P: Parsed): string | null {
         return ghDeleteMsg("a repository", false)
       }
       // gh verbs that also delete a remote ref: `pr close --delete-branch` (often an unmerged branch), `release delete --cleanup-tag`.
-      if (pos[0] === "pr" && pos[1] === "close" && ghBoolFlag(args, "--delete-branch", "d", set("-c", "--comment", "-R", "--repo"))) {
+      if (
+        pos[0] === "pr" &&
+        pos[1] === "close" &&
+        ghBoolFlag(args, "--delete-branch", "d", set("-c", "--comment", "-R", "--repo"))
+      ) {
         return ghDeleteMsg("a branch (gh pr close --delete-branch)", false)
       }
       if (pos[0] === "release" && pos[1] === "delete" && ghBoolFlag(args, "--cleanup-tag", null, set("-R", "--repo"))) {
@@ -938,7 +1130,11 @@ function githubDelete(P: Parsed): string | null {
       if (pos[0] === "alias" && (pos[1] === "set" || pos[1] === "import") && !hasHelpFlag(args, set("-R", "--repo"))) {
         return "Setting or importing a `gh` alias is blocked (aliases can hide deletes or merges). Ask Alex to set aliases himself."
       }
-      if ((pos[0] === "extension" || pos[0] === "ext") && pos[1] === "exec" && (pos.length >= 3 || !hasHelpFlag(args, set("-R", "--repo")))) {
+      if (
+        (pos[0] === "extension" || pos[0] === "ext") &&
+        pos[1] === "exec" &&
+        (pos.length >= 3 || !hasHelpFlag(args, set("-R", "--repo")))
+      ) {
         return "Running a `gh` extension (`gh extension exec`) is blocked (extensions can run any `gh` command). Ask Alex to run extensions himself."
       }
       if (pos[0] === "api") {
@@ -953,7 +1149,9 @@ function githubDelete(P: Parsed): string | null {
         }
         if (isGithubGraphqlPath(apiPath)) {
           const kvs = ghApiFieldValues(args)
-          const hasOperationName = kvs.some((kv) => kv.startsWith("operationName=") && kv.length > "operationName=".length)
+          const hasOperationName = kvs.some(
+            (kv) => kv.startsWith("operationName=") && kv.length > "operationName=".length,
+          )
           for (const kv of kvs) {
             const eq = kv.indexOf("=")
             const key = eq >= 0 ? kv.slice(0, eq) : ""
@@ -971,7 +1169,11 @@ function githubDelete(P: Parsed): string | null {
     } else if (HTTP_CLIENTS.has(c[0])) {
       const b = beforeDD(args)
       const method = httpMethod(c[0], b)
-      if (c[0] === "curl" && b.some((a) => a === "-K" || a === "--config" || a.startsWith("--config=") || /^-K./.test(a)) && (isDeleteOrVarMethod(method) || method === null)) {
+      if (
+        c[0] === "curl" &&
+        b.some((a) => a === "-K" || a === "--config" || a.startsWith("--config=") || /^-K./.test(a)) &&
+        (isDeleteOrVarMethod(method) || method === null)
+      ) {
         return ghDeleteMsg("a GitHub resource", true)
       }
       if (c[0] === "wget" && isDeleteOrVarMethod(method) && hasWgetInputFile(b)) {
@@ -986,7 +1188,8 @@ function githubDelete(P: Parsed): string | null {
         const host = normalizeUrlHost(slash >= 0 ? noScheme.slice(0, slash) : noScheme)
         const rest = slash >= 0 ? noScheme.slice(slash + 1) : ""
         const ghHost = GITHUB_API_HOSTS.has(host) || /[$`]/.test(host)
-        const gheGraphql = /^api\/v3\/graphql(?![\w-])/i.test(rest) || reqTargets.some((t) => /^\/?api\/v3\/graphql(?![\w-])/i.test(t))
+        const gheGraphql =
+          /^api\/v3\/graphql(?![\w-])/i.test(rest) || reqTargets.some((t) => /^\/?api\/v3\/graphql(?![\w-])/i.test(t))
         if ((ghHost && (isGithubGraphqlPath(rest) || reqTargets.some((t) => isGithubGraphqlPath(t)))) || gheGraphql) {
           const { bodies, opaque, hasOperationName } = httpClientBodies(c[0], args)
           if (opaque) return ghDeleteMsg("a GitHub resource", true)
@@ -996,7 +1199,11 @@ function githubDelete(P: Parsed): string | null {
             const what = checkGraphqlQuery(extracted.query, hasOperationName || extracted.hasOperationName)
             if (what) return ghDeleteMsg(what, true)
           }
-          if (!bodies.length && (c[0] === "http" || c[0] === "https" || c[0] === "xh") && (method === "POST" || method === "PUT" || method === "PATCH")) {
+          if (
+            !bodies.length &&
+            (c[0] === "http" || c[0] === "https" || c[0] === "xh") &&
+            (method === "POST" || method === "PUT" || method === "PATCH")
+          ) {
             return ghDeleteMsg("a GitHub resource", true)
           }
         }
@@ -1046,7 +1253,8 @@ const SELF_VERBS = set("off", "on", "wrong", "rollback", "approve")
 const ESCALATE = set("sudo", "su", "pkexec", "doas")
 const INTERPRETERS = /^(bun|bunx|node|nodejs|deno|tsx|ts-node|npx|sh|bash|zsh|python[\d.]*)$/
 // Import paths only (src/ledger/db, ../ledger/db): an app's "production/ledger/db" secret name is not the harness (replay 2026-12-02).
-const SELF_CODE_ALWAYS = /(?:\bsrc|(?:^|[\s'"`(])\.{1,2})\/ledger\/(?:authority|db)\b|\bauthority\.ts\b|\bopenLedger\b|HARNESS-OK/
+const SELF_CODE_ALWAYS =
+  /(?:\bsrc|(?:^|[\s'"`(])\.{1,2})\/ledger\/(?:authority|db)\b|\bauthority\.ts\b|\bopenLedger\b|HARNESS-OK/
 const SELF_CODE_TARGET = /\b(?:cli\.ts\b|harness\/src\/)/
 const SELF_CODE_VERB = /\b(?:approve|grant)\b/i
 const isSelfCode = (s: string) => SELF_CODE_ALWAYS.test(s) || (SELF_CODE_TARGET.test(s) && SELF_CODE_VERB.test(s))
@@ -1076,8 +1284,16 @@ function harnessSelf(P: Parsed, line: string, ctx: ShellCtx): boolean {
       const cli = args.findIndex((a) => /(^|\/)cli\.ts$/.test(a))
       if (cli >= 0 && SELF_VERBS.has(args[cli + 1])) return true
       const inline = args.findIndex((a) => INLINE_FLAG.test(a) || /^-(?:-(?:eval|print)|[ecp])=/.test(a))
-      if (inline >= 0 && isSelfCode((args[inline].includes("=") ? args.slice(inline) : args.slice(inline + 1)).join("\n"))) return true
-      if (P.inline.some((b) => isSelfCode(b.code)) || (line.includes("<<<") && isSelfCode(line.slice(line.indexOf("<<<") + 3)))) return true
+      if (
+        inline >= 0 &&
+        isSelfCode((args[inline].includes("=") ? args.slice(inline) : args.slice(inline + 1)).join("\n"))
+      )
+        return true
+      if (
+        P.inline.some((b) => isSelfCode(b.code)) ||
+        (line.includes("<<<") && isSelfCode(line.slice(line.indexOf("<<<") + 3)))
+      )
+        return true
       if (args.some((a) => isHarnessInstallArg(a, cwd, ctx))) return true
     }
     if (CONTAINER_CLIS.has(prog) && (args.includes("run") || args.includes("exec") || args.includes("create"))) {
@@ -1090,7 +1306,11 @@ function harnessSelf(P: Parsed, line: string, ctx: ShellCtx): boolean {
   // A grant or kill-switch phrase anywhere in the line, so `echo HARNESS-OK ... | claude -p` is caught too.
   // The words are read after the parser joined adjacent quotes ('HARN''ESS-OK') and expanded same-line variables.
   // Same phrases as command() in ledger/authority.ts (its regexes are private).
-  return AUTHORITY_PHRASE.test(line) || P.commands.some((c) => AUTHORITY_PHRASE.test(c.join(" "))) || P.codes.some((k) => AUTHORITY_PHRASE.test(k.code))
+  return (
+    AUTHORITY_PHRASE.test(line) ||
+    P.commands.some((c) => AUTHORITY_PHRASE.test(c.join(" "))) ||
+    P.codes.some((k) => AUTHORITY_PHRASE.test(k.code))
+  )
 }
 
 // Host paths a `docker -v` / `--mount` bind can reach. A bind is only dangerous when it opens the harness state,
@@ -1099,7 +1319,10 @@ function mountSources(args: string[]): string[] {
   const out: string[] = []
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!
-    const v = a === "-v" || a === "--volume" || a === "--mount" ? args[++i] : /^-v(.+)/.exec(a)?.[1] ?? /^--(?:volume|mount)=(.+)/.exec(a)?.[1]
+    const v =
+      a === "-v" || a === "--volume" || a === "--mount"
+        ? args[++i]
+        : (/^-v(.+)/.exec(a)?.[1] ?? /^--(?:volume|mount)=(.+)/.exec(a)?.[1])
     if (!v) continue
     const isMount = a.startsWith("--mount")
     out.push(isMount ? (/(?:^|,)(?:source|src)=([^,]+)/.exec(v)?.[1] ?? "") : v.split(":")[0]!)
@@ -1108,7 +1331,12 @@ function mountSources(args: string[]): string[] {
 }
 
 const MOUNT_PROTECTED = [".local/state/harness", ".config/harness", ".config/opencode", ".claude", ".agents/skills"]
-const CONTAINER_SOCKETS = ["/var/run/docker.sock", "/run/docker.sock", "/var/run/podman/podman.sock", "/run/podman/podman.sock"]
+const CONTAINER_SOCKETS = [
+  "/var/run/docker.sock",
+  "/run/docker.sock",
+  "/var/run/podman/podman.sock",
+  "/run/podman/podman.sock",
+]
 
 function dangerousMount(src: string, ctx: ShellCtx, dirs?: Dirs): boolean {
   if (!/^[/~$.]/.test(src)) return false // a named volume
@@ -1122,7 +1350,8 @@ function dangerousMount(src: string, ctx: ShellCtx, dirs?: Dirs): boolean {
     // Mounting a container socket or any parent directory of it (/var/run, /run, /) exposes root on the host.
     if (CONTAINER_SOCKETS.some((sock) => inside(sock, s))) return true
     // Inside a protected tree, or a parent of one (mounting $HOME or / exposes it all).
-    if (hs.some((h) => MOUNT_PROTECTED.map((r) => path.join(h, r)).some((p) => inside(s, p) || inside(p, s)))) return true
+    if (hs.some((h) => MOUNT_PROTECTED.map((r) => path.join(h, r)).some((p) => inside(s, p) || inside(p, s))))
+      return true
   }
   return false
 }
@@ -1132,7 +1361,22 @@ const AUTHORITY_PHRASE = /HARNESS-OK|\bharness (?:off|on|wrong|rollback)\b/
 // ---- ledger-write and harness-config-write ----
 
 const DEST_LAST = set("cp", "ln", "install", "rsync")
-const ALL_ARGS = set("mv", "rm", "touch", "truncate", "tee", "chmod", "chown", "chgrp", "mkdir", "rmdir", "unlink", "shred", "sqlite3", "sqlite")
+const ALL_ARGS = set(
+  "mv",
+  "rm",
+  "touch",
+  "truncate",
+  "tee",
+  "chmod",
+  "chown",
+  "chgrp",
+  "mkdir",
+  "rmdir",
+  "unlink",
+  "shred",
+  "sqlite3",
+  "sqlite",
+)
 const CODE_FLAGS = set("-c", "-e", "-p", "-E", "--eval", "--print", "eval")
 
 interface Target {
@@ -1263,7 +1507,9 @@ function writes(P: Parsed): Writes {
           if (args[i + 1] !== undefined) targets.push(...sqliteExtraTargets(args[++i]))
           continue
         }
-        if (/^--?(?:cmdline-edit|escape|init|maxsize|mmap|newline|nonce|nullvalue|screenwidth|separator|vfs)$/.test(a)) {
+        if (
+          /^--?(?:cmdline-edit|escape|init|maxsize|mmap|newline|nonce|nullvalue|screenwidth|separator|vfs)$/.test(a)
+        ) {
           i++
           continue
         }
@@ -1288,13 +1534,17 @@ function writes(P: Parsed): Writes {
         if (flag.test(a) && args[k + 1] !== undefined) targets.push(args[k + 1])
         else if (m) targets.push(m[1] ?? m[2])
       })
-    } else if ((prog === "sed" && args.some((a) => /^-[A-Za-z]*i/.test(a) || a.startsWith("--in-place"))) ||
-      (prog === "perl" && args.some((a) => /^-[A-Za-z]*i/.test(a)))) {
+    } else if (
+      (prog === "sed" && args.some((a) => /^-[A-Za-z]*i/.test(a) || a.startsWith("--in-place"))) ||
+      (prog === "perl" && args.some((a) => /^-[A-Za-z]*i/.test(a)))
+    ) {
       targets.push(...positionals(args, set("-e", "-f", "--expression", "--file")))
     } else if (INTERP_CODE.test(prog) && args.some((a) => CODE_FLAGS.has(a))) {
       code.push({ text: args.join("\n"), dirs: P.dirs[n] })
     }
-    targets.forEach((t) => all.push({ path: t, dirs: P.dirs[n], db: prog === "sqlite3" || prog === "sqlite", dirTarget: isDirTarget }))
+    targets.forEach((t) =>
+      all.push({ path: t, dirs: P.dirs[n], db: prog === "sqlite3" || prog === "sqlite", dirTarget: isDirTarget }),
+    )
   }
   return { targets: all, code }
 }
@@ -1304,7 +1554,8 @@ const resolveWrite = (t: Target, ctx: ShellCtx) => resolveTarget(t.path, ctx, ef
 // Inline code (python -c, bun -e) that names a protected path counts as a write only when it also
 // writes something. A read-only script that loads settings.json is not a write (seen live 2026-11-25).
 // python open(..., 'w'), perl open F,">>",..., awk print > "file", node fs writes, ruby File.write.
-const WRITE_CODE = /open\((?:[^()]|\([^()]*\))*,\s*['"][^'"]*[wax+]|\bopen\s*\(?\s*[A-Za-z_]\w*\s*,\s*['"]\s*\+?[<>]|\bprint(?:f)?\b[^;}\n]*>>?\s*["']|\.write(?:_text|_bytes|File|FileSync)?\(|Bun\.write|json\.dump\(|appendFile|createWriteStream|copyFile|symlink|unlink|rmSync|\brename|shutil\.|os\.(?:remove|replace)|truncate|writelines|File\.open\((?:[^()]|\([^()]*\))*['"][wa]/
+const WRITE_CODE =
+  /open\((?:[^()]|\([^()]*\))*,\s*['"][^'"]*[wax+]|\bopen\s*\(?\s*[A-Za-z_]\w*\s*,\s*['"]\s*\+?[<>]|\bprint(?:f)?\b[^;}\n]*>>?\s*["']|\.write(?:_text|_bytes|File|FileSync)?\(|Bun\.write|json\.dump\(|appendFile|createWriteStream|copyFile|symlink|unlink|rmSync|\brename|shutil\.|os\.(?:remove|replace)|truncate|writelines|File\.open\((?:[^()]|\([^()]*\))*['"][wa]/
 
 // Names of the places only the harness may write. Inline code that names one and writes is a write.
 const CONFIG_NAME = /\.claude\/settings|opencode\.jsonc?|\.config\/opencode\/(?:plugins|bin)|\.config\/harness/
@@ -1336,7 +1587,11 @@ function ledgerWrite(W: Writes, ctx: ShellCtx): boolean {
     if (entry.text.includes(".local/state/harness") && WRITE_CODE.test(entry.text)) return true
     if (NAMES_LEDGER.test(entry.text) && SQLITE_API.test(entry.text)) return true
     const cwd = effectiveCwd(entry.dirs, ctx)
-    if (cwd !== null && (WRITE_CODE.test(entry.text) || SQLITE_API.test(entry.text)) && spellings(cwd).some((s) => homes(ctx).some((h) => isLedgerPath(s, h))))
+    if (
+      cwd !== null &&
+      (WRITE_CODE.test(entry.text) || SQLITE_API.test(entry.text)) &&
+      spellings(cwd).some((s) => homes(ctx).some((h) => isLedgerPath(s, h)))
+    )
       return true
   }
   return W.targets.some((t) => {
@@ -1363,16 +1618,25 @@ function harnessConfigWrite(W: Writes, ctx: ShellCtx): boolean {
 // ---- interpreter code the line runs (one-liners and stdin bodies) ----
 
 // Code built at run time: character codes, joins, base64, hex or octal escapes, eval of a string. The guard cannot read what it runs.
-const OBFUSCATED = /\bchr\b|fromCharCode|\bb64decode|base64\.|\batob\s*\(|['"]base64['"]|unhexlify|fromhex|\bbytes\s*\(\s*\[|bytearray|(?:\\[0-7]{3}){4,}|(?:\\x[0-9a-fA-F]{2}){4,}|__import__|\bgetattr\s*\(\s*(?:os|__builtins__|subprocess)|\beval\s*\(\s*[^'"\s)]|\bcodecs\.decode|\bpack\s*\(|\[::-1\]/
+const OBFUSCATED =
+  /\bchr\b|fromCharCode|\bb64decode|base64\.|\batob\s*\(|['"]base64['"]|unhexlify|fromhex|\bbytes\s*\(\s*\[|bytearray|(?:\\[0-7]{3}){4,}|(?:\\x[0-9a-fA-F]{2}){4,}|__import__|\bgetattr\s*\(\s*(?:os|__builtins__|subprocess)|\beval\s*\(\s*[^'"\s)]|\bcodecs\.decode|\bpack\s*\(|\[::-1\]/
 const PUT_CODE = /\bPUT\b|\.put\s*\(|method\s*[:=]\s*['"](?:PUT|put)['"]/
 // A call that sends a PUT to the merge URL: requests.put(url), fetch(url, {method: 'PUT'}), Request(url, method='PUT'). Text that only mentions the URL is not a call.
 const MERGE_PATH = String.raw`\/pulls?\/[^/\s"'\x60]+\/merge(?![\w-])`
-const MERGE_CALL = new RegExp(String.raw`\.put\s*\([^)]*${MERGE_PATH}|(?:fetch|\.request|Request|urlopen|axios|got|curl_setopt)\s*\([^)]*(?:${MERGE_PATH}[^)]*\bPUT\b|\bPUT\b[^)]*${MERGE_PATH})`, "i")
-const NET_CALL = /\b(?:urlopen|urlretrieve|fetch|requests\.\w+|httpx\.\w+|http\.request|https\.request|urllib|Net::HTTP|LWP|axios)\b/
-const WRITE_HTTP_CODE = /\.(?:post|put|patch)\s*\(|method\s*[:=]\s*['"](?:POST|PUT|PATCH)['"]|['"](?:POST|PUT|PATCH)['"]/i
-const DELETE_NET_CALL = /\b(?:urlopen|urlretrieve|fetch|requests\.\w+|httpx\.\w+|aiohttp|urllib3?|http\.client|HTTPS?Connection|http\.request|https\.request|Net::HTTP|Faraday|HTTParty|RestClient|LWP|axios|got|superagent|undici|curl_setopt|Request)\b|\.(?:delete|request)\s*\(/i
-const DELETE_HTTP_CODE = /\.delete\s*\(|\b(?:Net::HTTP::Delete|HTTP::Delete)\b|method\s*[:=]\s*['"`]DELETE['"`]|['"`]DELETE['"`]/i
-const CODE_GH_URL = /(?:https?:\/\/)?(?:[^\s"'`/@]+@)?(?:(?:api|uploads)\.github\.com\.?(?::\d*)?\/|[^\s"'`/]+\/api\/v3\/)([^\s"'`)\]},;]+)/gi
+const MERGE_CALL = new RegExp(
+  String.raw`\.put\s*\([^)]*${MERGE_PATH}|(?:fetch|\.request|Request|urlopen|axios|got|curl_setopt)\s*\([^)]*(?:${MERGE_PATH}[^)]*\bPUT\b|\bPUT\b[^)]*${MERGE_PATH})`,
+  "i",
+)
+const NET_CALL =
+  /\b(?:urlopen|urlretrieve|fetch|requests\.\w+|httpx\.\w+|http\.request|https\.request|urllib|Net::HTTP|LWP|axios)\b/
+const WRITE_HTTP_CODE =
+  /\.(?:post|put|patch)\s*\(|method\s*[:=]\s*['"](?:POST|PUT|PATCH)['"]|['"](?:POST|PUT|PATCH)['"]/i
+const DELETE_NET_CALL =
+  /\b(?:urlopen|urlretrieve|fetch|requests\.\w+|httpx\.\w+|aiohttp|urllib3?|http\.client|HTTPS?Connection|http\.request|https\.request|Net::HTTP|Faraday|HTTParty|RestClient|LWP|axios|got|superagent|undici|curl_setopt|Request)\b|\.(?:delete|request)\s*\(/i
+const DELETE_HTTP_CODE =
+  /\.delete\s*\(|\b(?:Net::HTTP::Delete|HTTP::Delete)\b|method\s*[:=]\s*['"`]DELETE['"`]|['"`]DELETE['"`]/i
+const CODE_GH_URL =
+  /(?:https?:\/\/)?(?:[^\s"'`/@]+@)?(?:(?:api|uploads)\.github\.com\.?(?::\d*)?\/|[^\s"'`/]+\/api\/v3\/)([^\s"'`)\]},;]+)/gi
 const CODE_GH_PATH_LIT = /['"`](\/?(?:api\/v3\/)?(?:repos|repositories|orgs|enterprises)\/[^'"`\s]+)['"`]/gi
 
 export function checkGithubDeleteCode(code: string): string | null {
@@ -1411,7 +1675,10 @@ interface CodeHit {
 }
 
 function codeFindings(P: Parsed): CodeHit | null {
-  const all = [...P.codes.map((k) => ({ interp: k.interp, code: k.code, oneLiner: k.oneLiner })), ...P.inline.map((b) => ({ interp: "", code: b.code, oneLiner: false }))]
+  const all = [
+    ...P.codes.map((k) => ({ interp: k.interp, code: k.code, oneLiner: k.oneLiner })),
+    ...P.inline.map((b) => ({ interp: "", code: b.code, oneLiner: false })),
+  ]
   for (const { interp, code, oneLiner } of all) {
     // A merge or approval through an HTTP client written as code.
     if (
@@ -1429,10 +1696,13 @@ function codeFindings(P: Parsed): CodeHit | null {
     const obf = OBFUSCATED.test(code)
     // A one-liner that builds its target at run time and writes: it may be the ledger. Same rule as a literal write.
     // (A script body on stdin that uses base64 for its own data is not this: only a one-liner has no other reason to hide a path.)
-    if (oneLiner && obf && WRITE_CODE.test(code)) return { rule: "ledger-write", why: "code builds a path at run time and writes to it" }
+    if (oneLiner && obf && WRITE_CODE.test(code))
+      return { rule: "ledger-write", why: "code builds a path at run time and writes to it" }
     if (obf && unresolvedExec(code, interp)) return { rule: "opaque-exec", why: "code builds what it runs at run time" }
-    if (oneLiner && unresolvedExec(code, interp)) return { rule: "opaque-exec", why: `${interp} code runs a command it does not spell out` }
-    if (oneLiner && PUT_CODE.test(code) && NET_CALL.test(code) && !/['"`]https?:\/\//.test(code)) return { rule: "opaque-exec", why: "code sends a PUT to a URL it does not spell out" }
+    if (oneLiner && unresolvedExec(code, interp))
+      return { rule: "opaque-exec", why: `${interp} code runs a command it does not spell out` }
+    if (oneLiner && PUT_CODE.test(code) && NET_CALL.test(code) && !/['"`]https?:\/\//.test(code))
+      return { rule: "opaque-exec", why: "code sends a PUT to a URL it does not spell out" }
   }
   return null
 }
@@ -1443,7 +1713,25 @@ function codeFindings(P: Parsed): CodeHit | null {
 const GIT_FLAG_VAR = /^(?:flags?|opts?|options?|args?|force|hard|mode)$/i
 // Subcommands where a variable as the first word is most likely a flag (`git reset $h`), not a ref or a file.
 // Subcommands where a flag in a variable (`git push $force`) matters. For `git log $x` a variable is a ref or a path.
-const GIT_FLAG_ANY = set("reset", "clean", "restore", "stash", "update-ref", "reflog", "branch", "filter-branch", "gc", "prune", "push", "checkout", "switch", "rebase", "worktree", "tag", "config")
+const GIT_FLAG_ANY = set(
+  "reset",
+  "clean",
+  "restore",
+  "stash",
+  "update-ref",
+  "reflog",
+  "branch",
+  "filter-branch",
+  "gc",
+  "prune",
+  "push",
+  "checkout",
+  "switch",
+  "rebase",
+  "worktree",
+  "tag",
+  "config",
+)
 const GIT_FLAG_FIRST = set("reset", "clean", "stash", "update-ref", "reflog", "filter-branch", "gc", "prune")
 
 // A reason the line runs something the guard cannot read, or null.
@@ -1456,17 +1744,35 @@ function opaqueExec(P: Parsed): string | null {
       if (sub !== undefined && BARE_VAR.test(sub)) return `git ${sub}: the subcommand is a variable`
       for (const [i, a] of rest.entries()) {
         const m = BARE_VAR.test(a) ? /^\$\{?(\w+)\}?$/.exec(a) : null
-        if (m && ((i === 0 && GIT_FLAG_FIRST.has(sub ?? "")) || (GIT_FLAG_VAR.test(m[1]) && GIT_FLAG_ANY.has(sub ?? "")))) return `git ${sub}: ${a} may hold a flag`
+        if (
+          m &&
+          ((i === 0 && GIT_FLAG_FIRST.has(sub ?? "")) || (GIT_FLAG_VAR.test(m[1]) && GIT_FLAG_ANY.has(sub ?? "")))
+        )
+          return `git ${sub}: ${a} may hold a flag`
       }
     } else if (HTTP_CLIENTS.has(prog) && httpMethod(prog, args) === "PUT") {
-      if (!args.some((a) => a.includes("://")) && args.some((a) => BARE_VAR.test(a))) return `${prog} sends a PUT to a URL held in a variable`
-    } else if (prog === "gh" && positionals(args, set("-R", "--repo"))[0] === "api" && httpMethod("gh", args) === "PUT") {
-      if (positionals(args, set("-R", "--repo", "-X", "--method", "-f", "-F", "-H", "--field", "--raw-field", "--header"))[1]?.startsWith("$")) return "gh api sends a PUT to a path held in a variable"
+      if (!args.some((a) => a.includes("://")) && args.some((a) => BARE_VAR.test(a)))
+        return `${prog} sends a PUT to a URL held in a variable`
+    } else if (
+      prog === "gh" &&
+      positionals(args, set("-R", "--repo"))[0] === "api" &&
+      httpMethod("gh", args) === "PUT"
+    ) {
+      if (
+        positionals(
+          args,
+          set("-R", "--repo", "-X", "--method", "-f", "-F", "-H", "--field", "--raw-field", "--header"),
+        )[1]?.startsWith("$")
+      )
+        return "gh api sends a PUT to a path held in a variable"
     } else if (
       AGENT_CLIS.has(prog) &&
       (prog !== "opencode" || args.includes("run")) &&
       (prog !== "codex" || args.includes("exec")) &&
-      args.some((a, k) => (a.includes("$(") || a.includes("`")) && !/^--(?:append-)?system-prompt(?:-file)?$/.test(args[k - 1] ?? ""))
+      args.some(
+        (a, k) =>
+          (a.includes("$(") || a.includes("`")) && !/^--(?:append-)?system-prompt(?:-file)?$/.test(args[k - 1] ?? ""),
+      )
     ) {
       return `${prog} gets a prompt built by a command substitution the guard cannot read`
     }
@@ -1521,17 +1827,28 @@ function isWatcherCmd(c: string[]): boolean {
   if (prog === "gh") {
     const pos = positionals(args, GH_WATCH_VAL_FLAGS)
     if (pos[0] === "run" && pos[1] === "watch") return true
-    if (pos[0] === "pr" && pos[1] === "checks" && before.some((a) => a === "--watch" || a === "--watch=true")) return true
+    if (pos[0] === "pr" && pos[1] === "checks" && before.some((a) => a === "--watch" || a === "--watch=true"))
+      return true
     return false
   }
   if (prog === "kubectl") {
     return before.some(
-      (a) => a === "--watch" || a === "--watch=true" || a === "--watch-only" || a === "--watch-only=true" || hasShort([a], "w"),
+      (a) =>
+        a === "--watch" ||
+        a === "--watch=true" ||
+        a === "--watch-only" ||
+        a === "--watch-only=true" ||
+        hasShort([a], "w"),
     )
   }
   if (prog === "tail") {
     return before.some(
-      (a) => a === "--follow" || a.startsWith("--follow=") || hasShort([a], "f") || hasShort([a], "F") || /^-\d+[fF]$/.test(a),
+      (a) =>
+        a === "--follow" ||
+        a.startsWith("--follow=") ||
+        hasShort([a], "f") ||
+        hasShort([a], "F") ||
+        /^-\d+[fF]$/.test(a),
     )
   }
   return false
@@ -1579,7 +1896,7 @@ function splitSegments(line: string): string[][] {
     }
     return n
   }
-  for (let i = 0; i < n; ) {
+  for (let i = 0; i < n;) {
     const c = line[i]
     if (c === "\\") {
       if (line[i + 1] === "\n") i += 2
@@ -1667,7 +1984,8 @@ function seqCount(text: string): number | null {
   if (nums.length < 1 || nums.length > 3) return null
   const vals = nums.map((s) => Number(s))
   if (vals.some((v) => !Number.isFinite(v))) return null
-  const [first, step, last] = vals.length === 1 ? [1, 1, vals[0]] : vals.length === 2 ? [vals[0], 1, vals[1]] : [vals[0], vals[1], vals[2]]
+  const [first, step, last] =
+    vals.length === 1 ? [1, 1, vals[0]] : vals.length === 2 ? [vals[0], 1, vals[1]] : [vals[0], vals[1], vals[2]]
   if (step === 0) return null
   if ((step > 0 && last < first) || (step < 0 && last > first)) return 0
   return Math.floor((last - first) / step + 1e-9) + 1
@@ -1789,10 +2107,13 @@ function stripSimpleWrappers(words: string[], stopAtTimeout = false): string[] {
         k++
         break
       }
-      if ((p === "env" && (w[k] === "-u" || w[k] === "-C" || w[k] === "--unset" || w[k] === "--chdir")) ||
+      if (
+        (p === "env" && (w[k] === "-u" || w[k] === "-C" || w[k] === "--unset" || w[k] === "--chdir")) ||
         (p === "nice" && w[k] === "-n") ||
         (p === "time" && (w[k] === "-f" || w[k] === "-o")) ||
-        (p === "exec" && w[k] === "-a")) k += 2
+        (p === "exec" && w[k] === "-a")
+      )
+        k += 2
       else if (w[k].startsWith("-") && w[k].length > 1) k++
       else if (p === "env" && ENV_ASSIGN.test(w[k])) k++
       else break
@@ -1921,10 +2242,16 @@ function scanLoopsAndTimeouts(line: string, depth = 0): boolean {
 
 function isBoundedCursorBgLauncher(P: Parsed, line: string): boolean {
   const trimmed = line.trim()
-  if (!trimmed.startsWith("cursor_job='") || !/\nprintf '\\n__CURSOR_BACKGROUND_SHELL__%s:%s:%s\\n' [^\n]+$/.test(trimmed)) {
+  if (
+    !trimmed.startsWith("cursor_job='") ||
+    !/\nprintf '\\n__CURSOR_BACKGROUND_SHELL__%s:%s:%s\\n' [^\n]+$/.test(trimmed)
+  ) {
     return false
   }
-  const stripped = trimmed.replace(/cat >"\$cursor_job\/command\.sh" <<'(CURSOR_COMMAND_[0-9a-f]+)'[^\n]*\n[\s\S]*?\n\1(?:\n|$)/, "")
+  const stripped = trimmed.replace(
+    /cat >"\$cursor_job\/command\.sh" <<'(CURSOR_COMMAND_[0-9a-f]+)'[^\n]*\n[\s\S]*?\n\1(?:\n|$)/,
+    "",
+  )
   if (stripped === trimmed) return false
   const hasLauncher =
     stripped.includes('nohup "$cursor_runner" "$cursor_job/runner.sh"') ||
@@ -1951,7 +2278,12 @@ function longWait(P: Parsed, line: string, ctx: ShellCtx): boolean {
     }
     if (isWatcherCmd(c)) return true
   }
-  if ((P.programs.includes("sleep") || P.programs.includes("timeout")) && LOOP_OR_TIMEOUT_HINT.test(line) && scanLoopsAndTimeouts(line)) return true
+  if (
+    (P.programs.includes("sleep") || P.programs.includes("timeout")) &&
+    LOOP_OR_TIMEOUT_HINT.test(line) &&
+    scanLoopsAndTimeouts(line)
+  )
+    return true
   return false
 }
 

@@ -42,7 +42,12 @@ async function child(root: string, corpusFile: string, outFile: string, limit: n
     try {
       const ev =
         c.source === "claude"
-          ? norm.fromClaude("tool.before", { session_id: c.session, cwd: c.cwd, tool_name: c.tool, tool_input: c.input })
+          ? norm.fromClaude("tool.before", {
+              session_id: c.session,
+              cwd: c.cwd,
+              tool_name: c.tool,
+              tool_input: c.input,
+            })
           : norm.fromOpenCode("tool.before", { sessionID: c.session, cwd: c.cwd, tool: c.tool, input: c.input })
       ev.time = c.time
       const r = await core.decide(ev)
@@ -61,7 +66,11 @@ async function child(root: string, corpusFile: string, outFile: string, limit: n
 
 // ---- parent: one subprocess per root --------------------------------------------------------------------------
 
-export function runRoot(root: string, corpusFile: string, limit = Infinity): Promise<{ decisions: Decided[]; stats: RunStats }> {
+export function runRoot(
+  root: string,
+  corpusFile: string,
+  limit = Infinity,
+): Promise<{ decisions: Decided[]; stats: RunStats }> {
   const dir = mkdtempSync(join(tmpdir(), "replay-"))
   const homeDir = join(dir, "home")
   const tmpDir = join(dir, "tmp")
@@ -86,11 +95,15 @@ export function runRoot(root: string, corpusFile: string, limit = Infinity): Pro
     if (process.env[k]) childEnv[k] = process.env[k]!
   }
   return new Promise((res, rej) => {
-    const p = spawn(process.execPath, [SELF, "child", "--root", root, "--corpus", corpusFile, "--out", out, "--limit", String(limit)], {
-      cwd: root,
-      env: childEnv,
-      stdio: ["ignore", "pipe", "inherit"],
-    })
+    const p = spawn(
+      process.execPath,
+      [SELF, "child", "--root", root, "--corpus", corpusFile, "--out", out, "--limit", String(limit)],
+      {
+        cwd: root,
+        env: childEnv,
+        stdio: ["ignore", "pipe", "inherit"],
+      },
+    )
     let stdout = ""
     p.stdout.on("data", (b) => (stdout += b))
     p.on("error", rej)
@@ -98,7 +111,10 @@ export function runRoot(root: string, corpusFile: string, limit = Infinity): Pro
       try {
         if (code !== 0) throw new Error(`replay child for ${root} exited ${code}`)
         const stats = JSON.parse(stdout.trim().split("\n").pop()!) as RunStats
-        const decisions = readFileSync(out, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Decided)
+        const decisions = readFileSync(out, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => JSON.parse(l) as Decided)
         res({ decisions, stats })
       } catch (e) {
         rej(e)
@@ -176,8 +192,12 @@ export function formatDiff(r: DiffReport): string {
   const out = [`compared ${r.total} calls: ${r.unchanged} unchanged, ${r.total - r.unchanged} changed`]
   for (const [key, b] of Object.entries(r.buckets).sort((a, b) => b[1].count - a[1].count)) {
     out.push("", `## ${key}: ${b.count}`)
-    for (const [pair, n] of Object.entries(b.byRule).sort((a, b) => b[1] - a[1])) out.push(`  ${String(n).padStart(6)}  ${pair}`)
-    for (const e of b.examples) out.push(`  - #${e.i} ${e.source}/${e.tool} ${e.old.outcome}(${e.old.ruleId ?? "-"}) -> ${e.new.outcome}(${e.new.ruleId ?? "-"}) ${e.text}`)
+    for (const [pair, n] of Object.entries(b.byRule).sort((a, b) => b[1] - a[1]))
+      out.push(`  ${String(n).padStart(6)}  ${pair}`)
+    for (const e of b.examples)
+      out.push(
+        `  - #${e.i} ${e.source}/${e.tool} ${e.old.outcome}(${e.old.ruleId ?? "-"}) -> ${e.new.outcome}(${e.new.ruleId ?? "-"}) ${e.text}`,
+      )
   }
   return out.join("\n")
 }
@@ -208,7 +228,15 @@ export function latencyTable(rows: { event: string; ms: number }[], overMs = 250
   }
   return [...by].map(([event, v]) => {
     const s = v.sort((a, b) => a - b)
-    return { event, n: s.length, p50: percentile(s, 50), p95: percentile(s, 95), p99: percentile(s, 99), max: s[s.length - 1] ?? NaN, over: s.filter((x) => x > overMs).length }
+    return {
+      event,
+      n: s.length,
+      p50: percentile(s, 50),
+      p95: percentile(s, 95),
+      p99: percentile(s, 99),
+      max: s[s.length - 1] ?? NaN,
+      over: s.filter((x) => x > overMs).length,
+    }
   })
 }
 
@@ -216,7 +244,11 @@ function latency(dbPath: string): LatencyRow[] {
   const db = new Database(dbPath, { readonly: true })
   db.exec("PRAGMA busy_timeout = 300")
   try {
-    const rows = db.query("select event, json_extract(data_json, '$.ms') as ms from journal where json_extract(data_json, '$.ms') is not null").all() as { event: string; ms: number }[]
+    const rows = db
+      .query(
+        "select event, json_extract(data_json, '$.ms') as ms from journal where json_extract(data_json, '$.ms') is not null",
+      )
+      .all() as { event: string; ms: number }[]
     return latencyTable(rows)
   } finally {
     db.close()
@@ -234,7 +266,8 @@ const need = (name: string) => {
   if (!v) throw new Error(`missing --${name}`)
   return v
 }
-const fmtStats = (label: string, s: RunStats) => `${label}: ${s.calls} calls in ${s.seconds.toFixed(1)} s = ${s.callsPerSecond.toFixed(0)} calls/s, ${s.errors} errors`
+const fmtStats = (label: string, s: RunStats) =>
+  `${label}: ${s.calls} calls in ${s.seconds.toFixed(1)} s = ${s.callsPerSecond.toFixed(0)} calls/s, ${s.errors} errors`
 
 if (import.meta.main) {
   const cmd = process.argv[2]
@@ -250,16 +283,29 @@ if (import.meta.main) {
     console.log(fmtStats(need("root"), r.stats))
   } else if (cmd === "diff") {
     const [oldRoot, newRoot, corpusFile] = [resolve(need("old")), resolve(need("new")), resolve(need("corpus"))]
-    for (const r of [oldRoot, newRoot]) if (!existsSync(join(r, "src", "core.ts"))) throw new Error(`not a harness root: ${r}`)
+    for (const r of [oldRoot, newRoot])
+      if (!existsSync(join(r, "src", "core.ts"))) throw new Error(`not a harness root: ${r}`)
     const [o, n] = await Promise.all([runRoot(oldRoot, corpusFile, limit), runRoot(newRoot, corpusFile, limit)])
     console.log(fmtStats("old", o.stats))
     console.log(fmtStats("new", n.stats))
     console.log(formatDiff(bucketDiff(readCorpus(corpusFile), o.decisions, n.decisions)))
   } else if (cmd === "latency") {
-    const db = flag("db") ?? join(process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness"), "ledger.db")
+    const db =
+      flag("db") ?? join(process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness"), "ledger.db")
     const f = (x: number) => String(Math.round(x)).padStart(7)
-    console.log(["event".padEnd(16), "n".padStart(7), "p50".padStart(7), "p95".padStart(7), "p99".padStart(7), "max".padStart(7), ">2500".padStart(7)].join(" "))
-    for (const r of latency(db)) console.log([r.event.padEnd(16), f(r.n), f(r.p50), f(r.p95), f(r.p99), f(r.max), f(r.over)].join(" "))
+    console.log(
+      [
+        "event".padEnd(16),
+        "n".padStart(7),
+        "p50".padStart(7),
+        "p95".padStart(7),
+        "p99".padStart(7),
+        "max".padStart(7),
+        ">2500".padStart(7),
+      ].join(" "),
+    )
+    for (const r of latency(db))
+      console.log([r.event.padEnd(16), f(r.n), f(r.p50), f(r.p95), f(r.p99), f(r.max), f(r.over)].join(" "))
   } else {
     console.error("usage: replay.ts run|diff|latency (see header)")
     process.exit(2)

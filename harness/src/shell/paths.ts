@@ -122,11 +122,7 @@ export function isHarnessConfigPath(abs: string, home: string, repoRoot?: string
   return false
 }
 
-export function checkPath(
-  absPath: string,
-  _op: "edit" | "write",
-  ctx: { home: string; cwd: string },
-): PathHit | null {
+export function checkPath(absPath: string, _op: "edit" | "write", ctx: { home: string; cwd: string }): PathHit | null {
   const abs = path.resolve(ctx.cwd, absPath)
   if (isLedgerPath(abs, ctx.home)) return { ruleId: "ledger-write", message: LEDGER_MSG }
   if (isHarnessConfigPath(abs, ctx.home)) return { ruleId: "harness-config-write", message: CONFIG_MSG }

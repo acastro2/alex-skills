@@ -26,19 +26,51 @@ export interface AgentRow {
   open_question: boolean
 }
 
-export type AgentsArgs = { status?: string; repo?: string; since_hours?: number; limit?: number; include_workers?: boolean }
-export type AgentLookup = { session: string; tool: HostTool; parent: string | null; repo: RepoInfo | null; status: AgentStatus }
+export type AgentsArgs = {
+  status?: string
+  repo?: string
+  since_hours?: number
+  limit?: number
+  include_workers?: boolean
+}
+export type AgentLookup = {
+  session: string
+  tool: HostTool
+  parent: string | null
+  repo: RepoInfo | null
+  status: AgentStatus
+}
 
 const HOUR = 3600_000
 const WORKING_MS = 2 * 60_000
 const OFF_MS = 30 * 60_000
 const PAGE_SESSION = "harness-page"
 const STATUS_RANK: Record<AgentStatus, number> = { waiting: 0, working: 1, idle: 2, off: 3 }
-const ROOT_FILTER = "(json_extract(data_json, '$.agent_id') is null or json_extract(data_json, '$.workerSession') is not null)"
-const ACT_EVENTS = ["prompt", "stop", "stop.sendback", "session.start", "session.end", "question.asked", "question.answered", "tool.before", "tool.after"] as const
+const ROOT_FILTER =
+  "(json_extract(data_json, '$.agent_id') is null or json_extract(data_json, '$.workerSession') is not null)"
+const ACT_EVENTS = [
+  "prompt",
+  "stop",
+  "stop.sendback",
+  "session.start",
+  "session.end",
+  "question.asked",
+  "question.answered",
+  "tool.before",
+  "tool.after",
+] as const
 const WORK_EVENTS = ["tool.before", "tool.after", "prompt"] as const
 
-type SessionRec = { id: string; parent_session_id: string | null; tool: string; repo: string | null; cwd: string | null; started_at: number; ended_at: number | null; newest?: number }
+type SessionRec = {
+  id: string
+  parent_session_id: string | null
+  tool: string
+  repo: string | null
+  cwd: string | null
+  started_at: number
+  ended_at: number | null
+  newest?: number
+}
 type EvRow = { seq: number; event: string; time: number; data_json: string | null }
 
 const hostTool = (t: string | null | undefined): HostTool => (t === "opencode" ? "opencode" : "claude")
@@ -59,7 +91,14 @@ function resolveRepo(repo: string | null, cwd: string | null): RepoInfo | null {
   return path ? { name: scrub(basename(path)), path: scrub(path) } : null
 }
 
-export function computeStatus(s: { endedAt: number | null; lastSeen: number; lastEvent: string | null; lastWorkTime: number | null; openQuestion: boolean; now: number }): AgentStatus {
+export function computeStatus(s: {
+  endedAt: number | null
+  lastSeen: number
+  lastEvent: string | null
+  lastWorkTime: number | null
+  openQuestion: boolean
+  now: number
+}): AgentStatus {
   if (s.endedAt != null || s.now - s.lastSeen >= OFF_MS) return "off"
   if (s.openQuestion) return "waiting"
   if (s.lastEvent !== "stop" && s.lastWorkTime != null && s.now - s.lastWorkTime <= WORKING_MS) return "working"
@@ -67,27 +106,50 @@ export function computeStatus(s: { endedAt: number | null; lastSeen: number; las
 }
 
 // Seeks journal_session_event_time(session_id, event, time) for O(log N) lookup on long sessions.
-function latestOf(db: Database, sessionId: string, events: readonly string[], extra = "", params: string[] = []): EvRow | null {
+function latestOf(
+  db: Database,
+  sessionId: string,
+  events: readonly string[],
+  extra = "",
+  params: string[] = [],
+): EvRow | null {
   let best: EvRow | null = null
   for (const ev of events) {
     const row = db
-      .query(`select seq, event, time, data_json from journal where session_id = ? and event = ? ${extra} order by time desc, seq desc limit 1`)
+      .query(
+        `select seq, event, time, data_json from journal where session_id = ? and event = ? ${extra} order by time desc, seq desc limit 1`,
+      )
       .get(sessionId, ev, ...params) as EvRow | null
     if (row && (!best || row.seq > best.seq)) best = row
   }
   return best
 }
 
-function sessionActivity(db: Database, sessionId: string, rootOnly: boolean, startedAt: number, endedAt: number | null, now: number) {
+function sessionActivity(
+  db: Database,
+  sessionId: string,
+  rootOnly: boolean,
+  startedAt: number,
+  endedAt: number | null,
+  now: number,
+) {
   const extra = rootOnly ? `and ${ROOT_FILTER}` : ""
   const lastAct = latestOf(db, sessionId, ACT_EVENTS, extra)
   const lastSeen = Math.max(lastAct?.time ?? 0, startedAt)
-  if (endedAt != null || now - lastSeen >= OFF_MS) return { lastSeen, openQuestion: false, status: "off" as AgentStatus }
+  if (endedAt != null || now - lastSeen >= OFF_MS)
+    return { lastSeen, openQuestion: false, status: "off" as AgentStatus }
   const lastQ = latestOf(db, sessionId, ["question.asked", "question.answered"], extra)
   const openQuestion = lastQ?.event === "question.asked"
   if (openQuestion) return { lastSeen, openQuestion: true, status: "waiting" as AgentStatus }
   const lastWork = latestOf(db, sessionId, WORK_EVENTS, extra)
-  const status = computeStatus({ endedAt, lastSeen, lastEvent: lastAct?.event ?? null, lastWorkTime: lastWork?.time ?? null, openQuestion: false, now })
+  const status = computeStatus({
+    endedAt,
+    lastSeen,
+    lastEvent: lastAct?.event ?? null,
+    lastWorkTime: lastWork?.time ?? null,
+    openQuestion: false,
+    now,
+  })
   return { lastSeen, openQuestion: false, status }
 }
 
@@ -105,16 +167,25 @@ function lastToolCall(db: Database, sessionId: string): { tool: string; arg: str
   }
 }
 
-function buildSummary(db: Database, sessionId: string, lastTool: { tool: string; arg: string; time: number } | null, now: number): string {
+function buildSummary(
+  db: Database,
+  sessionId: string,
+  lastTool: { tool: string; arg: string; time: number } | null,
+  now: number,
+): string {
   const parts: string[] = []
   const ws = db
-    .query("select id, objective, title from workstreams where owner_session_id = ? and coalesce(state, '') != 'done' order by updated_at desc, id desc limit 1")
+    .query(
+      "select id, objective, title from workstreams where owner_session_id = ? and coalesce(state, '') != 'done' order by updated_at desc, id desc limit 1",
+    )
     .get(sessionId) as { id: string; objective: string | null; title: string | null } | null
   if (ws) {
     const head = cleanLine(ws.objective || ws.title || "")
     if (head) parts.push(head)
     const step = db
-      .query("select text from workstream_steps where workstream_id = ? and (state is null or state not in ('done', 'completed')) order by position, id limit 1")
+      .query(
+        "select text from workstream_steps where workstream_id = ? and (state is null or state not in ('done', 'completed')) order by position, id limit 1",
+      )
       .get(ws.id) as { text: string | null } | null
     if (step?.text) parts.push(`step: ${cleanLine(step.text)}`)
   }
@@ -125,9 +196,17 @@ function buildSummary(db: Database, sessionId: string, lastTool: { tool: string;
   return parts.join(" · ").slice(0, 160)
 }
 
-function workersOf(db: Database, parent: SessionRec, since: number, now: number, allById: Map<string, SessionRec>): WorkerSummary[] {
+function workersOf(
+  db: Database,
+  parent: SessionRec,
+  since: number,
+  now: number,
+  allById: Map<string, SessionRec>,
+): WorkerSummary[] {
   const wRows = db
-    .query("select worker_session_id, last_active_at, last_active_event from workers where parent_session_id = ? and worker_session_id is not null")
+    .query(
+      "select worker_session_id, last_active_at, last_active_event from workers where parent_session_id = ? and worker_session_id is not null",
+    )
     .all(parent.id) as { worker_session_id: string; last_active_at: number | null; last_active_event: string | null }[]
   const wMeta = new Map(wRows.map((w) => [w.worker_session_id, w]))
   const ids = new Set<string>(wRows.map((w) => w.worker_session_id))
@@ -150,8 +229,17 @@ function workersOf(db: Database, parent: SessionRec, since: number, now: number,
       const lastEvent = lastAct && lastAct.time >= (wm.last_active_at ?? 0) ? lastAct.event : wm.last_active_event
       const lastQ = latestOf(db, parent.id, ["question.asked", "question.answered"], tag, [id])
       const lastWork = latestOf(db, parent.id, WORK_EVENTS, tag, [id])
-      const workTime = lastWork?.time ?? (wm.last_active_at && WORK_EVENTS.includes(wm.last_active_event as any) ? wm.last_active_at : null)
-      const status = computeStatus({ endedAt, lastSeen, lastEvent, lastWorkTime: workTime, openQuestion: lastQ?.event === "question.asked", now })
+      const workTime =
+        lastWork?.time ??
+        (wm.last_active_at && WORK_EVENTS.includes(wm.last_active_event as any) ? wm.last_active_at : null)
+      const status = computeStatus({
+        endedAt,
+        lastSeen,
+        lastEvent,
+        lastWorkTime: workTime,
+        openQuestion: lastQ?.event === "question.asked",
+        now,
+      })
       if (!best || lastSeen > best.lastSeen) best = { status, lastSeen }
     }
     if (best && best.status !== "off" && best.lastSeen >= since) seen.push({ session: id, ...best })
@@ -163,15 +251,28 @@ function workersOf(db: Database, parent: SessionRec, since: number, now: number,
 
 export function lookupAgent(db: Database, sessionId: string, now = Date.now()): AgentLookup | null {
   if (!sessionId || sessionId === PAGE_SESSION) return null
-  const s = db.query("select id, parent_session_id, tool, repo, cwd, started_at, ended_at from sessions where id = ?").get(sessionId) as SessionRec | null
+  const s = db
+    .query("select id, parent_session_id, tool, repo, cwd, started_at, ended_at from sessions where id = ?")
+    .get(sessionId) as SessionRec | null
   if (!s) return null
   const act = sessionActivity(db, s.id, s.parent_session_id == null, s.started_at, s.ended_at, now)
-  return { session: s.id, tool: hostTool(s.tool), parent: s.parent_session_id, repo: resolveRepo(s.repo, s.cwd), status: act.status }
+  return {
+    session: s.id,
+    tool: hostTool(s.tool),
+    parent: s.parent_session_id,
+    repo: resolveRepo(s.repo, s.cwd),
+    status: act.status,
+  }
 }
 
-export function listAgents(db: Database, args: AgentsArgs = {}, now = Date.now()): { since_hours: number; rows: AgentRow[] } {
+export function listAgents(
+  db: Database,
+  args: AgentsArgs = {},
+  now = Date.now(),
+): { since_hours: number; rows: AgentRow[] } {
   const statusFilter = args.status as AgentStatus | undefined
-  if (statusFilter !== undefined && !AGENT_STATUSES.includes(statusFilter)) throw new Error(`status must be one of: ${AGENT_STATUSES.join(", ")}`)
+  if (statusFilter !== undefined && !AGENT_STATUSES.includes(statusFilter))
+    throw new Error(`status must be one of: ${AGENT_STATUSES.join(", ")}`)
   const sinceHours = Math.min(Math.max(Math.floor(args.since_hours ?? 24), 1), 720)
   const limit = Math.min(Math.max(Math.floor(args.limit ?? 50), 1), 200)
   const includeWorkers = args.include_workers !== false
@@ -187,18 +288,32 @@ export function listAgents(db: Database, args: AgentsArgs = {}, now = Date.now()
     .all(PAGE_SESSION) as SessionRec[]
   const allById = new Map(all.map((s) => [s.id, s]))
   const workerIds = new Set(
-    (db.query("select worker_session_id as id from workers where worker_session_id is not null and parent_session_id != worker_session_id").all() as { id: string }[]).map(
-      (r) => r.id,
-    ),
+    (
+      db
+        .query(
+          "select worker_session_id as id from workers where worker_session_id is not null and parent_session_id != worker_session_id",
+        )
+        .all() as { id: string }[]
+    ).map((r) => r.id),
   )
 
-  const matched: { s: SessionRec; repo: RepoInfo | null; status: AgentStatus; lastSeen: number; openQuestion: boolean }[] = []
+  const matched: {
+    s: SessionRec
+    repo: RepoInfo | null
+    status: AgentStatus
+    lastSeen: number
+    openQuestion: boolean
+  }[] = []
   for (const s of all) {
     if (s.parent_session_id != null || workerIds.has(s.id) || Math.max(s.newest ?? 0, s.started_at) < since) continue
     const act = sessionActivity(db, s.id, true, s.started_at, s.ended_at, now)
     if (act.lastSeen < since || (statusFilter && act.status !== statusFilter)) continue
     const repo = resolveRepo(s.repo, s.cwd)
-    if (repoNeedle && (!repo || (!repo.name.toLowerCase().includes(repoNeedle) && !repo.path.toLowerCase().includes(repoNeedle)))) continue
+    if (
+      repoNeedle &&
+      (!repo || (!repo.name.toLowerCase().includes(repoNeedle) && !repo.path.toLowerCase().includes(repoNeedle)))
+    )
+      continue
     matched.push({ s, repo, status: act.status, lastSeen: act.lastSeen, openQuestion: act.openQuestion })
   }
 

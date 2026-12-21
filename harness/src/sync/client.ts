@@ -30,7 +30,10 @@ function getState(db: Database, key: string): string | null {
 }
 
 function setState(db: Database, key: string, value: string): void {
-  db.query("insert into sync_state(key, value) values(?, ?) on conflict(key) do update set value = excluded.value").run(key, value)
+  db.query("insert into sync_state(key, value) values(?, ?) on conflict(key) do update set value = excluded.value").run(
+    key,
+    value,
+  )
 }
 
 function ensureStreamId(db: Database): string {
@@ -53,10 +56,16 @@ function rowForKey(db: Database, table: SyncTable, key: string): Record<string, 
 }
 
 function pendingRows(db: Database, maxRows: number): Array<Record<string, any>> {
-  return db.query("select seq, kind, table_name, row_key, op, payload_json from sync_outbox order by seq limit ?").all(maxRows) as Array<Record<string, any>>
+  return db
+    .query("select seq, kind, table_name, row_key, op, payload_json from sync_outbox order by seq limit ?")
+    .all(maxRows) as Array<Record<string, any>>
 }
 
-function buildBatch(db: Database, maxRows = SYNC_MAX_BATCH_ROWS, maxBytes = SYNC_MAX_LOCAL_BYTES): { batch: SyncBatch; outboxSeqs: number[]; streamId: string; maxSeq: number } | null {
+function buildBatch(
+  db: Database,
+  maxRows = SYNC_MAX_BATCH_ROWS,
+  maxBytes = SYNC_MAX_LOCAL_BYTES,
+): { batch: SyncBatch; outboxSeqs: number[]; streamId: string; maxSeq: number } | null {
   const streamId = ensureStreamId(db)
   const rows = pendingRows(db, maxRows)
   if (!rows.length) return null
@@ -90,7 +99,10 @@ function buildBatch(db: Database, maxRows = SYNC_MAX_BATCH_ROWS, maxBytes = SYNC
       }
       rowJson = JSON.stringify(j)
       const size = Buffer.byteLength(rowJson)
-      if (size > maxRowBytes) throw new Error(`sync outbox seq ${seq} journal row is ${size} bytes, exceeds the ${maxRowBytes}-byte row limit`)
+      if (size > maxRowBytes)
+        throw new Error(
+          `sync outbox seq ${seq} journal row is ${size} bytes, exceeds the ${maxRowBytes}-byte row limit`,
+        )
       if (outboxSeqs.length && bytes + size > maxBytes) break
       bytes += size
       journal.push(j)
@@ -114,7 +126,8 @@ function buildBatch(db: Database, maxRows = SYNC_MAX_BATCH_ROWS, maxBytes = SYNC
       }
       rowJson = JSON.stringify(s)
       const size = Buffer.byteLength(rowJson)
-      if (size > maxRowBytes) throw new Error(`sync outbox seq ${seq} state row is ${size} bytes, exceeds the ${maxRowBytes}-byte row limit`)
+      if (size > maxRowBytes)
+        throw new Error(`sync outbox seq ${seq} state row is ${size} bytes, exceeds the ${maxRowBytes}-byte row limit`)
       if (outboxSeqs.length && bytes + size > maxBytes) break
       bytes += size
       state.push(s)
@@ -164,11 +177,15 @@ export async function pushBatch(cfg: SyncConfig, batch: SyncBatch, fetchImpl: ty
     body = text ? JSON.parse(text) : null
   } catch {}
   if (!res.ok) {
-    const msg = body && typeof body === "object" && typeof (body as any).error === "string" ? (body as any).error : text.slice(0, 300)
+    const msg =
+      body && typeof body === "object" && typeof (body as any).error === "string"
+        ? (body as any).error
+        : text.slice(0, 300)
     throw new SyncHttpError(res.status, msg || `sync failed with HTTP ${res.status}`)
   }
   const ack = body as Partial<SyncAck>
-  if (!ack || ack.ok !== true || typeof ack.ack_seq !== "number") throw new Error("sync server returned an invalid acknowledgement")
+  if (!ack || ack.ok !== true || typeof ack.ack_seq !== "number")
+    throw new Error("sync server returned an invalid acknowledgement")
   return ack as SyncAck
 }
 
@@ -177,7 +194,10 @@ export async function syncOnce(
   opts: { fetchImpl?: typeof fetch; config?: SyncConfig; maxBatches?: number; now?: () => number } = {},
 ): Promise<SyncSummary> {
   const cfg = opts.config ?? loadSyncConfig()
-  if (!cfg) throw new Error("sync is not configured: run `harness sync setup --endpoint URL --machine NAME` and pipe the token on stdin")
+  if (!cfg)
+    throw new Error(
+      "sync is not configured: run `harness sync setup --endpoint URL --machine NAME` and pipe the token on stdin",
+    )
   const fetchImpl = opts.fetchImpl ?? fetch
   const now = opts.now ?? (() => Date.now())
   const maxBatches = opts.maxBatches ?? 1000
@@ -230,9 +250,14 @@ export function syncStatus(db: Database): {
   } catch (e) {
     cfgError = e instanceof Error ? e.message : String(e)
   }
-  const hasOutbox = Boolean(db.query("select 1 as x from sqlite_master where type = 'table' and name = 'sync_outbox'").get())
+  const hasOutbox = Boolean(
+    db.query("select 1 as x from sqlite_master where type = 'table' and name = 'sync_outbox'").get(),
+  )
   const counts = hasOutbox
-    ? (db.query("select kind, count(*) as n from sync_outbox group by kind").all() as Array<{ kind: string; n: number }>)
+    ? (db.query("select kind, count(*) as n from sync_outbox group by kind").all() as Array<{
+        kind: string
+        n: number
+      }>)
     : []
   const byKind = new Map(counts.map((r) => [r.kind, Number(r.n)]))
   const get = (key: string) => (hasOutbox ? getState(db, key) : null)

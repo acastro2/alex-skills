@@ -22,7 +22,9 @@ export function digestOf(r: BundleDigestInput): string {
 // Tamper check: the stored row must still match the digest the journal row recorded when verify wrote it.
 export function recompute(db: Database, bundleId: string): boolean {
   const r = db
-    .query("select id, journal_seq, head_sha, verdict, did_json, works_json, verified_json, summary, known_gaps from bundles where id = ?")
+    .query(
+      "select id, journal_seq, head_sha, verdict, did_json, works_json, verified_json, summary, known_gaps from bundles where id = ?",
+    )
     .get(bundleId) as (BundleDigestInput & { id: string; journal_seq: number | null }) | null
   if (!r || r.journal_seq == null) return false
   const j = db.query("select event, data_json from journal where seq = ?").get(r.journal_seq) as {
@@ -33,7 +35,13 @@ export function recompute(db: Database, bundleId: string): boolean {
   try {
     const d = JSON.parse(j.data_json)
     const verified = JSON.parse(r.verified_json) as { verdict?: unknown }
-    return d.bundleId === r.id && d.verdict === r.verdict && d.head_sha === r.head_sha && d.digest === digestOf(r) && verified.verdict === r.verdict
+    return (
+      d.bundleId === r.id &&
+      d.verdict === r.verdict &&
+      d.head_sha === r.head_sha &&
+      d.digest === digestOf(r) &&
+      verified.verdict === r.verdict
+    )
   } catch {
     return false
   }
@@ -65,5 +73,10 @@ export function integrity(db: Database): Integrity {
     .map((r) => r.id)
     .filter((id) => !recompute(db, id))
   const killViolations = auditKills(db).violations
-  return { ok: unmatchedTokens.length === 0 && tamperedBundles.length === 0 && killViolations.length === 0, unmatchedTokens, tamperedBundles, killViolations }
+  return {
+    ok: unmatchedTokens.length === 0 && tamperedBundles.length === 0 && killViolations.length === 0,
+    unmatchedTokens,
+    tamperedBundles,
+    killViolations,
+  }
 }

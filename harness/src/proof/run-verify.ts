@@ -13,12 +13,15 @@ import { TEST_GLOBS, verify } from "./verify.ts"
 
 export function parseWorkerAcceptance(raw: string | null): { commands: string[]; testsIntended: string[] } {
   const parsed = JSON.parse(raw ?? "[]") as unknown
-  if (Array.isArray(parsed)) return { commands: parsed.filter((x): x is string => typeof x === "string"), testsIntended: [] }
+  if (Array.isArray(parsed))
+    return { commands: parsed.filter((x): x is string => typeof x === "string"), testsIntended: [] }
   if (parsed && typeof parsed === "object") {
     const o = parsed as { commands?: unknown; testsChanged?: unknown }
     return {
       commands: Array.isArray(o.commands) ? o.commands.filter((x): x is string => typeof x === "string") : [],
-      testsIntended: Array.isArray(o.testsChanged) ? o.testsChanged.filter((x): x is string => typeof x === "string") : [],
+      testsIntended: Array.isArray(o.testsChanged)
+        ? o.testsChanged.filter((x): x is string => typeof x === "string")
+        : [],
     }
   }
   return { commands: [], testsIntended: [] }
@@ -52,7 +55,14 @@ export function summaryOf(workerId: string, b: Bundle): string {
     `Verdict: ${b.verdict}${reason}`,
     ...(infraLine ? [infraLine] : []),
     `Head SHA: ${b.headSha}`,
-    `Acceptance: ${b.verified.reruns.length} command(s), ${failed.length} failed${failed.length ? ` (${failed.map((r) => r.command).join("; ").slice(0, 120)})` : ""}`,
+    `Acceptance: ${b.verified.reruns.length} command(s), ${failed.length} failed${
+      failed.length
+        ? ` (${failed
+            .map((r) => r.command)
+            .join("; ")
+            .slice(0, 120)})`
+        : ""
+    }`,
     `Bundle: ${b.id}`,
     `Known gaps: ${b.knownGaps?.trim() || "none"}`,
     ...(testsLine ? [testsLine] : []),
@@ -66,10 +76,19 @@ export const VERIFIER_NEXT =
   "Next: unless the change is L1 trivial (config value, rename, text), spawn the `verifier` agent with the contract's OBJECTIVE and ACCEPTANCE and the worktree path only (no worker summary). Accept on PASS; on FAIL send its repro to the worker."
 
 export async function runVerify(db: Database, workerId: string, cwdArg?: string): Promise<void> {
-  const w = db.query("select id, parent_session_id, worker_session_id, worktree_id, base_sha, acceptance from workers where id = ?").get(workerId) as Worker | null
+  const w = db
+    .query(
+      "select id, parent_session_id, worker_session_id, worktree_id, base_sha, acceptance from workers where id = ?",
+    )
+    .get(workerId) as Worker | null
   if (!w) throw new Error(`unknown worker: ${workerId}`)
-  const parent = db.query("select tool, cwd from sessions where id = ?").get(w.parent_session_id) as { tool: string; cwd: string | null } | null
-  const wt = w.worktree_id ? (db.query("select path from worktrees where id = ?").get(w.worktree_id) as { path: string } | null) : null
+  const parent = db.query("select tool, cwd from sessions where id = ?").get(w.parent_session_id) as {
+    tool: string
+    cwd: string | null
+  } | null
+  const wt = w.worktree_id
+    ? (db.query("select path from worktrees where id = ?").get(w.worktree_id) as { path: string } | null)
+    : null
   const cwd = cwdArg || wt?.path || parent?.cwd || process.cwd()
   const tool: HostTool = parent?.tool === "opencode" ? "opencode" : "claude"
 
@@ -114,7 +133,13 @@ export async function runVerify(db: Database, workerId: string, cwdArg?: string)
     }
   }
   await deliver(db, { session: w.parent_session_id, tool, text, kind: "worker.verified" })
-  append(db, { session_id: w.parent_session_id, event: "worker.verified", outcome, reason: text.split("\n")[1] ?? text, data })
+  append(db, {
+    session_id: w.parent_session_id,
+    event: "worker.verified",
+    outcome,
+    reason: text.split("\n")[1] ?? text,
+    data,
+  })
 }
 
 if (import.meta.main) {

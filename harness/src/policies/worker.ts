@@ -43,7 +43,10 @@ export function parseAcceptance(prompt: string): string[] {
     c = c.split(/\s+->\s+/)[0].trim()
     c = c.replace(/\s+\([^()]*\)\s*$/, "").trim() // a trailing "(must print [])" note
     const prog = c.split(/\s+/)[0] ?? ""
-    const looksLikeCommand = /^(?:\.{0,2}\/|~\/)/.test(prog) || (/^[a-z][\w.+-]*$/.test(prog) && Bun.which(prog) !== null) || ["cd", "test", "["].includes(prog)
+    const looksLikeCommand =
+      /^(?:\.{0,2}\/|~\/)/.test(prog) ||
+      (/^[a-z][\w.+-]*$/.test(prog) && Bun.which(prog) !== null) ||
+      ["cd", "test", "["].includes(prog)
     if (c && looksLikeCommand) out.push(c)
   }
   if (first) take(first)
@@ -167,11 +170,18 @@ export function recordWorker(env: Env): void {
     const coding = isGeneral(agent) && !isReadOnly(prompt)
     const targetCwd = parseWorktree(prompt) ?? String(i.cwd ?? ev.cwd)
     const head = coding ? git(["rev-parse", "HEAD"], targetCwd) : { ok: false, out: "" }
-    const wt = q1<{ id: string }>(db, "select id from worktrees where removed_at is null and (? = path or ? like path || '/%') order by length(path) desc limit 1", targetCwd, targetCwd)
+    const wt = q1<{ id: string }>(
+      db,
+      "select id from worktrees where removed_at is null and (? = path or ? like path || '/%') order by length(path) desc limit 1",
+      targetCwd,
+      targetCwd,
+    )
     const acceptance = coding ? encodeAcceptance(prompt) : null
     const route = parseRoute(prompt)
     const explicitRetry = coding ? parseRetryOf(prompt) : null
-    let retryOf = explicitRetry ? (q1<{ id: string }>(db, "select id from workers where id = ?", explicitRetry)?.id ?? null) : null
+    let retryOf = explicitRetry
+      ? (q1<{ id: string }>(db, "select id from workers where id = ?", explicitRetry)?.id ?? null)
+      : null
     if (coding && !retryOf) {
       retryOf =
         q1<{ id: string }>(
@@ -208,7 +218,9 @@ export function recordWorker(env: Env): void {
   }
 }
 
-const bunBinary = () => process.env.HARNESS_BUN ?? (basename(process.execPath).startsWith("bun") ? process.execPath : (Bun.which("bun") ?? "bun"))
+const bunBinary = () =>
+  process.env.HARNESS_BUN ??
+  (basename(process.execPath).startsWith("bun") ? process.execPath : (Bun.which("bun") ?? "bun"))
 
 // tool.after of a subagent spawn: claim the worker row, bind background session/agent id for tracking,
 // and start the detached verify only for general coding spawns (with acceptance).
@@ -223,7 +235,9 @@ export function startVerify(env: Env): { context: string; workerId: string } | n
     const coding = isGeneral(agent) && !isReadOnly(prompt)
     const targetCwd = parseWorktree(prompt) ?? String(i.cwd ?? ev.cwd)
     const pending = db
-      .query("select id, acceptance, agent from workers where parent_session_id = ? and worker_session_id is null and last_activity is null order by id")
+      .query(
+        "select id, acceptance, agent from workers where parent_session_id = ? and worker_session_id is null and last_activity is null order by id",
+      )
       .all(ev.session) as WorkerRow[]
     const mine = coding ? encodeAcceptance(prompt) : null
     const row =
@@ -248,31 +262,43 @@ export function startVerify(env: Env): { context: string; workerId: string } | n
       upsertSession(db, { id: child, tool: ev.tool, parent_session_id: ev.session, cwd: targetCwd })
       db.query("update workers set worker_session_id = ? where id = ?").run(child, row.id)
       if (!verify) return null
-      return { workerId: row.id, context: `Harness: worker ${row.id} is tracked. Its verify runs when it finishes, and the verdict arrives as a message.` }
+      return {
+        workerId: row.id,
+        context: `Harness: worker ${row.id} is tracked. Its verify runs when it finishes, and the verdict arrives as a message.`,
+      }
     }
     db.query("update workers set last_activity = ? where id = ?").run(ev.time, row.id)
     if (!verify) return null
     spawnVerify(row.id, targetCwd)
-    return { workerId: row.id, context: `Harness: verifying this worker's result in the background (worker ${row.id}). The verdict arrives as a message.` }
+    return {
+      workerId: row.id,
+      context: `Harness: verifying this worker's result in the background (worker ${row.id}). The verdict arrives as a message.`,
+    }
   } catch {
     return null
   }
 }
 
 function spawnVerify(workerId: string, cwd: string): void {
-    const p = Bun.spawn([bunBinary(), join(import.meta.dir, "..", "proof", "run-verify.ts"), workerId, cwd], {
-      cwd: join(import.meta.dir, "..", ".."),
-      stdio: ["ignore", "ignore", "ignore"],
-      detached: true,
-      env: process.env,
-    })
-    p.unref()
+  const p = Bun.spawn([bunBinary(), join(import.meta.dir, "..", "proof", "run-verify.ts"), workerId, cwd], {
+    cwd: join(import.meta.dir, "..", ".."),
+    stdio: ["ignore", "ignore", "ignore"],
+    detached: true,
+    env: process.env,
+  })
+  p.unref()
 }
 
 // Where the worker's work lives: its registered worktree, else the git toplevel of the newest file it
 // wrote, else the session's cwd. `agent` set: a Claude subagent, whose rows sit in the parent's session
 // and carry data.agent_id.
-function workerCwd(db: Database, session: string, agent: string | undefined, worktree: string | null, fallback: string | null): string | null {
+function workerCwd(
+  db: Database,
+  session: string,
+  agent: string | undefined,
+  worktree: string | null,
+  fallback: string | null,
+): string | null {
   if (worktree) return worktree
   const rows = db
     .query(
@@ -300,7 +326,14 @@ export function verifyFinishedWorker(env: Env): string | null {
   const { db, ev } = env
   try {
     const agent = agentOf(ev)
-    const row = q1<{ id: string; last_activity: number | null; worktree: string | null; cwd: string | null; agent: string | null; acceptance: string | null }>(
+    const row = q1<{
+      id: string
+      last_activity: number | null
+      worktree: string | null
+      cwd: string | null
+      agent: string | null
+      acceptance: string | null
+    }>(
       db,
       `select w.id, w.last_activity, t.path worktree, s.cwd, w.agent, w.acceptance from workers w
        left join worktrees t on t.id = w.worktree_id left join sessions s on s.id = w.worker_session_id
@@ -310,8 +343,19 @@ export function verifyFinishedWorker(env: Env): string | null {
     if (!row) return null
     if ((row.agent != null && !isGeneral(row.agent)) || row.acceptance == null) return null
     const busy = agent
-      ? q1<{ n: number }>(db, "select count(*) n from journal where session_id = ? and json_extract(data_json, '$.agent_id') = ? and event like 'tool.%' and time > ?", ev.session, agent, row.last_activity ?? 0)
-      : q1<{ n: number }>(db, "select count(*) n from journal where session_id = ? and event like 'tool.%' and time > ?", ev.session, row.last_activity ?? 0)
+      ? q1<{ n: number }>(
+          db,
+          "select count(*) n from journal where session_id = ? and json_extract(data_json, '$.agent_id') = ? and event like 'tool.%' and time > ?",
+          ev.session,
+          agent,
+          row.last_activity ?? 0,
+        )
+      : q1<{ n: number }>(
+          db,
+          "select count(*) n from journal where session_id = ? and event like 'tool.%' and time > ?",
+          ev.session,
+          row.last_activity ?? 0,
+        )
     if (!busy?.n) return null
     db.query("update workers set last_activity = ? where id = ?").run(ev.time, row.id)
     spawnVerify(row.id, workerCwd(db, ev.session, agent, row.worktree, row.cwd) ?? ev.cwd ?? process.cwd())

@@ -81,7 +81,8 @@ function journalError(r: unknown): string | null {
   for (const k of ["rule_id", "outcome", "reason", "prompt_text", "args_hash", "output_hash", "data_json"] as const) {
     if (!isNullableStr(r[k])) return `journal ${k} must be string or null`
   }
-  if (!isStr(r.prev_hash) || !r.prev_hash || r.prev_hash.length > 128) return "journal prev_hash must be a non-empty string"
+  if (!isStr(r.prev_hash) || !r.prev_hash || r.prev_hash.length > 128)
+    return "journal prev_hash must be a non-empty string"
   if (!isStr(r.row_hash) || !HEX64.test(r.row_hash)) return "journal row_hash must be a 64-char hex string"
   return null
 }

@@ -2,7 +2,11 @@ export type Gh = (args: string[], env?: Record<string, string>) => { code: numbe
 export type Git = (args: string[], env?: Record<string, string>) => { code: number; stdout: string; stderr: string }
 
 export const spawnGh: Gh = (args, env) => {
-  const r = Bun.spawnSync(["gh", ...args], { stdout: "pipe", stderr: "pipe", env: env ? { ...process.env, ...env } : undefined })
+  const r = Bun.spawnSync(["gh", ...args], {
+    stdout: "pipe",
+    stderr: "pipe",
+    env: env ? { ...process.env, ...env } : undefined,
+  })
   return { code: r.exitCode ?? 1, stdout: r.stdout.toString(), stderr: r.stderr.toString() }
 }
 

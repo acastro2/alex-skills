@@ -29,10 +29,14 @@ const num = (v: unknown): number | null => (typeof v === "number" && Number.isFi
 // What the process.registered row (or, failing that, the processes row) says about when the pid started.
 function registeredStart(db: Database, session: string | null, pid: number): number | null {
   const j = db
-    .query("select json_extract(data_json, '$.startMs') as s from journal where session_id is ? and event = 'process.registered' and json_extract(data_json, '$.pid') = ? order by seq desc limit 1")
+    .query(
+      "select json_extract(data_json, '$.startMs') as s from journal where session_id is ? and event = 'process.registered' and json_extract(data_json, '$.pid') = ? order by seq desc limit 1",
+    )
     .get(session, pid) as { s: number | null } | null
   if (j?.s != null) return j.s
-  const p = db.query("select started_at as s from processes where session_id is ? and pid = ? order by id desc limit 1").get(session, pid) as { s: number | null } | null
+  const p = db
+    .query("select started_at as s from processes where session_id is ? and pid = ? order by id desc limit 1")
+    .get(session, pid) as { s: number | null } | null
   return p?.s ?? null
 }
 
@@ -73,15 +77,25 @@ export function auditKills(db: Database): { ok: boolean; violations: KillViolati
   const firstStartMsSeq =
     (
       db
-        .query("select min(seq) as s from journal where event = 'heavy.killed' and json_extract(data_json, '$.startMs') is not null")
+        .query(
+          "select min(seq) as s from journal where event = 'heavy.killed' and json_extract(data_json, '$.startMs') is not null",
+        )
         .get() as { s: number | null } | null
     )?.s ?? null
   const violations: KillViolation[] = []
   for (const r of db
-    .query("select seq, session_id, event, data_json from journal where event in ('process.killed', 'heavy.killed', 'heavy.escalated') order by seq")
+    .query(
+      "select seq, session_id, event, data_json from journal where event in ('process.killed', 'heavy.killed', 'heavy.escalated') order by seq",
+    )
     .all() as Row[]) {
     const d = parse(r.data_json)
-    if ((r.event === "heavy.killed" || r.event === "heavy.escalated") && num(d.startMs) === null && firstStartMsSeq !== null && r.seq < firstStartMsSeq) continue
+    if (
+      (r.event === "heavy.killed" || r.event === "heavy.escalated") &&
+      num(d.startMs) === null &&
+      firstStartMsSeq !== null &&
+      r.seq < firstStartMsSeq
+    )
+      continue
     const reason = check(db, r, d)
     if (reason) violations.push({ seq: r.seq, session: r.session_id, pid: num(d.pid), reason })
   }

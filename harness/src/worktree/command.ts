@@ -8,7 +8,13 @@ import { judge, type NoulQuestion } from "../judgment.ts"
 import { consume, holds } from "../ledger/authority.ts"
 import { append, upsertSession } from "../ledger/journal.ts"
 import { mode, seed } from "../ledger/registry.ts"
-import { approvalMetaFields, confirmOrOffer, sanitizeLine, type ApprovalMeta, type OfferQuestion } from "../mcp/confirm.ts"
+import {
+  approvalMetaFields,
+  confirmOrOffer,
+  sanitizeLine,
+  type ApprovalMeta,
+  type OfferQuestion,
+} from "../mcp/confirm.ts"
 import { homedir, tmpdir } from "node:os"
 import { shellCtx } from "../shell/ctx.ts"
 import {
@@ -29,8 +35,20 @@ import {
 } from "../shell/gh.ts"
 import { checkShell } from "../shell/rules.ts"
 import { evaluateAutoMerge, isAutoMergeRepo, withMatchHeadCommit } from "./auto-merge.ts"
-import { CLEANUP_AUTO_HOURLY_CAP, countRecentAutoCleanups, evaluateCleanupAuto, type CleanupKind } from "./cleanup-auto.ts"
-import { ANSI_RE, GHA_TS_RE, NO_CHANGES_RE, PLAN_COUNTS_RE, evaluateDeployAuto, type PlanCounts } from "./deploy-auto.ts"
+import {
+  CLEANUP_AUTO_HOURLY_CAP,
+  countRecentAutoCleanups,
+  evaluateCleanupAuto,
+  type CleanupKind,
+} from "./cleanup-auto.ts"
+import {
+  ANSI_RE,
+  GHA_TS_RE,
+  NO_CHANGES_RE,
+  PLAN_COUNTS_RE,
+  evaluateDeployAuto,
+  type PlanCounts,
+} from "./deploy-auto.ts"
 import { REPO_RE, runGhForRepo, spawnGh, spawnGit, type Gh, type Git } from "./merge.ts"
 
 export { ANSI_RE, GHA_TS_RE, NO_CHANGES_RE, PLAN_COUNTS_RE } from "./deploy-auto.ts"
@@ -50,13 +68,16 @@ function cleanSingleLine(raw: unknown): string | undefined {
 }
 
 function formatPrWhat(
-  j: {
-    title?: unknown
-    author?: unknown
-    changedFiles?: unknown
-    additions?: unknown
-    deletions?: unknown
-  } | null | undefined,
+  j:
+    | {
+        title?: unknown
+        author?: unknown
+        changedFiles?: unknown
+        additions?: unknown
+        deletions?: unknown
+      }
+    | null
+    | undefined,
 ): string | undefined {
   const title = cleanSingleLine(j?.title)
   if (!title) return undefined
@@ -66,11 +87,16 @@ function formatPrWhat(
   const authorLogin = cleanSingleLine(authorObj?.login)
   if (authorLogin) metaParts.push(authorLogin)
 
-  const changedFiles = typeof j?.changedFiles === "number" && Number.isFinite(j.changedFiles) && j.changedFiles >= 0 ? j.changedFiles : null
+  const changedFiles =
+    typeof j?.changedFiles === "number" && Number.isFinite(j.changedFiles) && j.changedFiles >= 0
+      ? j.changedFiles
+      : null
   if (changedFiles !== null) metaParts.push(`${changedFiles} ${changedFiles === 1 ? "file" : "files"}`)
 
-  const additions = typeof j?.additions === "number" && Number.isFinite(j.additions) && j.additions >= 0 ? j.additions : null
-  const deletions = typeof j?.deletions === "number" && Number.isFinite(j.deletions) && j.deletions >= 0 ? j.deletions : null
+  const additions =
+    typeof j?.additions === "number" && Number.isFinite(j.additions) && j.additions >= 0 ? j.additions : null
+  const deletions =
+    typeof j?.deletions === "number" && Number.isFinite(j.deletions) && j.deletions >= 0 ? j.deletions : null
   if (additions !== null && deletions !== null) metaParts.push(`+${additions}/-${deletions}`)
   else if (additions !== null) metaParts.push(`+${additions}`)
   else if (deletions !== null) metaParts.push(`-${deletions}`)
@@ -97,29 +123,45 @@ function combineWhat(prWhat: string | undefined, callerWhat: string | undefined)
 }
 const SUBCMD_WORD = /^[a-z][a-z0-9-]*$/
 const GH_BUILTINS = new Set([
-  "api", "attestation", "browse", "cache", "gist", "gpg-key", "issue", "label", "org", "pr", "project",
-  "release", "repo", "ruleset", "run", "search", "secret", "ssh-key", "status", "variable", "workflow",
+  "api",
+  "attestation",
+  "browse",
+  "cache",
+  "gist",
+  "gpg-key",
+  "issue",
+  "label",
+  "org",
+  "pr",
+  "project",
+  "release",
+  "repo",
+  "ruleset",
+  "run",
+  "search",
+  "secret",
+  "ssh-key",
+  "status",
+  "variable",
+  "workflow",
 ])
 const CTRL_OR_BIDI = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g
 const MAX_COMMIT_LINES = 10
 const MAX_STATUS_LINES = 15
 
-export type ParseResult =
-  | { ok: true; trimmed: string; argv: string[]; args: string[] }
-  | { ok: false; reason: string }
+export type ParseResult = { ok: true; trimmed: string; argv: string[]; args: string[] } | { ok: false; reason: string }
 
 export type GitParseResult =
   | { ok: true; trimmed: string; argv: string[]; args: string[]; repo: string; action: "branch-delete"; branch: string }
   | { ok: true; trimmed: string; argv: string[]; args: string[]; repo: string; action: "worktree-remove"; path: string }
   | { ok: false; reason: string }
 
-type TokenizeResult =
-  | { ok: true; trimmed: string; argv: string[] }
-  | { ok: false; reason: string }
+type TokenizeResult = { ok: true; trimmed: string; argv: string[] } | { ok: false; reason: string }
 
 function tokenizeCommand(raw: string): TokenizeResult {
   if (raw.length > MAX_COMMAND_LEN) return { ok: false, reason: `command is longer than ${MAX_COMMAND_LEN} characters` }
-  if (FORBIDDEN_RAW.test(raw)) return { ok: false, reason: "command contains forbidden shell syntax or control characters" }
+  if (FORBIDDEN_RAW.test(raw))
+    return { ok: false, reason: "command contains forbidden shell syntax or control characters" }
 
   const trimmed = raw.trim()
   if (!trimmed) return { ok: false, reason: "empty command" }
@@ -209,7 +251,8 @@ export function parseGitCommand(raw: string): GitParseResult {
     } else {
       return {
         ok: false,
-        reason: "only `git -C <abs-dir> branch -D <branch>` (or `--delete --force`) with one branch and no extra flags is allowed",
+        reason:
+          "only `git -C <abs-dir> branch -D <branch>` (or `--delete --force`) with one branch and no extra flags is allowed",
       }
     }
     const brErr = validateBranchName(branch)
@@ -226,7 +269,8 @@ export function parseGitCommand(raw: string): GitParseResult {
     }
     return {
       ok: false,
-      reason: "only `git -C <abs-dir> worktree remove --force <abs-path>` (or `-f`) with one path and no extra flags is allowed",
+      reason:
+        "only `git -C <abs-dir> worktree remove --force <abs-path>` (or `-f`) with one path and no extra flags is allowed",
     }
   }
 
@@ -300,7 +344,10 @@ function prepareGitCommand(
 
   const wtList = run(["-C", parsed.repo, "worktree", "list", "--porcelain"])
   if (wtList.code !== 0) {
-    return { ok: false, reason: `could not list worktrees in ${parsed.repo}: ${wtList.stderr.trim() || `exit ${wtList.code}`}` }
+    return {
+      ok: false,
+      reason: `could not list worktrees in ${parsed.repo}: ${wtList.stderr.trim() || `exit ${wtList.code}`}`,
+    }
   }
   const worktrees = parseWorktreeList(wtList.stdout)
 
@@ -320,7 +367,10 @@ function prepareGitCommand(
     const range = base ? `${base.ref}..${ref}` : ref
     const cnt = run(["-C", parsed.repo, "rev-list", "--count", range, "--"])
     if (cnt.code !== 0) {
-      return { ok: false, reason: `could not inspect commits for '${parsed.branch}': ${cnt.stderr.trim() || `exit ${cnt.code}`}` }
+      return {
+        ok: false,
+        reason: `could not inspect commits for '${parsed.branch}': ${cnt.stderr.trim() || `exit ${cnt.code}`}`,
+      }
     }
     const count = Number.parseInt(cnt.stdout.trim(), 10)
     if (!Number.isFinite(count) || count < 0) {
@@ -333,9 +383,15 @@ function prepareGitCommand(
     }
     const log = run(["-C", parsed.repo, "log", "--no-color", "--oneline", "-n", String(MAX_COMMIT_LINES), range, "--"])
     if (log.code !== 0) {
-      return { ok: false, reason: `could not inspect commits for '${parsed.branch}': ${log.stderr.trim() || `exit ${log.code}`}` }
+      return {
+        ok: false,
+        reason: `could not inspect commits for '${parsed.branch}': ${log.stderr.trim() || `exit ${log.code}`}`,
+      }
     }
-    const shown = log.stdout.split(/\r?\n/).filter((l) => l.length > 0).slice(0, MAX_COMMIT_LINES)
+    const shown = log.stdout
+      .split(/\r?\n/)
+      .filter((l) => l.length > 0)
+      .slice(0, MAX_COMMIT_LINES)
     const shownNote = count > MAX_COMMIT_LINES ? `, showing ${MAX_COMMIT_LINES}` : ""
     const details = shown.map((l) => `  ${l.replace(CTRL_OR_BIDI, " ")}`)
     if (count > MAX_COMMIT_LINES) details.push(`  ... (+${count - MAX_COMMIT_LINES} more)`)
@@ -510,7 +566,14 @@ export function readGhCommand(args: string[], repo?: string | null): string {
 }
 
 function postMergeState(repo: string | null, pr: string | null, run: Gh): string {
-  const viewArgs = ["pr", "view", ...(pr ? [pr] : []), ...(repo ? ["-R", repo] : []), "--json", "state,autoMergeRequest"]
+  const viewArgs = [
+    "pr",
+    "view",
+    ...(pr ? [pr] : []),
+    ...(repo ? ["-R", repo] : []),
+    "--json",
+    "state,autoMergeRequest",
+  ]
   const vr = repo ? runGhForRepo(repo, viewArgs, run).r : run(viewArgs)
   try {
     const j = JSON.parse(vr.stdout) as { state?: unknown; autoMergeRequest?: unknown }
@@ -618,7 +681,8 @@ const REVIEW_FACTORS: Record<string, GateFactor> = {
 }
 
 const PR_URL_RE = /^https?:\/\/[^/\s]+\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/
-const GRAPHQL_SENSITIVE_RE = /\b(?:mergePullRequest|enablePullRequestAutoMerge|approveDeployments|addPullRequestReview)\b/
+const GRAPHQL_SENSITIVE_RE =
+  /\b(?:mergePullRequest|enablePullRequestAutoMerge|approveDeployments|addPullRequestReview)\b/
 const PLAN_RESOURCE_RE = /^#\s+\S+.*\b(?:will be created|will be updated in-place|will be destroyed|must be replaced)\b/
 const DEPLOY_JOB_RE = /plan|apply|tofu|terraform|deploy/i
 const IAC_JOB_RE = /tofu|terraform|plan/i
@@ -627,9 +691,25 @@ const LOG_EXPIRED_RE = /BlobNotFound|\b(?:404|410)\b/i
 type GateEvent = "ci.gate" | "deploy.gate" | "review.gate"
 type StripDeleteBranchInfo = { baseBranch: string; pr: number; repo: string }
 type CiGateResult =
-  | { kind: "green"; pr?: number; repo?: string | null; stripDeleteBranch?: StripDeleteBranchInfo; statusLines?: string[]; envLabel?: string; jevP?: number | null; jevSource?: "jev" | "fallback" | null }
+  | {
+      kind: "green"
+      pr?: number
+      repo?: string | null
+      stripDeleteBranch?: StripDeleteBranchInfo
+      statusLines?: string[]
+      envLabel?: string
+      jevP?: number | null
+      jevSource?: "jev" | "fallback" | null
+    }
   | { kind: "refuse"; message: string }
-  | { kind: "warn"; statusLines: string[]; stripDeleteBranch?: StripDeleteBranchInfo; envLabel?: string; jevP?: number | null; jevSource?: "jev" | "fallback" | null }
+  | {
+      kind: "warn"
+      statusLines: string[]
+      stripDeleteBranch?: StripDeleteBranchInfo
+      envLabel?: string
+      jevP?: number | null
+      jevSource?: "jev" | "fallback" | null
+    }
 
 function formatJevLine(
   emoji: "🟢" | "🟡" | "🔴",
@@ -688,7 +768,11 @@ function safeRunGh(repo: string | null, args: string[], run: Gh): { code: number
 function ghJson(repo: string | null, args: string[], run: Gh): unknown {
   const r = safeRunGh(repo, args, run)
   if (r.code !== 0) return null
-  try { return JSON.parse(r.stdout) } catch { return null }
+  try {
+    return JSON.parse(r.stdout)
+  } catch {
+    return null
+  }
 }
 
 interface RawCheck {
@@ -726,7 +810,10 @@ function summarizeChecks(checks: RawCheck[]) {
   let passing = 0
   for (const c of checks) {
     const bucket = typeof c.bucket === "string" ? c.bucket : ""
-    if (bucket === "pass" || bucket === "skipping") { passing++; continue }
+    if (bucket === "pass" || bucket === "skipping") {
+      passing++
+      continue
+    }
     const rawName = typeof c.name === "string" ? cleanLine(c.name) : ""
     const rawWf = typeof c.workflow === "string" ? cleanLine(c.workflow) : ""
     if (rawWf) workflows.add(rawWf)
@@ -761,7 +848,14 @@ function parsePrMeta(r: { code: number; stdout: string; stderr: string }): { tit
   }
 }
 
-function recordGate(db: Database, session: string, event: GateEvent, decision: string, data: Record<string, unknown>, reason?: string) {
+function recordGate(
+  db: Database,
+  session: string,
+  event: GateEvent,
+  decision: string,
+  data: Record<string, unknown>,
+  reason?: string,
+) {
   upsertSession(db, { id: session, tool: "unknown" })
   append(db, {
     session_id: session,
@@ -844,12 +938,22 @@ async function evalGateBand(
   }
 }
 
-function resolvePrTarget(repo: string | null, prTarget: string | null, run: Gh): { pr: string; repo: string | null } | null {
+function resolvePrTarget(
+  repo: string | null,
+  prTarget: string | null,
+  run: Gh,
+): { pr: string; repo: string | null } | null {
   if (prTarget && /^\d+$/.test(prTarget)) return { pr: prTarget, repo }
   const url = prTarget ? PR_URL_RE.exec(prTarget) : null
   if (url) return { pr: url[2]!, repo: url[1]! }
-  const j = ghJson(repo, ["pr", "view", ...(prTarget ? [prTarget] : []), ...(repo ? ["-R", repo] : []), "--json", "number"], run) as { number?: unknown } | null
-  return typeof j?.number === "number" && Number.isInteger(j.number) && j.number > 0 ? { pr: String(j.number), repo } : null
+  const j = ghJson(
+    repo,
+    ["pr", "view", ...(prTarget ? [prTarget] : []), ...(repo ? ["-R", repo] : []), "--json", "number"],
+    run,
+  ) as { number?: unknown } | null
+  return typeof j?.number === "number" && Number.isInteger(j.number) && j.number > 0
+    ? { pr: String(j.number), repo }
+    : null
 }
 
 async function checkMergeCi(
@@ -870,7 +974,14 @@ async function checkMergeCi(
   } | null
   if (prState?.mergeable === "CONFLICTING") {
     const msg = `Refused: PR #${pr} has merge conflicts. Rebase or merge base first, then ask again.`
-    recordGate(db, session, "ci.gate", "refuse", { pr, repo, failing: [], pending: [], none: false, p: null, conflicting: true }, msg)
+    recordGate(
+      db,
+      session,
+      "ci.gate",
+      "refuse",
+      { pr, repo, failing: [], pending: [], none: false, p: null, conflicting: true },
+      msg,
+    )
     return { kind: "refuse", message: msg }
   }
   let stripInfo: StripDeleteBranchInfo | undefined
@@ -903,9 +1014,19 @@ async function checkMergeCi(
   }
   const withStrip = (res: CiGateResult): CiGateResult =>
     stripInfo && res.kind !== "refuse" ? { ...res, stripDeleteBranch: stripInfo } : res
-  const checks = parseChecks(safeRunGh(repo, ["pr", "checks", prTarget, ...repoFlags, "--json", "name,state,bucket,workflow"], run))
+  const checks = parseChecks(
+    safeRunGh(repo, ["pr", "checks", prTarget, ...repoFlags, "--json", "name,state,bucket,workflow"], run),
+  )
   if (checks === null) {
-    recordGate(db, session, "ci.gate", "unsure", { pr, repo, failing: [], pending: [], none: false, p: null, unknown: true })
+    recordGate(db, session, "ci.gate", "unsure", {
+      pr,
+      repo,
+      failing: [],
+      pending: [],
+      none: false,
+      p: null,
+      unknown: true,
+    })
     return withStrip({ kind: "warn", statusLines: ["🟡 CI: state unknown", "🟡 JEV: unsure (n/a)"] })
   }
   if (checks.length > 0 && checks.every((c) => c.bucket === "pass" || c.bucket === "skipping")) {
@@ -932,14 +1053,32 @@ async function checkMergeCi(
     return withStrip({ kind: "warn", statusLines: [ciStatusLine, "🟡 JEV: unsure (n/a)"] })
   }
 
-  const state = JSON.stringify({ title: meta.title, failing, pending, ...(workflows.length ? { workflows } : {}), no_checks_ran: none, files: meta.files })
+  const state = JSON.stringify({
+    title: meta.title,
+    failing,
+    pending,
+    ...(workflows.length ? { workflows } : {}),
+    no_checks_ran: none,
+    files: meta.files,
+  })
   const label = allNames.length > 0 ? formatCheckNames(allNames) : "no checks ran"
   return withStrip(
-    await evalGateBand(db, session, "ci.gate", CI_MATTERS_Q, CI_FACTORS, state, runJudge, { pr, repo, failing, pending, none }, "unrelated", {
-      warn: (_p, jev) => [ciStatusLine, jev(`CI ${label} covers this change — check before you tap Yes`)],
-      pass: (_p, jev) => [ciStatusLine, jev("unrelated to this change")],
-      unsure: (_s, jev) => [ciStatusLine, jev("unsure — check before you tap Yes")],
-    }),
+    await evalGateBand(
+      db,
+      session,
+      "ci.gate",
+      CI_MATTERS_Q,
+      CI_FACTORS,
+      state,
+      runJudge,
+      { pr, repo, failing, pending, none },
+      "unrelated",
+      {
+        warn: (_p, jev) => [ciStatusLine, jev(`CI ${label} covers this change — check before you tap Yes`)],
+        pass: (_p, jev) => [ciStatusLine, jev("unrelated to this change")],
+        unsure: (_s, jev) => [ciStatusLine, jev("unsure — check before you tap Yes")],
+      },
+    ),
   )
 }
 
@@ -975,7 +1114,11 @@ function findPrevProdApplySha(
     const sha = typeof head_sha === "string" && head_sha ? cleanLine(head_sha) : null
     if (!sha) continue
     checked++
-    const jobsPayload = ghJson(repo, ["api", `repos/${repo}/actions/runs/${id}/jobs`, "--jq", "[.jobs[]|{name,conclusion}]"], run)
+    const jobsPayload = ghJson(
+      repo,
+      ["api", `repos/${repo}/actions/runs/${id}/jobs`, "--jq", "[.jobs[]|{name,conclusion}]"],
+      run,
+    )
     if (!Array.isArray(jobsPayload)) continue
     const applied = jobsPayload.some(
       (j) =>
@@ -999,16 +1142,16 @@ interface MergedPrRange {
   commitsTotal: number
 }
 
-function collectMergedPrsInRange(
-  repo: string,
-  prevSha: string,
-  headSha: string,
-  run: Gh,
-): MergedPrRange | null {
+function collectMergedPrsInRange(repo: string, prevSha: string, headSha: string, run: Gh): MergedPrRange | null {
   if (prevSha === headSha) return null
   const cmp = ghJson(
     repo,
-    ["api", `repos/${repo}/compare/${encodeURIComponent(prevSha)}...${encodeURIComponent(headSha)}`, "--jq", "{total_commits,commits:[.commits[].sha]}"],
+    [
+      "api",
+      `repos/${repo}/compare/${encodeURIComponent(prevSha)}...${encodeURIComponent(headSha)}`,
+      "--jq",
+      "{total_commits,commits:[.commits[].sha]}",
+    ],
     run,
   ) as { total_commits?: unknown; commits?: unknown } | null
   if (!cmp || typeof cmp !== "object" || !Array.isArray(cmp.commits) || cmp.commits.length === 0) return null
@@ -1036,7 +1179,12 @@ function collectMergedPrsInRange(
     const sha = shas[i]!
     const pulls = ghJson(
       repo,
-      ["api", `repos/${repo}/commits/${encodeURIComponent(sha)}/pulls`, "--jq", "[.[]|select(.merged_at!=null)|.number]"],
+      [
+        "api",
+        `repos/${repo}/commits/${encodeURIComponent(sha)}/pulls`,
+        "--jq",
+        "[.[]|select(.merged_at!=null)|.number]",
+      ],
       run,
     )
     if (!Array.isArray(pulls)) return null
@@ -1142,7 +1290,8 @@ function collectDeployPrEvidence(
       try {
         const v = JSON.parse(viewRes.stdout) as { body?: unknown; files?: unknown }
         if (v && typeof v === "object" && !Array.isArray(v)) {
-          const body = typeof v.body === "string" ? cleanLine(v.body.replace(ANSI_RE, "")).slice(0, DEPLOY_MAX_BODY_CHARS) : ""
+          const body =
+            typeof v.body === "string" ? cleanLine(v.body.replace(ANSI_RE, "")).slice(0, DEPLOY_MAX_BODY_CHARS) : ""
           const file_changes: Array<{ path: string; additions: number; deletions: number }> = []
           if (Array.isArray(v.files)) {
             for (const f of v.files) {
@@ -1270,18 +1419,24 @@ export async function checkDeployApproval(
         return { kind: "refuse", message: msg }
       }
     }
-    const matched = requestedEnvIds.length > 0
-      ? pendingEnvs.filter((e) => requestedEnvIds.includes(e.id))
-      : pendingEnvs
+    const matched = requestedEnvIds.length > 0 ? pendingEnvs.filter((e) => requestedEnvIds.includes(e.id)) : pendingEnvs
     const names = matched.map((e) => e.name).filter((n): n is string => Boolean(n))
     if (names.length > 0) envLabel = names.join(", ")
   }
   const info = ghJson(
     repo,
-    ["api", `repos/${repo}/actions/runs/${runId}`, "--jq", "{workflow_id,head_branch,head_sha,pull_requests:[.pull_requests[].number]}"],
+    [
+      "api",
+      `repos/${repo}/actions/runs/${runId}`,
+      "--jq",
+      "{workflow_id,head_branch,head_sha,pull_requests:[.pull_requests[].number]}",
+    ],
     run,
   ) as { workflow_id?: unknown; head_branch?: unknown; head_sha?: unknown; pull_requests?: unknown[] } | null
-  const workflowId = typeof info?.workflow_id === "number" && Number.isInteger(info.workflow_id) && info.workflow_id > 0 ? info.workflow_id : null
+  const workflowId =
+    typeof info?.workflow_id === "number" && Number.isInteger(info.workflow_id) && info.workflow_id > 0
+      ? info.workflow_id
+      : null
   const headBranch = typeof info?.head_branch === "string" && info.head_branch ? cleanLine(info.head_branch) : null
   const headSha = typeof info?.head_sha === "string" && info.head_sha ? cleanLine(info.head_sha) : null
   const rawPr = Array.isArray(info?.pull_requests) ? info.pull_requests[0] : null
@@ -1310,11 +1465,17 @@ export async function checkDeployApproval(
     }
   }
   if (prNum === null && headSha) {
-    const n = ghJson(repo, ["api", `repos/${repo}/commits/${headSha}/pulls`, "--jq", "[.[]|select(.merged_at!=null)][0].number"], run)
+    const n = ghJson(
+      repo,
+      ["api", `repos/${repo}/commits/${headSha}/pulls`, "--jq", "[.[]|select(.merged_at!=null)][0].number"],
+      run,
+    )
     if (typeof n === "number" && Number.isInteger(n) && n > 0) prNum = n
   }
   if (prNum === null && headBranch) {
-    const list = ghJson(repo, ["pr", "list", "-R", repo, "--head", headBranch, "--json", "number"], run) as Array<{ number?: unknown }> | null
+    const list = ghJson(repo, ["pr", "list", "-R", repo, "--head", headBranch, "--json", "number"], run) as Array<{
+      number?: unknown
+    }> | null
     const n = Array.isArray(list) ? list[0]?.number : null
     if (typeof n === "number" && Number.isInteger(n) && n > 0) prNum = n
   }
@@ -1326,7 +1487,8 @@ export async function checkDeployApproval(
   let logExpired = false
   let hasIacJob = false
   let firstNonSkippedJob: string | null = null
-  const jobsPayload = ghJson(repo, ["api", `repos/${repo}/actions/runs/${runId}/jobs`], run) as { jobs?: unknown } | unknown[] | null
+  const jobsPayload = ghJson(repo, ["api", `repos/${repo}/actions/runs/${runId}/jobs`], run) as
+    { jobs?: unknown } | unknown[] | null
   const jobs = Array.isArray(jobsPayload) ? jobsPayload : Array.isArray(jobsPayload?.jobs) ? jobsPayload.jobs : []
   for (const job of jobs) {
     if (planLines.length >= DEPLOY_MAX_PLAN_LINES) break
@@ -1338,7 +1500,8 @@ export async function checkDeployApproval(
       if (!firstNonSkippedJob && cleanedName) firstNonSkippedJob = cleanedName
       if (IAC_JOB_RE.test(name)) hasIacJob = true
     }
-    if (typeof name !== "string" || !DEPLOY_JOB_RE.test(name) || (typeof id !== "number" && typeof id !== "string")) continue
+    if (typeof name !== "string" || !DEPLOY_JOB_RE.test(name) || (typeof id !== "number" && typeof id !== "string"))
+      continue
     const logRes = safeRunGh(repo, ["api", "--allow-escape-sequences", `repos/${repo}/actions/jobs/${id}/logs`], run)
     if (logRes.code !== 0) {
       if (LOG_EXPIRED_RE.test(`${logRes.stderr}\n${logRes.stdout}`)) logExpired = true
@@ -1347,7 +1510,8 @@ export async function checkDeployApproval(
     for (const raw of logRes.stdout.split(/\r?\n/)) {
       if (planLines.length >= DEPLOY_MAX_PLAN_LINES) break
       const line = cleanLine(raw.replace(ANSI_RE, "").replace(GHA_TS_RE, ""))
-      if (line && (PLAN_COUNTS_RE.test(line) || NO_CHANGES_RE.test(line) || PLAN_RESOURCE_RE.test(line))) planLines.push(line)
+      if (line && (PLAN_COUNTS_RE.test(line) || NO_CHANGES_RE.test(line) || PLAN_RESOURCE_RE.test(line)))
+        planLines.push(line)
     }
   }
 
@@ -1381,11 +1545,25 @@ export async function checkDeployApproval(
     const s = m ? m[1]! : NO_CHANGES_RE.test(l) ? "No changes" : null
     if (s && !summaries.includes(s)) summaries.push(s)
   }
-  const planSummary = summaries.length ? summaries.join("; ") : `${planLines.length} resource change${planLines.length === 1 ? "" : "s"}`
+  const planSummary = summaries.length
+    ? summaries.join("; ")
+    : `${planLines.length} resource change${planLines.length === 1 ? "" : "s"}`
   if (prNum === null) {
     const sha7 = headSha ? headSha.slice(0, 7) : "unknown"
-    recordGate(db, session, "deploy.gate", "unsure", { repo, run_id: runIdNum, pr: null, plan_summary: planSummary, plan_lines: planLines.length, p: null, no_pr: true })
-    return { kind: "warn", envLabel, statusLines: [`🟡 PLAN: ${planSummary} (no PR found for ${sha7})`, "🟡 JEV: not asked (n/a)"] }
+    recordGate(db, session, "deploy.gate", "unsure", {
+      repo,
+      run_id: runIdNum,
+      pr: null,
+      plan_summary: planSummary,
+      plan_lines: planLines.length,
+      p: null,
+      no_pr: true,
+    })
+    return {
+      kind: "warn",
+      envLabel,
+      statusLines: [`🟡 PLAN: ${planSummary} (no PR found for ${sha7})`, "🟡 JEV: not asked (n/a)"],
+    }
   }
   const evidencePrNums = deployRange ? deployRange.prs.map((p) => p.number) : [prNum]
   const evidence = collectDeployPrEvidence(repo, evidencePrNums, run)
@@ -1429,7 +1607,10 @@ export async function checkDeployApproval(
     },
     "match",
     {
-      warn: (_p, jev) => [`🟡 PLAN: ${planSummary}`, jev("plan has changes the PR does not explain — check before you tap Yes")],
+      warn: (_p, jev) => [
+        `🟡 PLAN: ${planSummary}`,
+        jev("plan has changes the PR does not explain — check before you tap Yes"),
+      ],
       pass: (_p, jev) => [`🟢 PLAN: ${planSummary}`, jev("matches the PR")],
       unsure: (_s, jev) => [`🟡 PLAN: ${planSummary}`, jev("unsure — check before you tap Yes")],
     },
@@ -1447,13 +1628,25 @@ async function checkPrApproval(
 ): Promise<CiGateResult> {
   const resolved = resolvePrTarget(repo, prTarget, run)
   if (!resolved) {
-    recordGate(db, session, "review.gate", "unsure", { pr: null, repo, failing: [], pending: [], none: false, p: null, unknown: true })
+    recordGate(db, session, "review.gate", "unsure", {
+      pr: null,
+      repo,
+      failing: [],
+      pending: [],
+      none: false,
+      p: null,
+      unknown: true,
+    })
     return { kind: "warn", statusLines: ["🟡 CI: state unknown", "🟡 JEV: unsure (n/a)"] }
   }
   const pr = Number.parseInt(resolved.pr, 10)
   const repoFlags = resolved.repo ? ["-R", resolved.repo] : []
-  const checks = parseChecks(safeRunGh(resolved.repo, ["pr", "checks", resolved.pr, ...repoFlags, "--json", "name,state,bucket,workflow"], run))
-  const meta = parsePrMeta(safeRunGh(resolved.repo, ["pr", "view", resolved.pr, ...repoFlags, "--json", "title,files"], run))
+  const checks = parseChecks(
+    safeRunGh(resolved.repo, ["pr", "checks", resolved.pr, ...repoFlags, "--json", "name,state,bucket,workflow"], run),
+  )
+  const meta = parsePrMeta(
+    safeRunGh(resolved.repo, ["pr", "view", resolved.pr, ...repoFlags, "--json", "title,files"], run),
+  )
   const summary = checks !== null ? summarizeChecks(checks) : null
   const failing = summary?.failing ?? []
   const pending = summary?.pending ?? []
@@ -1462,26 +1655,70 @@ async function checkPrApproval(
   const ciStatusLine = checks === null ? "🟡 CI: state unknown" : formatCiStatusLine(failing, pending, none)
   if (failing.length > 0) {
     const msg = redCiMessage(pr, failing)
-    recordGate(db, session, "review.gate", "refuse", { pr, repo: resolved.repo, failing, pending, none, p: null, red: true }, msg)
+    recordGate(
+      db,
+      session,
+      "review.gate",
+      "refuse",
+      { pr, repo: resolved.repo, failing, pending, none, p: null, red: true },
+      msg,
+    )
     return { kind: "refuse", message: msg }
   }
   if (!meta) {
-    recordGate(db, session, "review.gate", "unsure", { pr, repo: resolved.repo, failing, pending, none, p: null, unknown: true })
+    recordGate(db, session, "review.gate", "unsure", {
+      pr,
+      repo: resolved.repo,
+      failing,
+      pending,
+      none,
+      p: null,
+      unknown: true,
+    })
     return { kind: "warn", statusLines: [ciStatusLine, "🟡 JEV: unsure (n/a)"] }
   }
 
-  const ciPart = checks === null ? "CI unknown" : allNames.length > 0 ? `CI ${formatCiCounts(failing, pending)}` : none ? "no checks ran" : "CI green"
+  const ciPart =
+    checks === null
+      ? "CI unknown"
+      : allNames.length > 0
+        ? `CI ${formatCiCounts(failing, pending)}`
+        : none
+          ? "no checks ran"
+          : "CI green"
   const reviewSummary = `${ciPart}, ${meta.files.length} files`
   const state = JSON.stringify({
     title: meta.title,
-    ...(checks === null ? { ci_unknown: true } : { failing, pending, passing: summary!.passing, ...(summary!.workflows.length ? { workflows: summary!.workflows } : {}), no_checks_ran: none }),
+    ...(checks === null
+      ? { ci_unknown: true }
+      : {
+          failing,
+          pending,
+          passing: summary!.passing,
+          ...(summary!.workflows.length ? { workflows: summary!.workflows } : {}),
+          no_checks_ran: none,
+        }),
     files: meta.files,
   })
-  return evalGateBand(db, session, "review.gate", REVIEW_RISK_Q, REVIEW_FACTORS, state, runJudge, { pr, repo: resolved.repo, failing, pending, none }, "clean", {
-    warn: (_p, jev) => [ciStatusLine, jev(`PR #${pr} has a reason not to approve (${reviewSummary}) — check before you tap Yes`)],
-    pass: (_p, jev) => [ciStatusLine, jev("looks clean")],
-    unsure: (_s, jev) => [ciStatusLine, jev("unsure — check before you tap Yes")],
-  })
+  return evalGateBand(
+    db,
+    session,
+    "review.gate",
+    REVIEW_RISK_Q,
+    REVIEW_FACTORS,
+    state,
+    runJudge,
+    { pr, repo: resolved.repo, failing, pending, none },
+    "clean",
+    {
+      warn: (_p, jev) => [
+        ciStatusLine,
+        jev(`PR #${pr} has a reason not to approve (${reviewSummary}) — check before you tap Yes`),
+      ],
+      pass: (_p, jev) => [ciStatusLine, jev("looks clean")],
+      unsure: (_s, jev) => [ciStatusLine, jev("unsure — check before you tap Yes")],
+    },
+  )
 }
 
 async function runApprovalGate(
@@ -1496,10 +1733,27 @@ async function runApprovalGate(
   if (args[0] === "pr" && gh?.prSubcmd === "merge") {
     const resolved = resolvePrTarget(repo, gh.prTarget, run)
     if (!resolved) {
-      recordGate(db, session, "ci.gate", "unsure", { pr: null, repo, failing: [], pending: [], none: false, p: null, unknown: true })
+      recordGate(db, session, "ci.gate", "unsure", {
+        pr: null,
+        repo,
+        failing: [],
+        pending: [],
+        none: false,
+        p: null,
+        unknown: true,
+      })
       return { kind: "warn", statusLines: ["🟡 CI: state unknown", "🟡 JEV: unsure (n/a)"] }
     }
-    return checkMergeCi(db, session, resolved.repo, resolved.pr, run, runJudge, gh.flags.has("--delete-branch"), gh.flags.has("--admin"))
+    return checkMergeCi(
+      db,
+      session,
+      resolved.repo,
+      resolved.pr,
+      run,
+      runJudge,
+      gh.flags.has("--delete-branch"),
+      gh.flags.has("--admin"),
+    )
   }
   if (args[0] === "pr" && gh?.prSubcmd === "review" && gh.flags.has("--approve")) {
     return checkPrApproval(db, session, repo, gh.prTarget, run, runJudge)
@@ -1509,7 +1763,8 @@ async function runApprovalGate(
     if (api.hasInput || api.hasAtFile) {
       return {
         kind: "refuse",
-        message: "Refused: opaque file payloads (--input or @file) are not allowed in `gh api` through approve_command. Pass literal inline `-f`/`-F` fields so Alex can inspect them.",
+        message:
+          "Refused: opaque file payloads (--input or @file) are not allowed in `gh api` through approve_command. Pass literal inline `-f`/`-F` fields so Alex can inspect them.",
       }
     }
     const deploy = parseDeployApproval(args)
@@ -1518,14 +1773,18 @@ async function runApprovalGate(
       const prMerge = REST_PR_MERGE_RE.exec(api.path)
       if (prMerge) return checkMergeCi(db, session, prMerge[1]!, prMerge[2]!, run, runJudge, false)
       if (REST_REPO_MERGE_RE.test(api.path)) {
-        return { kind: "refuse", message: "Refused: use `gh pr merge` instead of `gh api .../merges` so CI and conflict checks can run." }
+        return {
+          kind: "refuse",
+          message: "Refused: use `gh pr merge` instead of `gh api .../merges` so CI and conflict checks can run.",
+        }
       }
       const prReview = REST_PR_REVIEW_RE.exec(api.path)
       if (prReview) return checkPrApproval(db, session, prReview[1]!, prReview[2]!, run, runJudge)
       if (GRAPHQL_PATH_RE.test(api.path) && api.fields.some((f) => GRAPHQL_SENSITIVE_RE.test(f.value))) {
         return {
           kind: "refuse",
-          message: "Refused: use `gh pr merge`, `gh pr review`, or the REST pending_deployments endpoint instead of GraphQL so pre-approval checks can run.",
+          message:
+            "Refused: use `gh pr merge`, `gh pr review`, or the REST pending_deployments endpoint instead of GraphQL so pre-approval checks can run.",
         }
       }
     }
@@ -1618,7 +1877,15 @@ function computeStateBinding(
       parts.push(`git:${sha}`)
     } else {
       const head = runGit(["-C", opts.gitParsed.path, "rev-parse", "--verify", "HEAD"])
-      const st = runGit(["-C", opts.gitParsed.path, "-c", "color.status=never", "status", "--short", "--untracked-files=all"])
+      const st = runGit([
+        "-C",
+        opts.gitParsed.path,
+        "-c",
+        "color.status=never",
+        "status",
+        "--short",
+        "--untracked-files=all",
+      ])
       const diff = runGit(["-C", opts.gitParsed.path, "-c", "color.diff=never", "diff", "HEAD"])
       const h = createHash("sha256")
         .update(head.code === 0 ? head.stdout.trim() : "")
@@ -1673,7 +1940,12 @@ function computeStateBinding(
     }
   }
 
-  return { ok: true, tag: parts.length ? parts.join(",") : null, ...(headSha ? { headSha } : {}), ...(prWhat ? { prWhat } : {}) }
+  return {
+    ok: true,
+    tag: parts.length ? parts.join(",") : null,
+    ...(headSha ? { headSha } : {}),
+    ...(prWhat ? { prWhat } : {}),
+  }
 }
 
 interface ActiveWorkstream {
@@ -1792,7 +2064,8 @@ function runRmDanglingLink(
     const code = (e as NodeJS.ErrnoException)?.code
     return {
       ok: false,
-      message: code === "ENOENT" ? "Refused: not found." : `Refused: cannot resolve parent directory (${code ?? "error"}).`,
+      message:
+        code === "ENOENT" ? "Refused: not found." : `Refused: cannot resolve parent directory (${code ?? "error"}).`,
     }
   }
   const inHome = parentReal === homeReal || parentReal.startsWith(homeReal === "/" ? "/" : `${homeReal}${sep}`)
@@ -1904,7 +2177,15 @@ export async function approveCommand(
   run: Gh = spawnGh,
   runGit: Git = spawnGit,
   runJudge: typeof judge = judge,
-): Promise<{ ok: boolean; message: string; code?: number; output?: string; state?: string; needs_question?: boolean; questions?: OfferQuestion[] }> {
+): Promise<{
+  ok: boolean
+  message: string
+  code?: number
+  output?: string
+  state?: string
+  needs_question?: boolean
+  questions?: OfferQuestion[]
+}> {
   const tok = tokenizeCommand(a.command)
   if (!tok.ok) return { ok: false, message: `Refused: ${tok.reason}.` }
 
@@ -1928,7 +2209,10 @@ export async function approveCommand(
     // A long-wait gh command (gh run watch, gh pr checks --watch) is never approval-eligible: refuse with its reason.
     const shellHit = checkShell(trimmed, shellCtx(tmpdir()))
     if (!shellHit) {
-      return { ok: false, message: "Not needed: the shell guard allows this command. Run it in your shell; do not ask Alex." }
+      return {
+        ok: false,
+        message: "Not needed: the shell guard allows this command. Run it in your shell; do not ask Alex.",
+      }
     }
     if (shellHit.ruleId === "long-wait") {
       return { ok: false, message: `Refused: ${shellHit.message}` }
@@ -2027,9 +2311,12 @@ export async function approveCommand(
 
   let approvedMessage = buildPrompt([])
   let tokenId: string | undefined
-  let autoMerged: { p: number; complete: number; factors: Record<string, number>; headSha: string } | null = null
-  let autoDeployed: { env: string; dev: PlanCounts; prod: PlanCounts; p: number } | null = null
-  let autoCleaned: { kind: CleanupKind; repo: string; target: string; proof: string } | null = null
+  type AutoMerged = { p: number; complete: number; factors: Record<string, number>; headSha: string }
+  type AutoDeployed = { env: string; dev: PlanCounts; prod: PlanCounts; p: number }
+  type AutoCleaned = { kind: CleanupKind; repo: string; target: string; proof: string }
+  let autoMerged: AutoMerged | null = null
+  let autoDeployed: AutoDeployed | null = null
+  let autoCleaned: AutoCleaned | null = null
 
   const tryAutoMerge = async (gate: CiGateResult, extraLines: string[]): Promise<boolean> => {
     if (!isMerge || gate.kind !== "green") return false
@@ -2107,7 +2394,13 @@ export async function approveCommand(
         event: "merge.auto_skipped",
         outcome: "allow",
         rule_id: "auto-merge",
-        data: { repo: effectiveRepo, pr: Number(effectivePr), reason: "head_sha_mismatch", p: res.p, complete: res.complete },
+        data: {
+          repo: effectiveRepo,
+          pr: Number(effectivePr),
+          reason: "head_sha_mismatch",
+          p: res.p,
+          complete: res.complete,
+        },
       })
       return false
     }
@@ -2220,7 +2513,13 @@ export async function approveCommand(
     const res = await evaluateCleanupAuto(
       db,
       remoteDel
-        ? { kind: "remote_branch_delete", repo: remoteDel.repo, branch: remoteDel.branch, argsAllowed: remoteDel.argsAllowed, run }
+        ? {
+            kind: "remote_branch_delete",
+            repo: remoteDel.repo,
+            branch: remoteDel.branch,
+            argsAllowed: remoteDel.argsAllowed,
+            run,
+          }
         : gitParsed!.action === "branch-delete"
           ? { kind: "branch_delete", repo: gitParsed!.repo, branch: gitParsed!.branch, run, runGit }
           : { kind: "worktree_remove", repo: gitParsed!.repo, path: gitParsed!.path, run, runGit },
@@ -2413,7 +2712,10 @@ export async function approveCommand(
       if (!state.tag) return { ok: true }
       const afterState = computeStateBinding({ isGit, gitParsed, args, gh, repo }, run, runGit)
       if (!afterState.ok || afterState.tag !== state.tag) {
-        return { ok: false, reason: "Refused: target state changed while waiting for confirmation. Inspect and ask again." }
+        return {
+          ok: false,
+          reason: "Refused: target state changed while waiting for confirmation. Inspect and ask again.",
+        }
       }
       return { ok: true }
     },
@@ -2429,6 +2731,10 @@ export async function approveCommand(
   if (confirmOut.status === "granted") approvedMessage = confirmOut.message
 
   const approvalMeta = buildApprovalMeta({ gate: lastGate, envLabel: lastEnvLabel })
+
+  const merged = autoMerged as AutoMerged | null
+  const deployed = autoDeployed as AutoDeployed | null
+  const cleaned = autoCleaned as AutoCleaned | null
 
   upsertSession(db, { id: a.session, tool: "unknown" })
   append(db, {
@@ -2446,26 +2752,26 @@ export async function approveCommand(
       ...(why ? { reason: why } : {}),
       ...(whatLine ? { what: whatLine } : {}),
       ...(ws ? { workstream_id: ws.id } : {}),
-      ...(autoMerged
+      ...(merged
         ? {
             auto: true,
-            auto_p: autoMerged.p,
-            auto_factors: autoMerged.factors,
-            head_sha: autoMerged.headSha,
+            auto_p: merged.p,
+            auto_factors: merged.factors,
+            head_sha: merged.headSha,
           }
         : {}),
-      ...(autoDeployed
+      ...(deployed
         ? {
             auto: true,
-            auto_p: autoDeployed.p,
-            env: autoDeployed.env,
+            auto_p: deployed.p,
+            env: deployed.env,
           }
         : {}),
-      ...(autoCleaned
+      ...(cleaned
         ? {
             auto: true,
-            cleanup_kind: autoCleaned.kind,
-            cleanup_proof: autoCleaned.proof,
+            cleanup_kind: cleaned.kind,
+            cleanup_proof: cleaned.proof,
           }
         : {}),
     },
@@ -2474,7 +2780,11 @@ export async function approveCommand(
   if (!isGit && args[0] === "api") {
     const deploy = parseDeployApproval(args)
     if (deploy) {
-      const pendingNow = ghJson(deploy.repo, ["api", `repos/${deploy.repo}/actions/runs/${deploy.runId}/pending_deployments`], run)
+      const pendingNow = ghJson(
+        deploy.repo,
+        ["api", `repos/${deploy.repo}/actions/runs/${deploy.runId}/pending_deployments`],
+        run,
+      )
       if (Array.isArray(pendingNow) && pendingNow.length === 0) {
         const msg = `No pending deployment requests remain on run ${deploy.runId} (already approved, rejected, or cancelled while waiting for confirmation).`
         append(db, {
@@ -2505,12 +2815,15 @@ export async function approveCommand(
       ? runGhForRepo(repo, execArgs, run)
       : { user: null, r: run(execArgs) }
   const { r, user } = exec
-  const output = [r.stdout, r.stderr].filter((s) => s.trim() !== "").join("\n").trim().slice(-2000)
+  const output = [r.stdout, r.stderr]
+    .filter((s) => s.trim() !== "")
+    .join("\n")
+    .trim()
+    .slice(-2000)
 
   if (r.code === 0) {
-    const mergeState = !isGit && args[0] === "pr" && gh?.prSubcmd === "merge"
-      ? postMergeState(repo, gh.prTarget, run)
-      : undefined
+    const mergeState =
+      !isGit && args[0] === "pr" && gh?.prSubcmd === "merge" ? postMergeState(repo, gh.prTarget, run) : undefined
     append(db, {
       session_id: a.session,
       event: "command.done",
@@ -2524,12 +2837,12 @@ export async function approveCommand(
         ...(mergeState ? { state: mergeState } : {}),
       },
     })
-    const autoPrefix = autoMerged
-      ? `Auto-merged by Jev (risk ${autoMerged.p.toFixed(2)}, complete ${autoMerged.complete.toFixed(2)}, head ${autoMerged.headSha.slice(0, 7)}).\n`
-      : autoDeployed
-        ? `Auto-approved ${autoDeployed.env} (dev apply OK, prod plan = dev: ${autoDeployed.prod.add}/${autoDeployed.prod.change}/${autoDeployed.prod.destroy}, Jev ${autoDeployed.p.toFixed(2)}).\n`
-        : autoCleaned
-          ? `Auto-cleaned ${autoCleaned.target} (${autoCleaned.proof}).\n`
+    const autoPrefix = merged
+      ? `Auto-merged by Jev (risk ${merged.p.toFixed(2)}, complete ${merged.complete.toFixed(2)}, head ${merged.headSha.slice(0, 7)}).\n`
+      : deployed
+        ? `Auto-approved ${deployed.env} (dev apply OK, prod plan = dev: ${deployed.prod.add}/${deployed.prod.change}/${deployed.prod.destroy}, Jev ${deployed.p.toFixed(2)}).\n`
+        : cleaned
+          ? `Auto-cleaned ${cleaned.target} (${cleaned.proof}).\n`
           : ""
     const head = `${autoPrefix}Ran \`${trimmed}\`${user ? ` as ${user}` : ""} (exit 0).${output ? `\n${output}` : ""}`
     return {

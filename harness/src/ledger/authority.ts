@@ -43,7 +43,9 @@ export function grant(
       // Single use per offer: a second answer to the same grant.offer grants nothing.
       if (g.offerId) {
         const used = db
-          .query("select 1 as x from journal where event = 'grant' and json_extract(data_json, '$.offer_id') = ? limit 1")
+          .query(
+            "select 1 as x from journal where event = 'grant' and json_extract(data_json, '$.offer_id') = ? limit 1",
+          )
           .get(g.offerId)
         if (used) return NONE
       }
@@ -80,7 +82,12 @@ function setKillSwitch(db: Database, ch: Channel, off: boolean, now: number): vo
   db.transaction(() => {
     upsertSession(db, { id: ch.session, tool: "unknown" })
     setMeta(db, "harness_off", off ? "1" : "0")
-    append(db, { session_id: ch.session, event: off ? "harness.off" : "harness.on", data: { channel: ch.channel }, time: now })
+    append(db, {
+      session_id: ch.session,
+      event: off ? "harness.off" : "harness.on",
+      data: { channel: ch.channel },
+      time: now,
+    })
   }).immediate()
 }
 
@@ -131,7 +138,9 @@ export function holds(
          and (case when ? is null then t.session_id = ? else t.request_id = ? end)
        order by t.id desc limit 1`,
     )
-    .get(q.kind, q.now ?? Date.now(), target, target, q.requestId ?? null, q.session, q.requestId ?? null) as { id: string } | null
+    .get(q.kind, q.now ?? Date.now(), target, target, q.requestId ?? null, q.session, q.requestId ?? null) as {
+    id: string
+  } | null
   return row ? row.id : null
 }
 
@@ -168,7 +177,10 @@ export function consume(db: Database, tokenId: string, now: number = Date.now())
 }
 
 // The full review text goes on the journal row that review_seq points at, so the page can show what the digest covers.
-export function requestApply(db: Database, r: { session: string; sha: string; digest: string; review?: string }): string {
+export function requestApply(
+  db: Database,
+  r: { session: string; sha: string; digest: string; review?: string },
+): string {
   return db
     .transaction(() => {
       upsertSession(db, { id: r.session, tool: "unknown" })
@@ -182,14 +194,9 @@ export function requestApply(db: Database, r: { session: string; sha: string; di
         data: { request_id: id, sha: r.sha, digest: r.digest },
         time: now,
       })
-      db.query("insert into requests(id, session_id, sha, digest, review_seq, state, created_at) values(?, ?, ?, ?, ?, 'open', ?)").run(
-        id,
-        r.session,
-        r.sha,
-        r.digest,
-        seq,
-        now,
-      )
+      db.query(
+        "insert into requests(id, session_id, sha, digest, review_seq, state, created_at) values(?, ?, ?, ?, ?, 'open', ?)",
+      ).run(id, r.session, r.sha, r.digest, seq, now)
       return id
     })
     .immediate()

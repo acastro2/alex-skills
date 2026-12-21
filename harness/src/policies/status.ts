@@ -54,9 +54,10 @@ function readWorkerTitles(sessionIds: string[]): Map<string, string> {
     ocDb = new Database(dbPath, { readonly: true })
     ocDb.exec("PRAGMA busy_timeout = 1000")
     const placeholders = sessionIds.map(() => "?").join(", ")
-    const rows = ocDb
-      .query(`select id, title from session_v2 where id in (${placeholders})`)
-      .all(...sessionIds) as { id: unknown; title: unknown }[]
+    const rows = ocDb.query(`select id, title from session_v2 where id in (${placeholders})`).all(...sessionIds) as {
+      id: unknown
+      title: unknown
+    }[]
     for (const row of rows) {
       if (typeof row.id === "string" && typeof row.title === "string" && row.title.trim()) {
         titles.set(row.id, row.title.trim())
@@ -269,13 +270,23 @@ export function statusReport(
   if (!Array.isArray(rawBlocked)) return { ok: false, message: "blocked must be an array." }
   const blocked: BlockedItem[] = []
   for (const item of rawBlocked) {
-    if (!isPlainObject(item) || typeof item.what !== "string" || !item.what.trim() || typeof item.owner !== "string" || !item.owner.trim()) {
+    if (
+      !isPlainObject(item) ||
+      typeof item.what !== "string" ||
+      !item.what.trim() ||
+      typeof item.owner !== "string" ||
+      !item.owner.trim()
+    ) {
       return { ok: false, message: "each blocked item must have non-empty strings `what` and `owner`." }
     }
     blocked.push({ what: item.what.trim(), owner: item.owner.trim() })
   }
 
-  if (raw.not_parallel_reason !== undefined && raw.not_parallel_reason !== null && typeof raw.not_parallel_reason !== "string") {
+  if (
+    raw.not_parallel_reason !== undefined &&
+    raw.not_parallel_reason !== null &&
+    typeof raw.not_parallel_reason !== "string"
+  ) {
     return { ok: false, message: "not_parallel_reason must be a string." }
   }
   const notParallelReason = typeof raw.not_parallel_reason === "string" ? raw.not_parallel_reason.trim() : ""

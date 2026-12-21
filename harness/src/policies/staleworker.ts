@@ -37,7 +37,8 @@ export function staleMs(): number {
   return (Number.isFinite(n) && n > 0 ? n : 8) * 60_000
 }
 
-const ulidTime = (id: string): number => [...id.slice(0, 10)].reduce((t, c) => t * 32 + Math.max(0, ULID_ALPHABET.indexOf(c)), 0)
+const ulidTime = (id: string): number =>
+  [...id.slice(0, 10)].reduce((t, c) => t * 32 + Math.max(0, ULID_ALPHABET.indexOf(c)), 0)
 
 const hhmm = (t: number) => {
   const d = new Date(t)
@@ -60,7 +61,8 @@ export interface StaleWorker {
 
 // ---- tagging: decide() calls these around each event ----
 
-export const lastProcId = (db: Database): number => q1<{ m: number | null }>(db, "select max(id) as m from processes")?.m ?? 0
+export const lastProcId = (db: Database): number =>
+  q1<{ m: number | null }>(db, "select max(id) as m from processes")?.m ?? 0
 
 // Extra journal data for an event: who ran it (Claude subagent), the processes its shell left behind,
 // and whether a shell ran in the background.
@@ -75,7 +77,11 @@ export function agentData(db: Database, ev: HarnessEvent, procMark: number): Rec
     if (task) d.bg_task = task
   }
   if (agent) {
-    const pids = (db.query("select pid from processes where id > ? and session_id = ? order by id").all(procMark, ev.session) as { pid: number }[]).map((r) => r.pid)
+    const pids = (
+      db.query("select pid from processes where id > ? and session_id = ? order by id").all(procMark, ev.session) as {
+        pid: number
+      }[]
+    ).map((r) => r.pid)
     if (pids.length) d.pids = pids
   }
   return d
@@ -110,22 +116,39 @@ function goalOf(db: Database, parent: string, workerId: string, session: string,
   )
   const g = spawn?.d ? JSON.parse(spawn.d).goal : null
   if (typeof g === "string" && g) return g
-  const p = q1<{ t: string | null }>(db, "select prompt_text as t from journal where session_id = ? and event = 'prompt' and prompt_text is not null order by seq limit 1", session)
+  const p = q1<{ t: string | null }>(
+    db,
+    "select prompt_text as t from journal where session_id = ? and event = 'prompt' and prompt_text is not null order by seq limit 1",
+    session,
+  )
   return shortArg(firstLine(p?.t ?? "") || "no goal recorded", 120)
 }
 
 // What the worker waits on: registered processes that still run, else a shell call that never returned,
 // else the last shell it sent to the background.
-function waitingOn(db: Database, parent: string, session: string, now: number, inFlight: string | null, born: number): string {
-  const tagged = (db.query("select data_json from journal where session_id = ? and event = 'tool.after' and time >= ? and json_extract(data_json, '$.agent_id') = ? and json_extract(data_json, '$.pids') is not null").all(parent, since(born), session) as { data_json: string }[]).flatMap(
-    (r) => JSON.parse(r.data_json).pids as number[],
-  )
+function waitingOn(
+  db: Database,
+  parent: string,
+  session: string,
+  now: number,
+  inFlight: string | null,
+  born: number,
+): string {
+  const tagged = (
+    db
+      .query(
+        "select data_json from journal where session_id = ? and event = 'tool.after' and time >= ? and json_extract(data_json, '$.agent_id') = ? and json_extract(data_json, '$.pids') is not null",
+      )
+      .all(parent, since(born), session) as { data_json: string }[]
+  ).flatMap((r) => JSON.parse(r.data_json).pids as number[])
   type Proc = { session_id: string; pid: number; command: string | null; started_at: number | null }
-  const open = db.query("select session_id, pid, command, started_at from processes where ended_at is null and session_id = ?")
+  const open = db.query(
+    "select session_id, pid, command, started_at from processes where ended_at is null and session_id = ?",
+  )
   // Claude: the parent's process rows, narrowed to the pids this agent's own tool rows left behind.
   const viaParent = (open.all(parent) as Proc[]).filter((r) => tagged.includes(r.pid))
-  const live = [...new Map([...viaParent, ...(open.all(session) as Proc[])].map((r) => [r.pid, r])).values()].filter((r) =>
-    isRegisteredProcessAlive(db, r.session_id, r),
+  const live = [...new Map([...viaParent, ...(open.all(session) as Proc[])].map((r) => [r.pid, r])).values()].filter(
+    (r) => isRegisteredProcessAlive(db, r.session_id, r),
   )
   if (live.length) {
     const first = live[0]!
@@ -234,17 +257,21 @@ export function staleWorkers(db: Database, now: number, parent?: string, text = 
           ...(agentId ? [agentId] : []),
         )
       const own = activity(w.session)
-      const tagged = parent ? taggedLatest().get(w.session) ?? null : activity(w.parent, w.session)
+      const tagged = parent ? (taggedLatest().get(w.session) ?? null) : activity(w.parent, w.session)
       last = !tagged ? own : !own ? tagged : tagged.seq > own.seq ? tagged : own
       if (last)
-        db.query("update workers set last_active_at = ?, last_active_event = ? where id = ?").run(last.time, last.event, w.id)
+        db.query("update workers set last_active_at = ?, last_active_event = ? where id = ?").run(
+          last.time,
+          last.event,
+          w.id,
+        )
     }
     if (last?.event === "stop") continue // it finished, and nothing ran after
     const idleSince = last?.time ?? born
     if (now - idleSince < staleMs()) continue
     const askRow =
       last?.event === "tool.before" && last.data_json === null
-        ? rowAt(w.session, last.time, "tool.before") ?? rowAt(w.parent, last.time, "tool.before", w.session)
+        ? (rowAt(w.session, last.time, "tool.before") ?? rowAt(w.parent, last.time, "tool.before", w.session))
         : last
     const d = askRow ? (JSON.parse(askRow.data_json ?? "{}") as { tool?: string; arg?: unknown }) : {}
     const inFlight = askRow?.event === "tool.before" && d.tool === "shell" ? shortArg(String(d.arg ?? ""), 50) : null
@@ -269,7 +296,11 @@ export function staleWorkers(db: Database, now: number, parent?: string, text = 
 /** Fills goal and waiting. Five queries; call it for the workers whose text is actually shown. */
 export function fillText(db: Database, w: StaleWorker, now: number): StaleWorker {
   const born = ulidTime(w.id)
-  return { ...w, goal: goalOf(db, w.parent, w.id, w.session, born), waiting: waitingOn(db, w.parent, w.session, now, w.inFlight ?? null, born) }
+  return {
+    ...w,
+    goal: goalOf(db, w.parent, w.id, w.session, born),
+    waiting: waitingOn(db, w.parent, w.session, now, w.inFlight ?? null, born),
+  }
 }
 
 // The verified ways to stop it. Claude Code: TaskStop takes task_id (agent id or shell id). OpenCode 2.4.1:
@@ -278,7 +309,9 @@ export const interruptPath = (session: string) => `/api/session/${encodeURICompo
 export const abortRequest = (session: string): string[] => ["opencode", "api", "post", interruptPath(session)]
 
 const stopText = (w: StaleWorker): string =>
-  w.tool === "opencode" ? `the shell command \`opencode api post "${interruptPath(w.session)}"\`` : `TaskStop with {"task_id": "${w.session}"}`
+  w.tool === "opencode"
+    ? `the shell command \`opencode api post "${interruptPath(w.session)}"\``
+    : `TaskStop with {"task_id": "${w.session}"}`
 
 export function staleText(w: StaleWorker): string {
   return `Worker ${shortId(w.session)} (${w.goal}) has been idle since ${hhmm(w.idleSince)}${w.waiting}. Stop it with ${stopText(w)}, or say why it stays.`
@@ -312,10 +345,20 @@ function runSyncDefault(cmd: string[]): CmdResult {
 }
 
 export function nudgedRecently(db: Database, workerId: string, now: number): boolean {
-  return !!q1(db, "select 1 as x from journal where event = 'worker.stale' and time > ? and coalesce(outcome, '') != 'failed' and json_extract(data_json, '$.worker_id') = ? limit 1", now - THROTTLE_MS, workerId)
+  return !!q1(
+    db,
+    "select 1 as x from journal where event = 'worker.stale' and time > ? and coalesce(outcome, '') != 'failed' and json_extract(data_json, '$.worker_id') = ? limit 1",
+    now - THROTTLE_MS,
+    workerId,
+  )
 }
 
-export function staleNudges(db: Database, workerId: string, idleSince: number, now: number): { count: number; escalated: boolean; recent: boolean } {
+export function staleNudges(
+  db: Database,
+  workerId: string,
+  idleSince: number,
+  now: number,
+): { count: number; escalated: boolean; recent: boolean } {
   const rows = db
     .query(
       "select outcome, time, data_json from journal where event = 'worker.stale' and time > ? and coalesce(outcome, '') != 'failed' and json_extract(data_json, '$.worker_id') = ?",
@@ -357,7 +400,12 @@ function recordAbortResult(db: Database, w: StaleWorker, now: number, r: CmdResu
   return false
 }
 
-export async function abortOpenCodeWorker(db: Database, w: StaleWorker, runCmd: AsyncRunner, now: number): Promise<boolean> {
+export async function abortOpenCodeWorker(
+  db: Database,
+  w: StaleWorker,
+  runCmd: AsyncRunner,
+  now: number,
+): Promise<boolean> {
   if (abortedSince(db, w.id, w.idleSince)) return true
   let r: CmdResult
   try {
@@ -405,7 +453,10 @@ export function recordStale(
   })
 }
 
-export function parentRuntimeText(w: { session: string; agent: string | null; model: string | null }, elapsedMin: number): string {
+export function parentRuntimeText(
+  w: { session: string; agent: string | null; model: string | null },
+  elapsedMin: number,
+): string {
   const agent = w.agent ?? "unknown"
   const model = w.model ?? "unknown"
   return `Worker ${shortId(w.session)} (agent: ${agent}, model: ${model}) has been running ${elapsedMin} min. Check its progress, narrow its scope, or stop it.`
@@ -523,7 +574,8 @@ export function staleInjections(env: Env, runCmd: SyncRunner = runSyncDefault): 
     if (escalated || recent) continue
     const full = fillText(db, w, ev.time)
     if (count >= MAX_NUDGES) {
-      const stopped = m !== "advise" && full.tool === "opencode" ? abortOpenCodeWorkerSync(db, full, runCmd, ev.time) : false
+      const stopped =
+        m !== "advise" && full.tool === "opencode" ? abortOpenCodeWorkerSync(db, full, runCmd, ev.time) : false
       recordStale(db, full, ev.time, m === "advise" ? "advise" : "escalated", "inject", env.turn, { escalated: true })
       out.push({ ruleId: RULE, text: escalatedText(full, stopped), advise: m === "advise" })
       continue

@@ -14,9 +14,11 @@ export interface Injection {
 
 const UI_FILE = /\.(tsx|jsx|vue|svelte|css|html|astro)$/i
 // shortcut: a list of code extensions. Config and data files (json, yaml, toml) and docs do not count.
-const CODE_FILE = /\.(tsx?|jsx?|mjs|cjs|vue|svelte|astro|css|scss|html|py|go|rs|java|kt|rb|php|c|h|cc|cpp|cs|swift|sh|bash|zsh|sql|tf|hcl|lua)$/i
+const CODE_FILE =
+  /\.(tsx?|jsx?|mjs|cjs|vue|svelte|astro|css|scss|html|py|go|rs|java|kt|rb|php|c|h|cc|cpp|cs|swift|sh|bash|zsh|sql|tf|hcl|lua)$/i
 
-const UI_TEXT = "UI file: load the `coding` skill's web UI reference and check accessibility; take a browse screenshot after the change."
+const UI_TEXT =
+  "UI file: load the `coding` skill's web UI reference and check accessibility; take a browse screenshot after the change."
 const CODING_TEXT = "Code change: load the `coding` skill first (AGENTS.md)."
 // 91% of worker sessions never loaded `coding` (2026-11-20 to 12-04). A worker is a full agent: tell it at once.
 const WORKER_TEXT =
@@ -56,7 +58,8 @@ export function injections(env: Env): Injection[] {
   const edits = toolKind(ev.toolName) === "edit"
   // Claude: before the edit. OpenCode: after it.
   const editNow = ev.tool === "claude" ? ev.event === "tool.before" : ev.event === "tool.after"
-  if (editNow && ev.toolName !== "skill" && isCodingWorker(env)) want("inject-coding", WORKER_TEXT, () => !codingLoaded(env))
+  if (editNow && ev.toolName !== "skill" && isCodingWorker(env))
+    want("inject-coding", WORKER_TEXT, () => !codingLoaded(env))
   if (edits && editNow && !ev.failed) {
     const path = String(ev.input?.path ?? "")
     if (UI_FILE.test(path)) want("inject-ui", UI_TEXT)

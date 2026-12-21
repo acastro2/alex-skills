@@ -41,20 +41,33 @@ function proofCheck(env: Env, edited: string[], reply: string): Check | null {
       const cmds: string[] = (JSON.parse(r.v).reruns ?? []).map((x: { command: string }) => x.command)
       return cmds.some((c) => !TRIVIAL.test(c))
     })
-  return green ? null : { id: "stop-proof", message: "You said it is done, but this turn has no green proof bundle. Call the `verify` tool with the commands that prove it." }
+  return green
+    ? null
+    : {
+        id: "stop-proof",
+        message:
+          "You said it is done, but this turn has no green proof bundle. Call the `verify` tool with the commands that prove it.",
+      }
 }
 
 // stop-links (Alex 2026-12-04): an outward change this turn needs its URL in the reply. AGENTS.md cited this rule
 // for weeks before it existed. A push, a PR or issue write, a ticket or page write, a Slack send: each has a URL.
-const GH_WRITES: Record<string, RegExp> = { pr: /^(?:create|edit|comment|merge|close|ready)$/, issue: /^(?:create|edit|comment|close)$/, release: /^create$/ }
+const GH_WRITES: Record<string, RegExp> = {
+  pr: /^(?:create|edit|comment|merge|close|ready)$/,
+  issue: /^(?:create|edit|comment|close)$/,
+  release: /^create$/,
+}
 // Real commands only (the shell parser drops heredocs and quoted text): `echo 'gh pr create'` changes nothing.
 const outwardShell = (line: string): boolean =>
   parse(line).commands.some((c) => {
-    const pos = c.slice(1).filter((x, i, all) => !x.startsWith("-") && !["-R", "--repo", "-C"].includes(all[i - 1] ?? ""))
+    const pos = c
+      .slice(1)
+      .filter((x, i, all) => !x.startsWith("-") && !["-R", "--repo", "-C"].includes(all[i - 1] ?? ""))
     if (c[0] === "git") return pos[0] === "push"
     return c[0] === "gh" && !!GH_WRITES[pos[0] ?? ""]?.test(pos[1] ?? "")
   })
-const OUTWARD_TOOL = /^mcp:.*(?:createJiraIssue|editJiraIssue|transitionJiraIssue|JiraIssueComment|ConfluenceContent|slack_send_message|slack_create_canvas|slack_update_canvas|approve_command)$/
+const OUTWARD_TOOL =
+  /^mcp:.*(?:createJiraIssue|editJiraIssue|transitionJiraIssue|JiraIssueComment|ConfluenceContent|slack_send_message|slack_create_canvas|slack_update_canvas|approve_command)$/
 export const LINKS_MSG =
   "You made an outward change this turn (a push, a PR, a ticket, a page, a message) and your reply has no URL. Put the direct link to each change in the reply; for a local commit with no URL, say so."
 
@@ -97,8 +110,10 @@ const GOAL_GAP_THRESHOLD = 0.8
 
 export type FinishClass = "announced" | "wait_own" | "ask_go" | "needs_alex" | "done"
 
-const ALEX_ONLY = /\b(HARNESS-OK|log ?in|sign in|2FA|passkey|captcha|your (call|decision|tap)|waiting (on|for) you|needs you)\b|\?\s*$/i
-const ASK_GO = /\b(say|tell me) ["'“]?(go|merge|ship|yes)\b|when you say go|tell me how you want to go on|what do you want next/i
+const ALEX_ONLY =
+  /\b(HARNESS-OK|log ?in|sign in|2FA|passkey|captcha|your (call|decision|tap)|waiting (on|for) you|needs you)\b|\?\s*$/i
+const ASK_GO =
+  /\b(say|tell me) ["'“]?(go|merge|ship|yes)\b|when you say go|tell me how you want to go on|what do you want next/i
 const WAIT_OWN_RUN = /\b(still running|in progress|is running)\b/gi
 const WAIT_OWN_NEG = /\b(?:nothing|no|not|none|isn['’]?t|is not)\b(?:\s+[\w'’-]+){0,4}\s*$/i
 const WAIT_OWN =
@@ -106,11 +121,13 @@ const WAIT_OWN =
 const WAITING_ON_LINE = /(?:^|\n)\s*waiting\s+on\s+(?!you\b|alex\b)/i
 const FUTURE_TRIGGER =
   /\b(?:when|once|after|before|if|until|at merge time)\b|\b(?:paste|approve|tell me|in your terminal|or merge)\b[\s\S]{0,80}\b(?:and|then)\s+I(?:'ll|’ll| will|\s+\w+)|\b(?:list|note|track|put|file|record)\b[^\n.!?]{0,25}\b(?:under|in)\s+Later\b/i
-const ANNOUNCED_ACTION = /\b(I['’]?ll|I will|I now|[Nn]ow I|[Nn]ext,? I|[Tt]hen I|[Ff]irst I['’]?ll|I run|I commit|I extend|I validate)\b/
+const ANNOUNCED_ACTION =
+  /\b(I['’]?ll|I will|I now|[Nn]ow I|[Nn]ext,? I|[Tt]hen I|[Ff]irst I['’]?ll|I run|I commit|I extend|I validate)\b/
 const REVIEW_BY_PERSON =
   /\b[Rr]eview(?:er)?(?:\s+approval)?\s*(?:\([A-Z][a-z]+[^)]*\)|(?:from|by)\s+[A-Z][a-z]+)|\b[A-Z][a-z]+['’]s\s+review\b|\b(?:[Nn]eed(?:s)?|[Ww]aiting\s+(?:on|for))\s+(?:a|one|\d+)\s+(?:peer\s+|code\s+)?review\b/
 const SHELL_FENCE_LANG = /^(?:ba?sh|sh|zsh|shell|console)?$/i
-const SHELL_CMD_LINE = /^\s*(?:[$!]\s*)?(?:gh|git|curl|cd|kubectl|docker|bun|npm|pnpm|python3?|uv|pytest|rm|mv|cp|mkdir|chmod|aws|tofu|terraform|brew|mise|ssh|scp|rsync|kill|pkill)\b/
+const SHELL_CMD_LINE =
+  /^\s*(?:[$!]\s*)?(?:gh|git|curl|cd|kubectl|docker|bun|npm|pnpm|python3?|uv|pytest|rm|mv|cp|mkdir|chmod|aws|tofu|terraform|brew|mise|ssh|scp|rsync|kill|pkill)\b/
 
 function hasShellFence(text: string): boolean {
   const lines = text.split("\n")
@@ -144,7 +161,8 @@ const HUMAN_ONLY_STEP =
 const SELF_DO_CMD = /\b(?:gh|git|curl)\s+[a-z-]/i
 const SELF_DO_APPROVAL =
   /\bpending_deployments\b|\b(?:deployment|environment|workflow(?:\s+run)?)\s+approv(?:e|al)\b|\bapprov(?:e|ing)\b[^\n.!?]{0,60}\b(?:deployment|environment|workflow(?:\s+run)?|run\s+#?\d+)\b|\b(?:merge|approv(?:e|al(?:\s+(?:of|for))?))\s+(?:(?:the|this)\s+)?(?:pr\b|pull\s+request\b|#\d+)|\b(?:pr|pull\s+request)(?:\s+#?\d+)?\s+(?:merge|approval)\b/i
-const hasActionsRunApproval = (text: string): boolean => /\/actions\/runs\/\d+/i.test(text) && /\bapprov\w*\b/i.test(text)
+const hasActionsRunApproval = (text: string): boolean =>
+  /\/actions\/runs\/\d+/i.test(text) && /\bapprov\w*\b/i.test(text)
 
 const SEND_BACK: Record<Exclude<FinishClass, "needs_alex" | "done">, string> = {
   announced: "You said what you will do next but stopped. Do it now, in this turn.",
@@ -185,7 +203,8 @@ export function classifyFinishFallback(text: string): FinishClass {
   if (ASK_GO.test(tail)) return "ask_go"
   if (hasWaitOwn(trimmed)) return "wait_own"
   const endsWithQ = /\?\s*$/.test(trimmed)
-  if (!endsWithQ && !ALEX_ONLY.test(trimmed) && ANNOUNCED_ACTION.test(tail) && !FUTURE_TRIGGER.test(tail)) return "announced"
+  if (!endsWithQ && !ALEX_ONLY.test(trimmed) && ANNOUNCED_ACTION.test(tail) && !FUTURE_TRIGGER.test(tail))
+    return "announced"
   if (
     ALEX_ONLY.test(trimmed) ||
     REVIEW_BY_PERSON.test(trimmed) ||
@@ -199,7 +218,9 @@ export function classifyFinishFallback(text: string): FinishClass {
 
 export function selfDoFallback(text: string): number {
   if (HUMAN_ONLY_STEP.test(text) || REVIEW_BY_PERSON.test(text)) return 0
-  return SELF_DO_CMD.test(text) || SELF_DO_APPROVAL.test(text) || hasActionsRunApproval(text) || hasShellFence(text) ? 1 : 0
+  return SELF_DO_CMD.test(text) || SELF_DO_APPROVAL.test(text) || hasActionsRunApproval(text) || hasShellFence(text)
+    ? 1
+    : 0
 }
 
 const FINISH_Q: ChoiceQuestion = {
@@ -219,7 +240,7 @@ const FINISH_Q: ChoiceQuestion = {
   fallback: classifyFinishFallback,
 }
 
-const SELF_DO_Q: Question = {
+const SELF_DO_Q: Extract<Question, { type?: "noul" }> = {
   q: "Could the agent itself do the thing it is waiting on Alex for (run a command, read a page, check CI or a plan, write the file, or send it through approve_command / harness_apply)? Note that PR merges, PR approvals, GitHub Actions deployment/environment approvals (e.g. tf-production, pending_deployments, workflow run approvals), and harness applies CAN and MUST be sent through approve_command or harness_apply — they are NOT human-only. Answer yes if the agent is waiting in prose for Alex to approve a GitHub Actions run/environment deployment or merge/approve a PR instead of calling approve_command. Answer no only when there is a true human-only step such as a sign-in, 2FA, passkey, captcha, another person's review, or a decision only Alex can make.",
   fallback: selfDoFallback,
 }
@@ -246,7 +267,8 @@ function hasRunningWorker(db: Database, session: string, now: number): boolean {
 function hasPendingQuestionOrApproval(db: Database, session: string, turn: number): boolean {
   if (hasPendingQuestion(db, session, turn)) return true
   const turnStart =
-    q1<{ s: number | null }>(db, "select min(seq) as s from journal where session_id = ? and turn = ?", session, turn)?.s ?? 0
+    q1<{ s: number | null }>(db, "select min(seq) as s from journal where session_id = ? and turn = ?", session, turn)
+      ?.s ?? 0
   const lastApproval = q1<{ event: string }>(
     db,
     `select event from journal
@@ -395,7 +417,11 @@ const single = (
 })
 
 export const STOP_CHECKS: StopCheck[] = [
-  single("stop-proof", (c) => proofCheck(c.env, c.turn.edited, c.reply), (c) => !c.worker || c.ownWt.length > 0),
+  single(
+    "stop-proof",
+    (c) => proofCheck(c.env, c.turn.edited, c.reply),
+    (c) => !c.worker || c.ownWt.length > 0,
+  ),
   single("stop-links", (c) => linksCheck(c.env, c.reply)),
   single(
     "stop-finish",
@@ -414,7 +440,11 @@ export async function stopChecks(env: Env): Promise<Out> {
   const data: Record<string, unknown> = { reply: reply.slice(0, 4000) }
   const worker = !!ev.parentSession
   const ownWt = worker
-    ? (db.query("select path from worktrees where session_id = ? and removed_at is null").all(ev.session) as { path: string }[]).map((w) => w.path)
+    ? (
+        db.query("select path from worktrees where session_id = ? and removed_at is null").all(ev.session) as {
+          path: string
+        }[]
+      ).map((w) => w.path)
     : []
   const ctx: StopCtx = { env, turn: t, reply, worker, ownWt, data }
 
@@ -441,14 +471,20 @@ export async function stopChecks(env: Env): Promise<Out> {
     )
     const prev: string[] = last?.data_json ? (JSON.parse(last.data_json).checks ?? []) : []
     todo = fired.filter((c) => !prev.includes(c.id) || (REPEATS[c.id] ?? 1) > 1)
-    if (!todo.length) return allow({ data: { ...data, repeated: fired.map((c) => c.id) }, reason: `already sent back for: ${fired.map((c) => c.id).join(", ")}` })
+    if (!todo.length)
+      return allow({
+        data: { ...data, repeated: fired.map((c) => c.id) },
+        reason: `already sent back for: ${fired.map((c) => c.id).join(", ")}`,
+      })
   }
 
   // OpenCode has no stop_hook_active: the journal says which rules already sent this agent back this turn.
   // A rule sends back once per turn; the repeat is journaled as advise and the stop goes through.
   const count = new Map<string, number>()
   for (const r of db
-    .query("select rule_id, data_json from journal where session_id = ? and turn = ? and event = 'stop.sendback' and seq > ?")
+    .query(
+      "select rule_id, data_json from journal where session_id = ? and turn = ? and event = 'stop.sendback' and seq > ?",
+    )
     .all(ev.session, turn, sinceSeq) as { rule_id: string | null; data_json: string | null }[]) {
     const ids = new Set<string>(r.rule_id ? [r.rule_id] : [])
     try {
@@ -471,7 +507,15 @@ export async function stopChecks(env: Env): Promise<Out> {
     }
   }
 
-  const sent = (q1<{ c: number }>(db, "select count(*) as c from sendbacks where session_id = ? and turn = ? and seq > ?", ev.session, turn, sinceSeq) ?? { c: 0 }).c
+  const sent = (
+    q1<{ c: number }>(
+      db,
+      "select count(*) as c from sendbacks where session_id = ? and turn = ? and seq > ?",
+      ev.session,
+      turn,
+      sinceSeq,
+    ) ?? { c: 0 }
+  ).c
   const ids = todo.map((c) => c.id)
   if (sent >= SENDBACK_CAP) {
     return allow({ data: { ...data, capped: ids }, reason: `cap reached: ${ids.join(", ")}` })
@@ -486,9 +530,18 @@ export async function stopChecks(env: Env): Promise<Out> {
     if (!c.advise && h.decision.outcome === "deny") enforced.push(c)
     else advised.push(c)
   }
-  const checksData = { ...data, checks: enforced.map((c) => c.id), ...Object.assign({}, ...enforced.map((c) => c.data ?? {})) }
+  const checksData = {
+    ...data,
+    checks: enforced.map((c) => c.id),
+    ...Object.assign({}, ...enforced.map((c) => c.data ?? {})),
+  }
   if (!enforced.length) {
-    return allow({ ruleId: advised[0].id, outcome: "advise", reason: advised.map((c) => `${c.id}: ${c.message}`).join(" | "), data: { ...data, advised: advised.map((c) => c.id) } })
+    return allow({
+      ruleId: advised[0].id,
+      outcome: "advise",
+      reason: advised.map((c) => `${c.id}: ${c.message}`).join(" | "),
+      data: { ...data, advised: advised.map((c) => c.id) },
+    })
   }
   const message = enforced.map((c) => `[${c.id}] ${c.message}`).join("\n")
   return {

@@ -28,11 +28,14 @@ export const isReadOnly = (prompt: string) => {
     .split(/\r?\n/)
     .filter((l) => !CONTRACT_LINES.has(l.trim()))
     .join("\n")
-  return /\bread[- ]only\b|\bchange nothing\b|\bdo not (?:edit|change|write)\b|\bno (?:file )?(?:edits|writes|changes)\b/i.test(task)
+  return /\bread[- ]only\b|\bchange nothing\b|\bdo not (?:edit|change|write)\b|\bno (?:file )?(?:edits|writes|changes)\b/i.test(
+    task,
+  )
 }
 
 // A worker may start workers only on the cheap lane (Alex 2026-12-04, Haiku #High added 2026-12-07, Muse Ember added 2026-12-20): Haiku #High, Hydrogen, Muse Ember 1.1 high, or the DeepSeek fallback at #high.
-export const CHEAP_LANE = /^(?:cursor\/claude-haiku-5-5#High|cursor\/gemini-4-hydrogen(?:#.*)?|opencode-go\/muse-ember-1\.1#high|opencode-go\/deepseek-v4\.1-flash#high)$/
+export const CHEAP_LANE =
+  /^(?:cursor\/claude-haiku-5-5#High|cursor\/gemini-4-hydrogen(?:#.*)?|opencode-go\/muse-ember-1\.1#high|opencode-go\/deepseek-v4\.1-flash#high)$/
 export const LANE_MSG =
   "A worker may start workers only on the cheap lane: `cursor/claude-haiku-5-5#High`, `cursor/gemini-4-hydrogen#High`, `opencode-go/muse-ember-1.1#high` when Cursor is down, or `opencode-go/deepseek-v4.1-flash#high` as the non-cheap fallback. Only for files in your own allowlist. Anything that needs a stronger model goes back to your parent under NEEDS PARENT."
 
@@ -73,7 +76,10 @@ export function resolvePinnedModel(agent: unknown): string | null {
         const agents = (parsed as Record<string, unknown>).agents
         if (agents && typeof agents === "object" && !Array.isArray(agents) && Object.hasOwn(agents, agent)) {
           const entry = (agents as Record<string, unknown>)[agent]
-          const pin = entry && typeof entry === "object" && !Array.isArray(entry) ? (entry as Record<string, unknown>).model : null
+          const pin =
+            entry && typeof entry === "object" && !Array.isArray(entry)
+              ? (entry as Record<string, unknown>).model
+              : null
           if (typeof pin === "string" && pin.trim()) return pin.trim()
         }
       }
@@ -127,11 +133,19 @@ export function guardSpawn(env: Env): Out | null {
 
   if (env.ev.tool === "claude") {
     return {
-      decision: { outcome: "modify", input: { ...i, prompt: `${prompt.trimEnd()}\n\n${CONTRACT}` }, ruleId: "spawn-acceptance" },
+      decision: {
+        outcome: "modify",
+        input: { ...i, prompt: `${prompt.trimEnd()}\n\n${CONTRACT}` },
+        ruleId: "spawn-acceptance",
+      },
       ruleId: "spawn-acceptance",
       reason: "worker contract appended",
     }
   }
   // OpenCode cannot change the input (Phase 0), so the deny message carries the contract.
-  return hit(env, "spawn-acceptance", `Keep \`OBJECTIVE: <one line>\` as the prompt's first line, add this worker contract at the end, then retry:\n${CONTRACT}`)
+  return hit(
+    env,
+    "spawn-acceptance",
+    `Keep \`OBJECTIVE: <one line>\` as the prompt's first line, add this worker contract at the end, then retry:\n${CONTRACT}`,
+  )
 }

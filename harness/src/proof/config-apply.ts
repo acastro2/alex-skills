@@ -40,12 +40,9 @@ interface StoredConfigRequest {
 }
 
 export type ConfigRequestResult =
-  | { ok: true; requestId: string; digest8: string; review: string }
-  | { ok: false; reason: string }
+  { ok: true; requestId: string; digest8: string; review: string } | { ok: false; reason: string }
 
-export type ConfigApplyResult =
-  | { ok: true; sha: string; url: string | null }
-  | { ok: false; reason: string }
+export type ConfigApplyResult = { ok: true; sha: string; url: string | null } | { ok: false; reason: string }
 
 export type ConfigApplyToolResult = ConfigApplyResult | QuestionOfferResponse
 
@@ -132,7 +129,9 @@ function allowedRepos(): AllowedRepo[] {
   return out
 }
 
-function resolveAllowedRepo(repo: string): { ok: true; realRepo: string; kind: RepoKind } | { ok: false; reason: string } {
+function resolveAllowedRepo(
+  repo: string,
+): { ok: true; realRepo: string; kind: RepoKind } | { ok: false; reason: string } {
   const expanded = resolve(expandHome(repo.trim()))
   if (!existsSync(expanded)) return { ok: false, reason: `repo does not exist: ${repo}` }
   let realRepo: string
@@ -159,7 +158,8 @@ function resolveAllowedRepo(repo: string): { ok: true; realRepo: string; kind: R
   } catch {
     return { ok: false, reason: `cannot resolve git root for ${repo}` }
   }
-  if (realTop !== realRepo) return { ok: false, reason: `repo must be the git root itself, not a subdirectory: ${repo}` }
+  if (realTop !== realRepo)
+    return { ok: false, reason: `repo must be the git root itself, not a subdirectory: ${repo}` }
 
   return { ok: true, realRepo, kind: matched.kind }
 }
@@ -538,7 +538,15 @@ function verifyFileStructure(
   }
 
   // Catch-all for any other top-level keys (catches JSON Unicode escapes like \u0068arness).
-  const checkedKeys = new Set(["hooks", "plugin", "plugins", "mcp", "mcpServers", "disabledMcpjsonServers", "disabledMcpServers"])
+  const checkedKeys = new Set([
+    "hooks",
+    "plugin",
+    "plugins",
+    "mcp",
+    "mcpServers",
+    "disabledMcpjsonServers",
+    "disabledMcpServers",
+  ])
   if (harnessEntriesOf(beforeObj, checkedKeys) !== harnessEntriesOf(afterParsed, checkedKeys)) {
     return { ok: false, reason: `patch alters harness configuration in '${file}'` }
   }
@@ -546,7 +554,11 @@ function verifyFileStructure(
   return { ok: true }
 }
 
-function verifyPostPatchStructure(realRepo: string, patch: string, files: string[]): { ok: true } | { ok: false; reason: string } {
+function verifyPostPatchStructure(
+  realRepo: string,
+  patch: string,
+  files: string[],
+): { ok: true } | { ok: false; reason: string } {
   const tmp = mkdtempSync(join(tmpdir(), "config-apply-check-"))
   try {
     const beforeTexts = new Map<string, string | null>()
@@ -577,7 +589,11 @@ function verifyPostPatchStructure(realRepo: string, patch: string, files: string
   }
 }
 
-function checkRepoAndPatch(realRepo: string, patch: string, files: string[]): { ok: true } | { ok: false; reason: string } {
+function checkRepoAndPatch(
+  realRepo: string,
+  patch: string,
+  files: string[],
+): { ok: true } | { ok: false; reason: string } {
   const fetched = runGit(realRepo, ["fetch", "-q"], { timeout: FETCH_TIMEOUT_MS })
   if (fetched.code !== 0) {
     return { ok: false, reason: `git fetch failed: ${fetched.err.trim() || `exit ${fetched.code}`}` }
@@ -600,7 +616,8 @@ function checkRepoAndPatch(realRepo: string, patch: string, files: string[]): { 
   if (head.out.trim() !== originMain.out.trim()) {
     return {
       ok: false,
-      reason: "HEAD has unpushed local commits ahead of origin/main; push or reset so HEAD matches origin/main before proposing a config change",
+      reason:
+        "HEAD has unpushed local commits ahead of origin/main; push or reset so HEAD matches origin/main before proposing a config change",
     }
   }
 
@@ -618,7 +635,13 @@ function checkRepoAndPatch(realRepo: string, patch: string, files: string[]): { 
   return verifyPostPatchStructure(realRepo, patch, files)
 }
 
-function journalRefused(db: Database, session: string, reason: string, data: Record<string, unknown>, now = Date.now()): void {
+function journalRefused(
+  db: Database,
+  session: string,
+  reason: string,
+  data: Record<string, unknown>,
+  now = Date.now(),
+): void {
   upsertSession(db, { id: session, tool: "unknown" })
   append(db, { session_id: session, event: "config.refused", outcome: "deny", reason, data, time: now })
 }
@@ -639,9 +662,11 @@ function verifyRequestDigest(db: Database, req: StoredConfigRequest): { ok: true
   if (actualDigest !== req.digest || req.review !== expectedReview) {
     return { ok: false, reason: "digest mismatch: patch or review changed after request was created" }
   }
-  const jRow = db
-    .query("select event, prompt_text, data_json from journal where seq = ?")
-    .get(req.reviewSeq) as { event: string; prompt_text: string | null; data_json: string | null } | null
+  const jRow = db.query("select event, prompt_text, data_json from journal where seq = ?").get(req.reviewSeq) as {
+    event: string
+    prompt_text: string | null
+    data_json: string | null
+  } | null
   if (!jRow || jRow.event !== "config.requested" || jRow.prompt_text !== expectedReview) {
     return { ok: false, reason: "digest mismatch: stored request does not match journaled review" }
   }
@@ -691,13 +716,25 @@ export function requestConfig(
 
   const numstat = checkNumstatAndSymlinks(resolved.realRepo, o.patch, resolved.kind, parsed.files)
   if (!numstat.ok) {
-    journalRefused(db, o.session, numstat.reason, { phase: "request", repo: resolved.realRepo, files: parsed.files }, now)
+    journalRefused(
+      db,
+      o.session,
+      numstat.reason,
+      { phase: "request", repo: resolved.realRepo, files: parsed.files },
+      now,
+    )
     return numstat
   }
 
   const checked = checkRepoAndPatch(resolved.realRepo, o.patch, parsed.files)
   if (!checked.ok) {
-    journalRefused(db, o.session, checked.reason, { phase: "request", repo: resolved.realRepo, files: parsed.files }, now)
+    journalRefused(
+      db,
+      o.session,
+      checked.reason,
+      { phase: "request", repo: resolved.realRepo, files: parsed.files },
+      now,
+    )
     return checked
   }
 
@@ -742,10 +779,7 @@ export function requestConfig(
   return { ok: true, requestId, digest8: digest.slice(0, 8), review }
 }
 
-export function applyConfig(
-  db: Database,
-  o: { requestId: string; session: string; now?: number },
-): ConfigApplyResult {
+export function applyConfig(db: Database, o: { requestId: string; session: string; now?: number }): ConfigApplyResult {
   const now = o.now ?? Date.now()
   const req = loadRequest(db, o.requestId)
   if (!req) {
@@ -830,8 +864,7 @@ export function applyConfig(
 
   const hasName = runGit(resolved.realRepo, ["config", "user.name"]).out.trim().length > 0
   const hasEmail = runGit(resolved.realRepo, ["config", "user.email"]).out.trim().length > 0
-  const identityArgs =
-    hasName && hasEmail ? [] : ["-c", "user.name=harness", "-c", "user.email=harness@localhost"]
+  const identityArgs = hasName && hasEmail ? [] : ["-c", "user.name=harness", "-c", "user.email=harness@localhost"]
 
   const committed = runGit(resolved.realRepo, [...identityArgs, "commit", "-q", "-m", commitMsg, "--", ...parsed.files])
   if (committed.code !== 0) {

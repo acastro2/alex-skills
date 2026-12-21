@@ -12,10 +12,22 @@ const CLIENTS = new Set(["curl", "wget", "nc", "ncat", "netcat", "socat", "telne
 // An interpreter counts only when its code makes a network call. A script that merely contains the
 // page's URL as text (an edit to a doc) is not a connection (seen live 2026-11-25).
 const INTERPRETERS = new Set(["bun", "node", "deno", "python", "python3", "ruby", "perl", "php"])
-const NET_CALL = /fetch\(|urlopen|urllib\.request|requests\.|http\.client|httpx|aiohttp|socket\.|net\.connect|http\.get|https\.get|Net::HTTP|open-uri|IO::Socket|LWP|file_get_contents\(\s*['"]https?:|Bun\.connect|WebSocket/
+const NET_CALL =
+  /fetch\(|urlopen|urllib\.request|requests\.|http\.client|httpx|aiohttp|socket\.|net\.connect|http\.get|https\.get|Net::HTTP|open-uri|IO::Socket|LWP|file_get_contents\(\s*['"]https?:|Bun\.connect|WebSocket/
 
 // handoff only shows Alex a card on the tab: it is how a passkey tap reaches him (seen live 2026-11-25: blocked).
-const READ_ONLY_BROWSE = new Set(["navigate", "snapshot", "screenshot", "screenshot_diff", "wait_for", "scroll", "emulate", "tabs", "status", "handoff"])
+const READ_ONLY_BROWSE = new Set([
+  "navigate",
+  "snapshot",
+  "screenshot",
+  "screenshot_diff",
+  "wait_for",
+  "scroll",
+  "emulate",
+  "tabs",
+  "status",
+  "handoff",
+])
 
 let cachedPortKey: string | null = null
 let cachedPortRe: RegExp | null = null
@@ -25,7 +37,10 @@ function loopbackPort(text: string): boolean {
   const key = process.env.HARNESS_PORT?.trim() || ""
   if (key !== cachedPortKey || !cachedPortRe) {
     const list = [...new Set([key, "4317", "4316"].filter((p) => /^\d+$/.test(p)))]
-    cachedPortRe = new RegExp(`(?:localhost|127(?:\\.\\d{1,3}){3}|\\[?::1\\]?|0\\.0\\.0\\.0)[:/ \\t]+(?:${list.join("|")})(?!\\d)`, "i")
+    cachedPortRe = new RegExp(
+      `(?:localhost|127(?:\\.\\d{1,3}){3}|\\[?::1\\]?|0\\.0\\.0\\.0)[:/ \\t]+(?:${list.join("|")})(?!\\d)`,
+      "i",
+    )
     cachedPortKey = key
   }
   return cachedPortRe.test(text)
@@ -39,7 +54,9 @@ export function guardPagePort(env: Env): Out | null {
     if (!command.trim() || !loopbackPort(command)) return null
     // shortcut: the whole line is tested once a client program or /dev/tcp shows up. No per-argument parsing.
     const progs = parse(command).programs
-    const client = progs.some((p) => CLIENTS.has(p)) || command.includes("/dev/tcp/") ||
+    const client =
+      progs.some((p) => CLIENTS.has(p)) ||
+      command.includes("/dev/tcp/") ||
       (progs.some((p) => INTERPRETERS.has(p)) && NET_CALL.test(command))
     return client ? hit(env, RULE, MESSAGE) : null
   }

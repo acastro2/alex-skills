@@ -32,7 +32,10 @@ function etimeSeconds(s: string): number {
 
 function ps(age: "etimes" | "etime"): Sample[] | null {
   try {
-    const r = Bun.spawnSync(["ps", "-A", "-o", `pid=,ppid=,rss=,pcpu=,uid=,${age}=,comm=`], { stdout: "pipe", stderr: "ignore" })
+    const r = Bun.spawnSync(["ps", "-A", "-o", `pid=,ppid=,rss=,pcpu=,uid=,${age}=,comm=`], {
+      stdout: "pipe",
+      stderr: "ignore",
+    })
     if (r.exitCode !== 0) return null
     const out: Sample[] = []
     for (const line of r.stdout.toString().split("\n")) {
@@ -132,7 +135,8 @@ export function descendants(all: Sample[], roots: number | number[]): Set<number
   for (const s of all) kids.set(s.ppid, [...(kids.get(s.ppid) ?? []), s.pid])
   const seen = new Set<number>()
   const todo = Array.isArray(roots) ? [...roots] : [roots]
-  for (let p = todo.pop(); p !== undefined; p = todo.pop()) for (const k of kids.get(p) ?? []) if (!seen.has(k)) (seen.add(k), todo.push(k))
+  for (let p = todo.pop(); p !== undefined; p = todo.pop())
+    for (const k of kids.get(p) ?? []) if (!seen.has(k)) (seen.add(k), todo.push(k))
   return seen
 }
 
@@ -209,7 +213,8 @@ const LISTEN = [
   /started server on .*:(\d{2,5})/gi,
   /Serving HTTP on \S+ port (\d{2,5})/g,
 ]
-const CMD_PORT = /(?:http\.server\s+|--port[= ]|--listen[= ]|\s-p\s*|(?:localhost|0\.0\.0\.0|127\.0\.0\.1|\*):)(\d{2,5})\b/g
+const CMD_PORT =
+  /(?:http\.server\s+|--port[= ]|--listen[= ]|\s-p\s*|(?:localhost|0\.0\.0\.0|127\.0\.0\.1|\*):)(\d{2,5})\b/g
 const OUT_PID = [/\bpid[:=\s#]+(\d{2,7})\b/gi, /^\[\d+\]\s+(\d{2,7})\s*$/gm]
 const LONE_PID = /^\s*(\d{2,7})\s*$/gm // only with `$!` in the command
 
@@ -220,7 +225,8 @@ export interface Proc {
   startMs: number
 }
 
-const sameProc = (a: Proc, b: Proc): boolean => Math.abs(a.startMs - b.startMs) <= START_TOL_MS && hash(a.cmd) === hash(b.cmd)
+const sameProc = (a: Proc, b: Proc): boolean =>
+  Math.abs(a.startMs - b.startMs) <= START_TOL_MS && hash(a.cmd) === hash(b.cmd)
 
 function sameStart(db: Database, session: string, pid: number, startedAt: number | null, startMs: number): boolean {
   if (startedAt != null && Math.abs(startMs - startedAt) <= START_TOL_MS) return true
@@ -241,11 +247,17 @@ export function startTimeMs(pid: number): number | null {
       const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
       const ticks = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]) // the name in field 2 may hold spaces
       const uptime = Number(readFileSync("/proc/uptime", "utf8").split(" ")[0])
-      return Number.isFinite(ticks) && Number.isFinite(uptime) ? Math.round(Date.now() - uptime * 1000 + ticks * 10) : null
+      return Number.isFinite(ticks) && Number.isFinite(uptime)
+        ? Math.round(Date.now() - uptime * 1000 + ticks * 10)
+        : null
     }
     // lstart prints local time with no zone. Ask for UTC and say so, or a TZ mismatch between this process and
     // ps (bun test runs in UTC) shifts every start by the UTC offset and the process looks hours old.
-    const r = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore", env: { ...process.env, TZ: "UTC" } })
+    const r = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], {
+      stdout: "pipe",
+      stderr: "ignore",
+      env: { ...process.env, TZ: "UTC" },
+    })
     const t = Date.parse(`${r.stdout.toString().trim()} UTC`)
     return Number.isNaN(t) ? null : t
   } catch {
@@ -262,7 +274,10 @@ export function procInfo(pid: number): Proc | null {
     return null
   }
   try {
-    const r = Bun.spawnSync(["ps", "-ww", "-o", "stat=,etime=,args=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore" })
+    const r = Bun.spawnSync(["ps", "-ww", "-o", "stat=,etime=,args=", "-p", String(pid)], {
+      stdout: "pipe",
+      stderr: "ignore",
+    })
     const m = /^\s*(\S+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(.*)$/.exec(r.stdout.toString().split("\n")[0] ?? "")
     if (!m || m[1].startsWith("Z")) return null
     const secs = Number(m[2] ?? 0) * 86400 + Number(m[3] ?? 0) * 3600 + Number(m[4]) * 60 + Number(m[5])
@@ -290,7 +305,10 @@ function cwdOf(pid: number): string | null {
 // this agent's tree. `silentBackground` asks for a fresh scan: attributing a listener is its whole job.
 const LISTENER_TTL_MS = 2000
 function listeners(fresh = false): Map<number, number> {
-  const cacheFile = join(process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness"), "listeners.json")
+  const cacheFile = join(
+    process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness"),
+    "listeners.json",
+  )
   if (!fresh) {
     try {
       const c = JSON.parse(readFileSync(cacheFile, "utf8")) as { at: number; pids: [number, number][] }
@@ -365,7 +383,11 @@ function belongsToSession(db: Database, session: string, pid: number, all: Sampl
   if (s && me >= 0 && s.uid !== undefined && s.uid !== me) return false
   const root = verifiedSessionAgentRoot(db, session, all)
   if (root > 1 && descendants(all, root).has(pid)) return true
-  const sess = q1<{ cwd: string | null; repo: string | null }>(db, "select cwd, repo from sessions where id = ?", session)
+  const sess = q1<{ cwd: string | null; repo: string | null }>(
+    db,
+    "select cwd, repo from sessions where id = ?",
+    session,
+  )
   const roots = sessionFolderRoots(callCwd || sess?.cwd || "", sess?.repo)
   if (!roots.length) return false
   const cwd = cwdOf(pid)
@@ -450,7 +472,8 @@ export function registerShellProcesses(env: Env): void {
   const input = (ev.input ?? {}) as Record<string, unknown>
   const command = String(input.command ?? "")
   const out = ev.output ?? ""
-  const background = input.run_in_background === true || input.background === true || BG_CMD.test(command) || BG_OUT.test(out)
+  const background =
+    input.run_in_background === true || input.background === true || BG_CMD.test(command) || BG_OUT.test(out)
 
   const ports = new Set<number>(LISTEN.flatMap((re) => all(re, out)))
   const pids = new Map<number, number | null>() // pid -> port
@@ -479,9 +502,12 @@ export function registerShellProcesses(env: Env): void {
     if (!belongsToSession(db, ev.session, pid, procs, callCwd)) continue
     const info = procInfo(pid)
     if (!info || info.startMs < ev.time - RECENT_MS) continue
-    if (q1(db, "select 1 as x from processes where session_id = ? and pid = ? and ended_at is null", ev.session, pid)) continue
+    if (q1(db, "select 1 as x from processes where session_id = ? and pid = ? and ended_at is null", ev.session, pid))
+      continue
     const others = db
-      .query("select session_id, started_at from processes where pid = ? and ended_at is null and session_id is not null and session_id != ? order by id")
+      .query(
+        "select session_id, started_at from processes where pid = ? and ended_at is null and session_id is not null and session_id != ? order by id",
+      )
       .all(pid, ev.session) as { session_id: string; started_at: number | null }[]
     const owner = others.find((o) => sameStart(db, o.session_id, pid, o.started_at, info.startMs))?.session_id
     if (owner) {
@@ -501,7 +527,13 @@ export function registerShellProcesses(env: Env): void {
       port,
       info.startMs,
     )
-    append(db, { session_id: ev.session, turn: env.turn, time: ev.time, event: "process.registered", data: { pid, port, cmdHash: hash(info.cmd), startMs: info.startMs } })
+    append(db, {
+      session_id: ev.session,
+      turn: env.turn,
+      time: ev.time,
+      event: "process.registered",
+      data: { pid, port, cmdHash: hash(info.cmd), startMs: info.startMs },
+    })
   }
 }
 
@@ -544,14 +576,18 @@ export interface LiveProcess {
 
 export function liveUnkeptProcesses(db: Database, session: string): LiveProcess[] {
   const procs = db
-    .query("select pid, command, port from processes where session_id = ? and ended_at is null and coalesce(keep, 0) = 0 order by id")
+    .query(
+      "select pid, command, port from processes where session_id = ? and ended_at is null and coalesce(keep, 0) = 0 order by id",
+    )
     .all(session) as { pid: number | null; command: string | null; port: number | null }[]
   return procs.filter((p): p is LiveProcess => p.pid != null && procInfo(p.pid) !== null)
 }
 
 export function liveKeptProcesses(db: Database, session: string): LiveProcess[] {
   const procs = db
-    .query("select pid, command, port from processes where session_id = ? and ended_at is null and keep = 1 order by id")
+    .query(
+      "select pid, command, port from processes where session_id = ? and ended_at is null and keep = 1 order by id",
+    )
     .all(session) as { pid: number | null; command: string | null; port: number | null }[]
   return procs.filter((p): p is LiveProcess => p.pid != null && procInfo(p.pid) !== null)
 }
@@ -559,7 +595,9 @@ export function liveKeptProcesses(db: Database, session: string): LiveProcess[] 
 // This session's unended processes. A dead one gets its ended_at here; a pid with another command is left alone.
 function liveRows(db: Database, session: string, now: number): { row: ProcRow; mine: boolean; cur: Proc }[] {
   const rows = db
-    .query("select id, pid, command, port, keep, started_at from processes where session_id = ? and ended_at is null order by id")
+    .query(
+      "select id, pid, command, port, keep, started_at from processes where session_id = ? and ended_at is null order by id",
+    )
     .all(session) as ProcRow[]
   const out: { row: ProcRow; mine: boolean; cur: Proc }[] = []
   for (const row of rows) {
@@ -571,13 +609,24 @@ function liveRows(db: Database, session: string, now: number): { row: ProcRow; m
 }
 
 // What a reply calls a process: the first word that is not an interpreter or a flag.
-const describe = (r: ProcRow) => `Process ${shortArg(r.command ?? "unknown", 60)} (PID ${r.pid}${r.port ? `, port ${r.port}` : ""})`
+const describe = (r: ProcRow) =>
+  `Process ${shortArg(r.command ?? "unknown", 60)} (PID ${r.pid}${r.port ? `, port ${r.port}` : ""})`
 
 // Journal one kill BEFORE its signal (postmortem 2026-11-28): a kill that takes the hook down is still on record,
 // and src/ledger/killaudit.ts can check it. False means no row was written, and the caller must not signal.
 function journalKill(
   db: Database,
-  a: { session: string; time: number; all: Sample[]; agent: number; via: string; pid: number; cur: Proc; signal: string; extra?: Record<string, unknown> },
+  a: {
+    session: string
+    time: number
+    all: Sample[]
+    agent: number
+    via: string
+    pid: number
+    cur: Proc
+    signal: string
+    extra?: Record<string, unknown>
+  },
 ): boolean {
   try {
     append(db, {
@@ -603,10 +652,7 @@ function journalKill(
   }
 }
 
-export type IdentityCheck<S> =
-  | { status: "same"; state: S }
-  | { status: "gone" }
-  | { status: "reused"; reason: string }
+export type IdentityCheck<S> = { status: "same"; state: S } | { status: "gone" } | { status: "reused"; reason: string }
 
 export interface TwoPhasePlan<T extends { pid: number }, S> {
   graceMs: number
@@ -745,11 +791,21 @@ export async function endSessionProcesses(
   for (const { row, mine, cur } of todo) {
     if (row.keep) continue
     if (protectedPids.has(row.pid)) {
-      append(db, { session_id: session, time, event: "process.skipped", data: { pid: row.pid, reason: "protected ancestor or kept process" } })
+      append(db, {
+        session_id: session,
+        time,
+        event: "process.skipped",
+        data: { pid: row.pid, reason: "protected ancestor or kept process" },
+      })
       continue
     }
     if (!mine) {
-      append(db, { session_id: session, time, event: "process.skipped", data: { pid: row.pid, reason: "pid now runs another command" } })
+      append(db, {
+        session_id: session,
+        time,
+        event: "process.skipped",
+        data: { pid: row.pid, reason: "pid now runs another command" },
+      })
       continue
     }
     const earlier = db
@@ -762,7 +818,12 @@ export async function endSessionProcesses(
       .all(row.pid, session, row.id) as { session_id: string; started_at: number | null }[]
     const owner = earlier.find((o) => sameStart(db, o.session_id, row.pid, o.started_at, cur.startMs))?.session_id
     if (owner) {
-      append(db, { session_id: session, time, event: "process.skipped", data: { pid: row.pid, reason: "registered by another session", owner } })
+      append(db, {
+        session_id: session,
+        time,
+        event: "process.skipped",
+        data: { pid: row.pid, reason: "registered by another session", owner },
+      })
       continue
     }
     kill.push({ pid: row.pid, cur, id: row.id, extra: { port: row.port } })
@@ -773,11 +834,14 @@ export async function endSessionProcesses(
       ? Math.max(0, Math.min(baseGrace, opts.deadlineMs - Date.now() - (sweep ? SWEEP_GRACE_MS : 0)))
       : baseGrace
   const sent = await terminate(db, session, time, all, kill.length ? agentPid(all) : 0, via, grace, kill, opts.probe)
-  for (const v of sent) db.query("update processes set ended_at = ? where id = ?").run(time, v.id)
+  for (const v of sent)
+    if (v.id !== undefined) db.query("update processes set ended_at = ? where id = ?").run(time, v.id)
   const killed = sent.map((v) => v.pid)
   if (sweep) {
     const sweepGrace =
-      opts.deadlineMs !== undefined ? Math.max(0, Math.min(SWEEP_GRACE_MS, opts.deadlineMs - Date.now())) : SWEEP_GRACE_MS
+      opts.deadlineMs !== undefined
+        ? Math.max(0, Math.min(SWEEP_GRACE_MS, opts.deadlineMs - Date.now()))
+        : SWEEP_GRACE_MS
     killed.push(...(await sweepAgentChildren(db, session, time, sweepGrace)))
   }
   return killed
@@ -791,7 +855,12 @@ function sameOrChildCgroup(agentCg: string, victimCg: string): boolean {
 
 // session.end sweep: what is left below the agent process (hung shells, grep, tail from tool runs). Never the agent,
 // the hook or its callers, a kept process, or anything below one. The hook's parent may be claude itself.
-async function sweepAgentChildren(db: Database, session: string, time: number, graceMs = SWEEP_GRACE_MS): Promise<number[]> {
+async function sweepAgentChildren(
+  db: Database,
+  session: string,
+  time: number,
+  graceMs = SWEEP_GRACE_MS,
+): Promise<number[]> {
   const all = sampleProcesses()
   const envAgent = Number(process.env.HARNESS_AGENT_PID)
   const agent = agentPid(all)

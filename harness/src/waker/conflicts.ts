@@ -49,7 +49,8 @@ function owner(db: Database, id: string | null): { id: string; tool: "claude" | 
   return { id: s.id, tool: s.tool === "opencode" ? "opencode" : "claude" }
 }
 
-const known = (db: Database, id: string | null) => (id && db.query("select 1 from sessions where id = ?").get(id) ? id : null)
+const known = (db: Database, id: string | null) =>
+  id && db.query("select 1 from sessions where id = ?").get(id) ? id : null
 
 export async function checkConflicts(
   db: Database,
@@ -58,7 +59,11 @@ export async function checkConflicts(
   const git = opts.git ?? run
   const send = opts.deliver ?? ((m) => realDeliver(db, m))
   const now = opts.now ?? Date.now()
-  const rows = db.query("select id, session_id, repo, path, branch, sync_state, conflict_files from worktrees where state = 'active'").all() as Worktree[]
+  const rows = db
+    .query(
+      "select id, session_id, repo, path, branch, sync_state, conflict_files from worktrees where state = 'active'",
+    )
+    .all() as Worktree[]
   const results: ConflictResult[] = []
   const live: Worktree[] = []
   const fetchedByRepo = new Map<string, { code: number; stdout: string; stderr: string }>()
@@ -72,7 +77,11 @@ export async function checkConflicts(
     }
     const base = fetched.code === 0 ? await baseRef(git, w.path) : null
     if (!base) {
-      append(db, { session_id: known(db, w.session_id), event: "worktree.sync_failed", data: { worktree: w.id, error: fetched.stderr.trim().slice(0, 200) || "no base ref" } })
+      append(db, {
+        session_id: known(db, w.session_id),
+        event: "worktree.sync_failed",
+        data: { worktree: w.id, error: fetched.stderr.trim().slice(0, 200) || "no base ref" },
+      })
       continue
     }
     live.push(w)
@@ -87,17 +96,27 @@ export async function checkConflicts(
     if (state === "behind") {
       const clean = (await git(["git", "-C", w.path, "status", "--porcelain"])).stdout.trim() === ""
       const recent = w.session_id
-        ? db.query("select 1 from journal where session_id = ? and time > ? limit 1").get(w.session_id, now - MID_TURN_MS)
+        ? db
+            .query("select 1 from journal where session_id = ? and time > ? limit 1")
+            .get(w.session_id, now - MID_TURN_MS)
         : null
       if (clean && !recent) {
         const rb = await git(["git", "-C", w.path, "rebase", base])
         if (rb.code === 0) {
           state = res.sync_state = "current"
           res.rebased = true
-          append(db, { session_id: known(db, w.session_id), event: "worktree.rebased", data: { worktree: w.id, base, behind } })
+          append(db, {
+            session_id: known(db, w.session_id),
+            event: "worktree.rebased",
+            data: { worktree: w.id, base, behind },
+          })
         } else {
           await git(["git", "-C", w.path, "rebase", "--abort"])
-          append(db, { session_id: known(db, w.session_id), event: "worktree.rebase_failed", data: { worktree: w.id, base, error: rb.stderr.trim().slice(0, 200) } })
+          append(db, {
+            session_id: known(db, w.session_id),
+            event: "worktree.rebase_failed",
+            data: { worktree: w.id, base, error: rb.stderr.trim().slice(0, 200) },
+          })
         }
       }
     }
@@ -141,11 +160,16 @@ export async function checkConflicts(
       const files = conflictedPaths(mt.stdout)
       const key = [a.id, b.id].sort().join("+")
       const last = db
-        .query("select data_json from journal where event = 'conflict.overlap' and json_extract(data_json, '$.pair') = ? order by seq desc limit 1")
+        .query(
+          "select data_json from journal where event = 'conflict.overlap' and json_extract(data_json, '$.pair') = ? order by seq desc limit 1",
+        )
         .get(key) as { data_json: string } | null
       if (last && JSON.stringify(JSON.parse(last.data_json).files) === JSON.stringify(files)) continue
       append(db, { session_id: null, event: "conflict.overlap", data: { pair: key, files } })
-      for (const [me, other] of [[a, b], [b, a]] as const) {
+      for (const [me, other] of [
+        [a, b],
+        [b, a],
+      ] as const) {
         const own = owner(db, me.session_id)
         if (own)
           await send({

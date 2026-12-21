@@ -1,6 +1,19 @@
 # HANDOFF: harness
 
-Updated: 2026-12-20, cheap lane includes Muse Ember 1.1
+Updated: 2026-12-21, Bun 1.5.0 built-in tooling (`bun check`, `bun lint`, `bun fmt`) and AOT compilation (`dist/*.aot`)
+
+## 2026-12-21: Bun 1.5.0 tooling & AOT compilation (`bun-1.5-upgrade`)
+
+- **Why:** Bun 1.5.0 ships native `bun check`, `bun lint`, `bun fmt`, and AOT compilation (`bun compile --no-compile-runtime --compile-in-place`). Compiling the 5 standalone entrypoints cuts hook/CLI/MCP startup cost while keeping `.ts` fallback for uncompiled dev checkouts and tests.
+- **What changed:**
+  - `harness/tsconfig.json`, `harness/package.json` (`@types/bun: ^1.5.0`), and minimal type-narrowing fixes in `src/` and `ui/app/main.ts` so `bun check` passes with 0 errors.
+  - `harness/bunfig.toml` configures `[lint]` and `[fmt]` so `bun lint` and `bun fmt --check` exit 0.
+  - `harness/src/compile.ts` compiles `guard-lite.ts`, `src/adapters/claude.ts`, `src/cli.ts`, `src/mcp/agent.ts`, and `src/serve/main.ts` into `harness/dist/*.aot` (`harness/dist/` added to `.gitignore`).
+  - `harness/src/proof/apply.ts` runs `src/compile.ts` after `bun install --frozen-lockfile --ignore-scripts` and hashes the tree after compile so `rollback` and `bin/harness-rollback` match.
+  - `harness/bin/harness`, `harness/bin/harness-serve-run`, `harness/bin/hook`, `harness/src/manifest.ts`, and `harness/src/install.ts` execute `--aot-program-file <dir>/dist/<name>.aot` when present and fall back to `.ts` when absent (`opencode-plugin.ts` stays `.ts`).
+  - `.github/workflows/checks.yml` pins `oven-sh/setup-bun` to `1.5.0` and installs harness deps; `scripts/check.sh` runs `bun check`, `bun lint`, `bun fmt --check`, and `bun test` in `harness/`.
+- **Check:** `cd harness && bun check && bun lint && bun fmt --check && bun src/compile.ts` and `uv run --with pyyaml==6.0.4 python3 scripts/validate_skill_graph.py`.
+- **Do not:** commit `harness/dist/*.aot` (gitignored, compiled per host on `apply`), or compile `opencode-plugin.ts` (OpenCode imports it in-process).
 
 ## 2026-12-20: Cheap lane includes Muse Ember 1.1 high (`cheap-lane-muse-ember`)
 

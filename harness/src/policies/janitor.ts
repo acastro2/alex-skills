@@ -47,10 +47,42 @@ const RUNNER_PROGS = /^(vitest|jest|esbuild|webpack|tsc|pytest)$/
 // Long-lived dev servers: only killed when orphaned, and only after 30 min.
 const DEV_PROGS = /^(vite|nodemon|nodemon\.js|playwright-mcp)$/
 // Programs that wrap another command: strip them, then look at the real command word.
-const WRAPPERS = new Set(["exec", "time", "timeout", "nice", "ionice", "nohup", "sudo", "env", "command", "builtin", "stdbuf", "setsid", "unbuffer", "chrt", "taskset"])
-const TAKES_VALUE = new Set(["-u", "-g", "-n", "-c", "-p", "-s", "-U", "-G", "--user", "--group", "--nice", "--chdir", "--gid", "--uid"])
+const WRAPPERS = new Set([
+  "exec",
+  "time",
+  "timeout",
+  "nice",
+  "ionice",
+  "nohup",
+  "sudo",
+  "env",
+  "command",
+  "builtin",
+  "stdbuf",
+  "setsid",
+  "unbuffer",
+  "chrt",
+  "taskset",
+])
+const TAKES_VALUE = new Set([
+  "-u",
+  "-g",
+  "-n",
+  "-c",
+  "-p",
+  "-s",
+  "-U",
+  "-G",
+  "--user",
+  "--group",
+  "--nice",
+  "--chdir",
+  "--gid",
+  "--uid",
+])
 // The harness's own long-running scripts: a replay or a verify takes minutes on purpose and is never a stray run.
-const HARNESS_OWNED = /harness\/(?:src\/eval\/(?:replay|corpus)\.ts|src\/proof\/run-verify\.ts|bin\/harness(?:-service)?|src\/cli\.ts)|harness[^\s]*\/canon-generate\.mjs|\/harness-verify-[A-Za-z0-9_-]+/
+const HARNESS_OWNED =
+  /harness\/(?:src\/eval\/(?:replay|corpus)\.ts|src\/proof\/run-verify\.ts|bin\/harness(?:-service)?|src\/cli\.ts)|harness[^\s]*\/canon-generate\.mjs|\/harness-verify-[A-Za-z0-9_-]+/
 const REAPER = /^(systemd|init)$/
 // `sh -c "npm ci; vitest run"`: the wrapper's tree CPU holds the reaped install too (82 s, seen live 2026-12-04).
 // The runner it starts is its own process and is judged on its own tree.
@@ -228,13 +260,20 @@ function segmentsForMatch(line: string): string[] {
   for (const s of segments(line)) {
     out.push(s)
     const c = command(tokens(s))
-    if (c[0] === "git" && (c.includes("commit") || c.includes("merge")) && c.some((a) => /^(-m|--message|-am)$/.test(a))) break
+    if (
+      c[0] === "git" &&
+      (c.includes("commit") || c.includes("merge")) &&
+      c.some((a) => /^(-m|--message|-am)$/.test(a))
+    )
+      break
   }
   return out
 }
 
-const lineIsRunner = (line: string, depth = 0): boolean => segmentsForMatch(line).some((s) => isRunner(command(tokens(s)), depth))
-const lineIsDev = (line: string, depth = 0): boolean => segmentsForMatch(line).some((s) => isDev(command(tokens(s)), depth))
+const lineIsRunner = (line: string, depth = 0): boolean =>
+  segmentsForMatch(line).some((s) => isRunner(command(tokens(s)), depth))
+const lineIsDev = (line: string, depth = 0): boolean =>
+  segmentsForMatch(line).some((s) => isDev(command(tokens(s)), depth))
 
 // Generators and builders by program name. Used ONLY by the orphan sweep: a live session may run these for long.
 const GENERATOR_PROGS = /(^|[-_.])(generate|generator|build|compile|bundle|transpile)([-_.]|$)/i
@@ -400,7 +439,17 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
       const trigger = cpu !== null && cpu >= MAX_CPU_S ? "cpu" : age !== null && age >= MAX_WALL_S ? "wall" : null
       if (!trigger) continue
       seen.add(pid)
-      victims.push({ pid, cmd: c.replace(/\s+/g, " ").slice(0, CMD_CAP), age, cpu, trigger, sessions, reason: "session", startMs: start, root })
+      victims.push({
+        pid,
+        cmd: c.replace(/\s+/g, " ").slice(0, CMD_CAP),
+        age,
+        cpu,
+        trigger,
+        sessions,
+        reason: "session",
+        startMs: start,
+        root,
+      })
     }
   }
 
@@ -438,7 +487,8 @@ export async function janitorTick(db: Database, now: number, opts: JanitorOpts =
       if (v.startMs === null) return { status: "reused", reason: "no start time before SIGTERM" }
       const curStart = getStart(v.pid)
       if (curStart === null) return { status: "gone" }
-      if (Math.abs(curStart - v.startMs) > START_TOL_MS) return { status: "reused", reason: "pid reused before SIGTERM" }
+      if (Math.abs(curStart - v.startMs) > START_TOL_MS)
+        return { status: "reused", reason: "pid reused before SIGTERM" }
       return { status: "same", state: curStart }
     },
     checkBeforeKill: (v) => {
@@ -510,7 +560,9 @@ export function killedLine(db: Database, session: string, now: number): string |
       .query("select seq, session_id, data_json from journal where event = 'heavy.killed' and time > ? order by seq")
       .all(now - TELL_MS) as { seq: number; session_id: string | null; data_json: string }[]
     const told = new Set<number>()
-    for (const r of db.query("select data_json from journal where session_id = ? and event = 'heavy.told'").all(session) as {
+    for (const r of db
+      .query("select data_json from journal where session_id = ? and event = 'heavy.told'")
+      .all(session) as {
       data_json: string
     }[]) {
       for (const s of JSON.parse(r.data_json).seqs ?? []) told.add(Number(s))
@@ -522,7 +574,12 @@ export function killedLine(db: Database, session: string, now: number): string |
     })
     if (!fresh.length) return null
     append(db, { session_id: session, time: now, event: "heavy.told", data: { seqs: fresh.map((r) => r.seq) } })
-    const first = JSON.parse(fresh[0]!.data_json) as { cmd: string; age?: number | null; cpu?: number | null; trigger?: "cpu" | "wall" }
+    const first = JSON.parse(fresh[0]!.data_json) as {
+      cmd: string
+      age?: number | null
+      cpu?: number | null
+      trigger?: "cpu" | "wall"
+    }
     const more = fresh.length > 1 ? ` (+${fresh.length - 1} more)` : ""
     const why =
       first.trigger === "cpu" && typeof first.cpu === "number"

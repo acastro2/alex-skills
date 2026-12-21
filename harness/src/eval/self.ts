@@ -247,8 +247,7 @@ export function selfEval(db: Database, opts: SelfEvalOpts = {}, now = Date.now()
     const wrapup = latestWrapup.get(s.id)
     const completed = wrapup !== undefined
     const turns =
-      wrapup?.turn ??
-      (counts.maxTurn !== null && counts.maxTurn > 0 ? Math.floor(counts.maxTurn) : counts.prompts)
+      wrapup?.turn ?? (counts.maxTurn !== null && counts.maxTurn > 0 ? Math.floor(counts.maxTurn) : counts.prompts)
 
     let costUsd: number | null = wrapup?.costUsd ?? null
     if (costUsd === null && s.tool === "opencode") {
