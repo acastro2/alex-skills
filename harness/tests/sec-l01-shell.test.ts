@@ -243,6 +243,7 @@ describe("l01-shell security regressions", () => {
       `cp -t${work}/sub ${work}/s.json`,
       `install ${work}/s.json ${work}/sub/s.json -m 644`,
       `cd ${claudeDir} && python3 -c "print(open('settings.json').read())"`,
+      `cd ${claudeDir} && python3 -c "import shutil; print(shutil.which('git'))"`,
       `ls -la ${binDir}/jev-mcp`,
     ]
     for (const cmd of cases) {
@@ -278,6 +279,9 @@ describe("l01-shell security regressions", () => {
     ]
     for (const cmd of cases) {
       expect(checkShell(cmd, ctxFeat), cmd).toBeNull()
+    }
+    for (const cmd of ["git merge --ff-only origin/main", "cd /tmp/wt-main && git merge --ff-only origin/main"]) {
+      expect(checkShell(cmd, ctx), cmd).toBeNull()
     }
   })
 })

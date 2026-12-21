@@ -56,6 +56,10 @@ const DENY: Array<[string, string]> = [
   // local-iac: a wrapper function named like the tool must not hide the IaC call (replay regression)
   ['tofu() { mise x opentofu@latest -- tofu "$@"; }; tofu init -backend=false -input=false', "local-iac"],
   ['tofu() { mise x opentofu@1.12.0 -- tofu "$@"; }\ntofu apply -auto-approve -input=false', "local-iac"],
+  // heavy IaC subcommands stay denied; only lightweight fmt/version/help are allowed
+  ["tofu plan -input=false", "local-iac"],
+  ["git merge origin/main", "merge-in-shell"],
+  ["git merge --ff-only origin/feature", "merge-in-shell"],
 ]
 
 const ALLOW: string[] = [
@@ -64,6 +68,12 @@ const ALLOW: string[] = [
   "gh extension list",
   "curl -X DELETE https://ghe.corp.com/api/v3/repos/o/r/hooks/1",
   "wget -i urls.txt",
+  "tofu fmt -check",
+  "tofu version",
+  "terraform fmt -recursive",
+  "terraform version",
+  "git merge --ff-only origin/main",
+  "cd /tmp/wt-main && git merge --ff-only origin/main",
 ]
 
 test.each(DENY)("Given `%s`, When the harness decides a shell call, Then it denies with rule %s", async (command, rule) => {
