@@ -73,6 +73,9 @@ POLICY: dict[str, Policy] = {
     # mcp-builder is copied from anthropics/skills and refreshed from it: a local restyle is
     # undone by the next pull, so the style rules skip it.
     "mcp-builder": Policy(upstream=frozenset({"SKILL.md", "reference/"})),
+    # xlsx is copied from anthropics/skills and refreshed from it: a local restyle is undone
+    # by the next pull, so the style rules skip it. Only the Asking block is local.
+    "xlsx": Policy(upstream=frozenset({"SKILL.md"})),
     # cad and fea are copied from earthtojake/text-to-cad and refreshed from it: a local restyle
     # is undone by the next pull, so the style rules skip them. cad's prose names example
     # project files (a user's own src/ and chassis/ scripts) that never exist in this repo.

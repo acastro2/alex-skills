@@ -1,6 +1,17 @@
 # HANDOFF: alex-skills
 
-Updated: 2026-12-20, Peekaboo speed router under review
+Updated: 2026-12-20, Peekaboo speed router under review; xlsx skill added
+
+## xlsx skill (2026-12-20)
+
+State: branch `add-xlsx-skill`, worktree `~/.worktrees/skills/add-xlsx-skill`. Installs the official Anthropic `xlsx` skill from `anthropics/skills` at `e4bb5d9` (Apache-2.0) as `xlsx/`: `SKILL.md`, `LICENSE.txt`, and `scripts/` (`recalc.py`, OOXML validators). Only local edit is the `## Asking` block in `SKILL.md`. README skills and upstream rows, `skillcheck/policy.py`, and `scripts/upstream_audit.py` updated.
+
+Next:
+1. Review and merge the PR.
+2. After merge, run `scripts/link_claude_skills.sh` to link `~/.claude/skills/xlsx`.
+
+Gotchas:
+- A synced xlsx copy already sits under `~/.claude/skills/synced/`; the top-level symlink adds a second `xlsx` skill there.
 
 ## peekaboo speed route (2026-12-20)
 
