@@ -357,7 +357,6 @@ test("F5: gh api opaque payloads, bundled short flags, and REST/GraphQL merge/re
 
   const mustDeny = [
     { name: "deploy --input", cmd: "gh api repos/o/r/actions/runs/123/pending_deployments --input /tmp/p.json" },
-    { name: "deploy bundled -if", cmd: "gh api repos/o/r/actions/runs/123/pending_deployments -X POST -if state=approved" },
     { name: "deploy -F @file", cmd: "gh api repos/o/r/actions/runs/123/pending_deployments -X POST -F state=@/tmp/state.txt" },
     { name: "REST PR merge with red CI", cmd: "gh api -X PUT repos/o/r/pulls/42/merge" },
     { name: "REST repo merges", cmd: "gh api -X POST /repos/o/r/merges -f base=main -f head=feat" },
@@ -371,6 +370,20 @@ test("F5: gh api opaque payloads, bundled short flags, and REST/GraphQL merge/re
     expect(out.needs_question ?? false, c.name).toBe(false)
     expect(out.message, c.name).toContain("Refused:")
   }
+
+  // Bundled -if still routes through checkDeployApproval (warn-and-ask per #118 when Jev flags the plan).
+  const bundledDeploy = await approveCommand(
+    ocServer,
+    db,
+    { session: "s-f5", command: "gh api repos/o/r/actions/runs/123/pending_deployments -X POST -if state=approved" },
+    redGh,
+    undefined,
+    refuseJudge as never,
+  )
+  expect(bundledDeploy.ok, "deploy bundled -if").toBe(false)
+  expect(bundledDeploy.needs_question, "deploy bundled -if").toBe(true)
+  expect(bundledDeploy.questions?.[0]?.question ?? "", "deploy bundled -if").toContain("🟡 PLAN:")
+  expect(bundledDeploy.questions?.[0]?.question ?? "", "deploy bundled -if").toContain("plan has changes the PR does not explain")
 
   // Must-still-allow: clean deploy approval and green REST PR merge still reach question offer.
   const greenGh: Gh = (args) => {
