@@ -17,6 +17,9 @@ function errorDetail(res: Response, body: any): string {
   return fromErrors || res.statusText || 'request failed';
 }
 
+// A 5xx or 429 from the API is transient (seen: 502 Bad Gateway mid-push); retry a few times.
+const RETRYABLE = new Set([429, 500, 502, 503, 504]);
+
 export async function listObjects(auth: Auth, bucket: string): Promise<Map<string, RemoteObject>> {
   const out = new Map<string, RemoteObject>();
   let cursor: string | undefined;
@@ -24,10 +27,15 @@ export async function listObjects(auth: Auth, bucket: string): Promise<Map<strin
     const url = new URL(objectsUrl(auth, bucket));
     url.searchParams.set('per_page', '1000');
     if (cursor) url.searchParams.set('cursor', cursor);
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${auth.token}` } });
-    const body: any = await res.json().catch(() => null);
-    if (!res.ok || !body?.success) {
-      throw new Error(`R2 list failed (HTTP ${res.status}): ${errorDetail(res, body)}`);
+    let body: any;
+    for (let attempt = 0; ; attempt++) {
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${auth.token}` } });
+      body = await res.json().catch(() => null);
+      if (res.ok && body?.success) break;
+      if (!RETRYABLE.has(res.status) || attempt >= 4) {
+        throw new Error(`R2 list failed (HTTP ${res.status}): ${errorDetail(res, body)}`);
+      }
+      await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
     }
     for (const item of body.result ?? []) {
       out.set(item.key, { etag: cleanEtag(item.etag), size: Number(item.size) });
@@ -41,18 +49,20 @@ export async function listObjects(auth: Auth, bucket: string): Promise<Map<strin
 }
 
 export async function getObject(auth: Auth, bucket: string, key: string): Promise<Uint8Array> {
-  const res = await fetch(`${objectsUrl(auth, bucket)}/${encodeURIComponent(key)}`, {
-    headers: { Authorization: `Bearer ${auth.token}` },
-  });
-  if (!res.ok) {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(`${objectsUrl(auth, bucket)}/${encodeURIComponent(key)}`, {
+      headers: { Authorization: `Bearer ${auth.token}` },
+    });
+    if (res.ok) {
+      return new Uint8Array(await res.arrayBuffer());
+    }
     const body: any = await res.json().catch(() => null);
-    throw new Error(`R2 get ${key} failed (HTTP ${res.status}): ${errorDetail(res, body)}`);
+    if (!RETRYABLE.has(res.status) || attempt >= 4) {
+      throw new Error(`R2 get ${key} failed (HTTP ${res.status}): ${errorDetail(res, body)}`);
+    }
+    await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
   }
-  return new Uint8Array(await res.arrayBuffer());
 }
-
-// A 5xx or 429 from the API is transient (seen: 502 Bad Gateway mid-push); retry a few times.
-const RETRYABLE = new Set([429, 500, 502, 503, 504]);
 
 export async function putObject(auth: Auth, bucket: string, key: string, bytes: Uint8Array): Promise<string> {
   for (let attempt = 0; ; attempt++) {

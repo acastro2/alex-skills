@@ -26,12 +26,19 @@ export type Auth = { token: string; accountId: string };
 export async function loadAuth(): Promise<Auth> {
   let token = process.env.CLOUDFLARE_API_TOKEN?.trim();
   if (!token) {
-    const file = join(homedir(), 'Library/Preferences/.wrangler/config/default.toml');
-    try {
-      const text = await readFile(file, 'utf8');
-      token = text.match(/^oauth_token\s*=\s*"([^"]+)"/m)?.[1];
-    } catch {
-      // fall through to the missing-token error
+    const xdg = process.env.XDG_CONFIG_HOME?.trim();
+    const candidates = [
+      join(homedir(), 'Library/Preferences/.wrangler/config/default.toml'),
+      join(xdg ? expandHome(xdg) : join(homedir(), '.config'), '.wrangler/config/default.toml'),
+    ];
+    for (const file of candidates) {
+      try {
+        const text = await readFile(file, 'utf8');
+        token = text.match(/^oauth_token\s*=\s*"([^"]+)"/m)?.[1];
+        if (token) break;
+      } catch {
+        // try next candidate
+      }
     }
   }
   let accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim() || process.env.KB_ACCOUNT_ID?.trim();

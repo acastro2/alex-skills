@@ -2,7 +2,7 @@
 
 `kb` keeps a local knowledge vault and an R2 bucket in sync and refuses to overwrite changes it did not see.
 
-Updated: 2026-12-18
+Updated: 2026-12-21
 
 ```mermaid
 flowchart LR
@@ -38,10 +38,11 @@ The state JSON schema is `{"version":1,"bucket":"<bucket>","files":{"<relpath>":
 
 ## Auth
 
-- Token: `CLOUDFLARE_API_TOKEN`, else `oauth_token` from `~/Library/Preferences/.wrangler/config/default.toml`.
+- Token: `CLOUDFLARE_API_TOKEN`, else `oauth_token` from `~/Library/Preferences/.wrangler/config/default.toml` (macOS), else `$XDG_CONFIG_HOME/.wrangler/config/default.toml` when `XDG_CONFIG_HOME` is set or `~/.config/.wrangler/config/default.toml` (Linux).
 - Account id: `CLOUDFLARE_ACCOUNT_ID`, else `KB_ACCOUNT_ID`, else `account_id` from `~/.config/kb/config.json`.
 - Base URL: `https://api.cloudflare.com/client/v4/accounts/<account>/r2/buckets/<bucket>/objects`.
 - List uses `?per_page=1000` and follows `result_info.cursor` until the response has no cursor or `is_truncated` is false. GET, PUT, and DELETE use the percent-encoded key.
+- Retries: `listObjects`, `getObject`, and `putObject` in `kb/src/r2.ts` retry HTTP 429, 500, 502, 503, and 504 up to 4 times with exponential backoff (`500 * 2 ** attempt` ms). Non-retryable 4xx responses throw immediately.
 - Never commit a token or account id.
 - The Cloudflare REST objects endpoint documents no custom metadata. `kb` does not set custom metadata and does not fake it.
 - A key whose URL path contains `..` cannot be written through the Cloudflare REST API or Wrangler: the API answers HTTP 403 with a Cloudflare challenge page. Three vault files had `..` in the name and were renamed in the working copy before the first push: `Evidence/.../ir-current-process/Runbooks.._.pdf` to `Runbooks.pdf`, the matching `Runbooks.._.md` to `Runbooks.md` (catalog link updated), and `Scribe/Meetings/Transcripts/2026-09-15 1330 Architecture 1 on 1 ..md` to `... 1 on 1.md`. Never import the old names back from the source vault.
@@ -74,7 +75,7 @@ Pull rules for each remote key:
 4. Local file without state: adopt when etags equal, else `CONFLICT` and leave local.
 5. Local files with no remote key: report and leave local.
 
-Push saves state after every 25 successful uploads and again at the end; pull saves state at the end. A failed PUT throws before its etag is recorded. A later push adopts an object already uploaded before the error.
+Push saves state after every 25 successful uploads and again at the end. Pull saves state after every 25 successful downloads and again at the end. Neither writes state on `--dry-run`. A failed PUT throws before its etag is recorded. A later run adopts files already transferred before the error.
 
 ## Secret paths
 
