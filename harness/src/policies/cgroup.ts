@@ -78,7 +78,9 @@ export function ensureParent(root: string): string | null {
 function moveRest(oldDir: string, newDir: string): void {
   let pids: string[]
   try {
-    pids = readFileSync(join(oldDir, "cgroup.procs"), "utf8").split("\n").filter((p) => /^\d+$/.test(p))
+    pids = readFileSync(join(oldDir, "cgroup.procs"), "utf8")
+      .split("\n")
+      .filter((p) => /^\d+$/.test(p))
   } catch {
     return
   }
@@ -158,7 +160,8 @@ export function capSessions(db: Database): number {
       }
       const r = capSession(pid, root)
       if (r.ok && r.dir) capped++
-      else if (!r.ok) append(db, { session_id: null, event: "cgroup.failed", reason: r.reason, data: { pid, dir: r.dir } })
+      else if (!r.ok)
+        append(db, { session_id: null, event: "cgroup.failed", reason: r.reason, data: { pid, dir: r.dir } })
     }
     return capped
   } catch (e: any) {

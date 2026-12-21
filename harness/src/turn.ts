@@ -3,7 +3,19 @@
 // normalized tool name (adapters/normalize.ts); policies never test host spellings.
 import type { Database } from "bun:sqlite"
 
-export type Kind = "shell" | "edit" | "read" | "subagent" | "question" | "todo" | "browse" | "fetch" | "harness" | "external-write" | "mcp" | "other"
+export type Kind =
+  | "shell"
+  | "edit"
+  | "read"
+  | "subagent"
+  | "question"
+  | "todo"
+  | "browse"
+  | "fetch"
+  | "harness"
+  | "external-write"
+  | "mcp"
+  | "other"
 
 const DIRECT = new Map<string, Kind>([
   ["shell", "shell"],
@@ -22,7 +34,8 @@ const DIRECT = new Map<string, Kind>([
 
 // shortcut: a name pattern, not a list of tools. It reads the tool part of mcp:<server>:<tool> and treats a verb
 // at the start or after "_" as a write. Upgrade to a per-server list when a read tool is wrongly flagged.
-const EXTERNAL_WRITE = /(^|_)(create|edit|update|add|transition|send|post|publish|delete|upload|schedule|merge|register|upsert|write|executeWrite|executeDestructive)/i
+const EXTERNAL_WRITE =
+  /(^|_)(create|edit|update|add|transition|send|post|publish|delete|upload|schedule|merge|register|upsert|write|executeWrite|executeDestructive)/i
 
 export function toolKind(name: string | null | undefined): Kind {
   if (!name) return "other"
@@ -61,7 +74,12 @@ const CALL_EVENTS = "'tool.after', 'nudge', 'stuck', 'question.answered'"
 
 // turn: a number, "all" (every turn of the session), or omitted for the latest turn. One journal query.
 export function turnOf(db: Database, session: string, turn?: number | "all"): Turn {
-  const inTurn = (a: string) => (turn === "all" ? "1" : typeof turn === "number" ? `${a}.turn = ?2` : `${a}.turn = (select max(turn) from journal where session_id = ?1)`)
+  const inTurn = (a: string) =>
+    turn === "all"
+      ? "1"
+      : typeof turn === "number"
+        ? `${a}.turn = ?2`
+        : `${a}.turn = (select max(turn) from journal where session_id = ?1)`
   // The left join keeps one row when the turn is empty, so `started` still comes back.
   const sql = `
     select j.seq, j.time, j.event, j.prompt_text, j.data_json,
@@ -107,7 +125,9 @@ export function turnOf(db: Database, session: string, turn?: number | "all"): Tu
     prompt,
     startedAt: rows[0]?.started ?? null,
     calls,
-    edited: [...new Set(calls.filter((c) => c.kind === "edit" && !c.failed && c.path !== undefined).map((c) => c.path!))],
+    edited: [
+      ...new Set(calls.filter((c) => c.kind === "edit" && !c.failed && c.path !== undefined).map((c) => c.path!)),
+    ],
     shell: calls.filter((c) => c.kind === "shell").map((c) => ({ command: c.arg, failed: c.failed })),
     kinds: () => new Set(calls.map((c) => c.kind)),
   }

@@ -6,7 +6,15 @@
 // The destination service renews only current, unexpired, unfrozen destination leases every 5 minutes. Expiry blocks prompts, tools and normal transfer; only the exact expired destination can reclaim its current epoch, rotating it atomically.
 // Recovery is local to each VM ledger: there is no offline global failover or cross-VM lease arbitration, and an unavailable owner VM cannot be reclaimed from another VM.
 import type { Database } from "bun:sqlite"
-import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, timingSafeEqual, verify } from "node:crypto"
+import {
+  createHash,
+  createPublicKey,
+  generateKeyPairSync,
+  randomBytes,
+  sign,
+  timingSafeEqual,
+  verify,
+} from "node:crypto"
 import { resolve } from "node:path"
 import { openLedger } from "./ledger/db.ts"
 import { ulid } from "./ledger/ulid.ts"
@@ -168,7 +176,8 @@ function parseObject(text: string, what: string): Record<string, any> {
 function normalizePayload(raw: unknown): Payload {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("prepare payload must be an object")
   const p = raw as Record<string, any>
-  for (const k of Object.keys(p)) if (!["title", "objective", "steps"].includes(k)) throw new Error(`unexpected payload field: ${k}`)
+  for (const k of Object.keys(p))
+    if (!["title", "objective", "steps"].includes(k)) throw new Error(`unexpected payload field: ${k}`)
   const title = p.title ?? null
   const objective = p.objective ?? null
   if (title !== null && typeof title !== "string") throw new Error("payload title must be a string or null")
@@ -177,7 +186,8 @@ function normalizePayload(raw: unknown): Payload {
   const steps = p.steps.map((s: any) => {
     if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("payload step must be an object")
     if (typeof s.text !== "string") throw new Error("payload step text must be a string")
-    if (s.state !== undefined && s.state !== null && typeof s.state !== "string") throw new Error("payload step state must be a string")
+    if (s.state !== undefined && s.state !== null && typeof s.state !== "string")
+      throw new Error("payload step state must be a string")
     return { text: s.text, state: s.state || "todo" }
   })
   return { title, objective, steps }
@@ -335,9 +345,10 @@ function reserveDestination(db: Database, target: string, id: string): void {
     freeze(db, target, id, "destination")
     return
   }
-  const fr = db.query("select transfer_id, role from transfer_freezes where session_id = ?").get(target) as
-    | { transfer_id: string; role: string }
-    | null
+  const fr = db.query("select transfer_id, role from transfer_freezes where session_id = ?").get(target) as {
+    transfer_id: string
+    role: string
+  } | null
   if (fr?.role === "destination" && fr.transfer_id === id) return
   if (fr) throw new Error("target session is frozen by another transfer")
   throw new Error("target session already exists; stage requires a fresh new-session")
@@ -349,8 +360,10 @@ function prepare(db: Database, source: string, id: string) {
     .transaction(() => {
       requireSourceSession(db, source)
       assertLeaseTransferable(db, source, Date.now())
-      if (db.query("select 1 as x from transfers_source where id = ?").get(id)) throw new Error(`transfer already exists: ${id}`)
-      if (db.query("select 1 as x from transfer_freezes where session_id = ?").get(source)) throw new Error(`session is already frozen: ${source}`)
+      if (db.query("select 1 as x from transfers_source where id = ?").get(id))
+        throw new Error(`transfer already exists: ${id}`)
+      if (db.query("select 1 as x from transfer_freezes where session_id = ?").get(source))
+        throw new Error(`session is already frozen: ${source}`)
       const child = db
         .query(
           `select w.id from workers w
@@ -393,7 +406,8 @@ function prepare(db: Database, source: string, id: string) {
           "select path, workstream_id from worktrees where session_id = ? and state = 'active' and removed_at is null order by created_at desc, id desc",
         )
         .all(source) as { path: string | null; workstream_id: string | null }[]
-      if (ownedWts.length > 1) throw new Error("source session owns multiple active worktrees; resolve them before transfer")
+      if (ownedWts.length > 1)
+        throw new Error("source session owns multiple active worktrees; resolve them before transfer")
       const candidate = ownedWts[0] ?? null
       const related =
         candidate &&
@@ -407,18 +421,39 @@ function prepare(db: Database, source: string, id: string) {
       db.query(
         `insert into transfers_source(id, source_session_id, token, commitment, preimage, payload_json, worktree, verify_key, signing_key, state, created_at)
          values(?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?)`,
-      ).run(id, source, commitment, commitment, preimage, JSON.stringify(payload), worktree, keys.publicKey, keys.privateKey, now)
+      ).run(
+        id,
+        source,
+        commitment,
+        commitment,
+        preimage,
+        JSON.stringify(payload),
+        worktree,
+        keys.publicKey,
+        keys.privateKey,
+        now,
+      )
       freeze(db, source, id, "source")
-      return { version: 1, transferId: id, token: commitment, commitment, verificationKey: keys.publicKey, payload, worktree }
+      return {
+        version: 1,
+        transferId: id,
+        token: commitment,
+        commitment,
+        verificationKey: keys.publicKey,
+        payload,
+        worktree,
+      }
     })
     .immediate()
 }
 
 function stage(db: Database, target: string, id: string, worktreeArg: string, input: string) {
-  if (!target || !id || !worktreeArg) throw new Error("usage: harness transfer stage <new-session> <transfer-id> <worktree>")
-  const existing = db
-    .query("select target_session_id, state from transfers_stage where id = ?")
-    .get(id) as { target_session_id: string; state: string } | null
+  if (!target || !id || !worktreeArg)
+    throw new Error("usage: harness transfer stage <new-session> <transfer-id> <worktree>")
+  const existing = db.query("select target_session_id, state from transfers_stage where id = ?").get(id) as {
+    target_session_id: string
+    state: string
+  } | null
   if (existing) {
     if (existing.target_session_id !== target) reserveDestination(db, target, id)
     throw new Error(`transfer already staged: ${id}`)
@@ -441,11 +476,14 @@ function stage(db: Database, target: string, id: string, worktreeArg: string, in
   } catch {
     throw new Error("prepare verification key is invalid")
   }
-  if (p.worktree !== undefined && p.worktree !== null && typeof p.worktree !== "string") throw new Error("prepare worktree must be a string or null")
+  if (p.worktree !== undefined && p.worktree !== null && typeof p.worktree !== "string")
+    throw new Error("prepare worktree must be a string or null")
   const payload = normalizePayload(p.payload)
 
   const wtAbs = resolve(worktreeArg)
-  const owned = db.query("select session_id from worktrees where path = ?").get(wtAbs) as { session_id: string | null } | null
+  const owned = db.query("select session_id from worktrees where path = ?").get(wtAbs) as {
+    session_id: string | null
+  } | null
   if (owned && owned.session_id && owned.session_id !== target) throw new Error("worktree belongs to another session")
 
   const challenge = randomBytes(32).toString("hex")
@@ -464,7 +502,18 @@ function stage(db: Database, target: string, id: string, worktreeArg: string, in
     db.query(
       `insert into transfers_stage(id, target_session_id, worktree, commitment, payload_json, verify_key, challenge, destination_key, destination_private_key, state, created_at)
        values(?, ?, ?, ?, ?, ?, ?, ?, ?, 'staged', ?)`,
-    ).run(id, target, wtAbs, p.commitment, JSON.stringify(payload), verificationKey, challenge, destination.publicKey, destination.privateKey, now)
+    ).run(
+      id,
+      target,
+      wtAbs,
+      p.commitment,
+      JSON.stringify(payload),
+      verificationKey,
+      challenge,
+      destination.publicKey,
+      destination.privateKey,
+      now,
+    )
   }).immediate()
   return { v: 1, ...base, verificationKey, signature }
 }
@@ -493,13 +542,16 @@ function release(db: Database, source: string, id: string, input: string) {
   return db
     .transaction(() => {
       requireSourceSession(db, source)
-      const row = db.query("select * from transfers_source where id = ? and source_session_id = ?").get(id, source) as SourceRow | null
+      const row = db
+        .query("select * from transfers_source where id = ? and source_session_id = ?")
+        .get(id, source) as SourceRow | null
       if (!row) throw new Error(`transfer not found for source: ${id}`)
       if (row.state === "cancelled") throw new Error("transfer was cancelled before release")
       const stage = verifyStageConfirmation(id, row, input)
       if (row.state === "released") {
         if (!row.confirmation || !row.receipt_json) throw new Error("transfer release confirmation is missing")
-        if (!same(row.confirmation, stage.confirmation)) throw new Error("transfer already released with a different confirmation")
+        if (!same(row.confirmation, stage.confirmation))
+          throw new Error("transfer already released with a different confirmation")
         return JSON.parse(row.receipt_json)
       }
       assertLeaseTransferable(db, source, Date.now())
@@ -531,12 +583,19 @@ function cancel(db: Database, source: string, id: string) {
   return db
     .transaction(() => {
       requireSourceSession(db, source)
-      const row = db.query("select * from transfers_source where id = ? and source_session_id = ?").get(id, source) as SourceRow | null
+      const row = db
+        .query("select * from transfers_source where id = ? and source_session_id = ?")
+        .get(id, source) as SourceRow | null
       if (!row) throw new Error(`transfer not found for source: ${id}`)
       if (row.state === "released") throw new Error("transfer already released; source cannot reopen")
       if (row.state === "cancelled") return { transferId: id, cancelled: true }
-      db.query("update transfers_source set state = 'cancelled', cancelled_at = ? where id = ? and state = 'prepared'").run(Date.now(), id)
-      db.query("delete from transfer_freezes where session_id = ? and transfer_id = ? and role = 'source'").run(source, id)
+      db.query(
+        "update transfers_source set state = 'cancelled', cancelled_at = ? where id = ? and state = 'prepared'",
+      ).run(Date.now(), id)
+      db.query("delete from transfer_freezes where session_id = ? and transfer_id = ? and role = 'source'").run(
+        source,
+        id,
+      )
       return { transferId: id, cancelled: true }
     })
     .immediate()
@@ -555,7 +614,8 @@ function activate(db: Database, target: string, id: string, input: string) {
   if (!same(commitment, row.commitment)) throw new Error("receipt commitment does not match")
   if (!same(commit(id, preimage), row.commitment)) throw new Error("receipt preimage does not match commitment")
   const destinationKey = requireString(receipt.destinationKey, "receipt destination key")
-  if (!same(destinationKey, row.destination_key)) throw new Error("receipt destination key does not match staged identity")
+  if (!same(destinationKey, row.destination_key))
+    throw new Error("receipt destination key does not match staged identity")
   const challenge = requireString(receipt.challenge, "receipt challenge")
   if (!same(challenge, row.challenge)) throw new Error("receipt challenge does not match staged identity")
   const verificationKey = requireString(receipt.verificationKey, "receipt verification key")
@@ -570,15 +630,17 @@ function activate(db: Database, target: string, id: string, input: string) {
   ensureSessionRow(db, target)
   return db
     .transaction(() => {
-      const fr = db.query("select transfer_id, role from transfer_freezes where session_id = ?").get(target) as
-        | { transfer_id: string; role: string }
-        | null
+      const fr = db.query("select transfer_id, role from transfer_freezes where session_id = ?").get(target) as {
+        transfer_id: string
+        role: string
+      } | null
       if (!fr || fr.role !== "destination" || fr.transfer_id !== id) {
         throw new Error("destination freeze is missing or does not match this transfer")
       }
       const now = Date.now()
       const wsId = ulid()
-      const repo = (db.query("select repo from sessions where id = ?").get(target) as { repo: string | null } | null)?.repo ?? null
+      const repo =
+        (db.query("select repo from sessions where id = ?").get(target) as { repo: string | null } | null)?.repo ?? null
       db.query(
         "insert into workstreams(id, owner_session_id, repo, title, objective, state, updated_at) values(?, ?, ?, ?, ?, 'active', ?)",
       ).run(wsId, target, repo, payload.title, payload.objective, now)
@@ -596,7 +658,8 @@ function activate(db: Database, target: string, id: string, input: string) {
         session_id: string | null
       } | null
       if (existingWt) {
-        if (existingWt.session_id && existingWt.session_id !== target) throw new Error("worktree belongs to another session")
+        if (existingWt.session_id && existingWt.session_id !== target)
+          throw new Error("worktree belongs to another session")
         db.query(
           "update worktrees set workstream_id = ?, session_id = ?, state = 'active', removed_at = null, repo = coalesce(repo, ?) where id = ?",
         ).run(wsId, target, repo, existingWt.id)
@@ -606,10 +669,15 @@ function activate(db: Database, target: string, id: string, input: string) {
         ).run(ulid(), wsId, target, repo, row.worktree, now)
       }
       const changed = db
-        .query("update transfers_stage set state = 'activated', activated_at = ?, workstream_id = ? where id = ? and target_session_id = ? and state = 'staged'")
+        .query(
+          "update transfers_stage set state = 'activated', activated_at = ?, workstream_id = ? where id = ? and target_session_id = ? and state = 'staged'",
+        )
         .run(now, wsId, id, target).changes
       if (changed !== 1) throw new Error("transfer activation state changed")
-      db.query("delete from transfer_freezes where session_id = ? and transfer_id = ? and role = 'destination'").run(target, id)
+      db.query("delete from transfer_freezes where session_id = ? and transfer_id = ? and role = 'destination'").run(
+        target,
+        id,
+      )
       const epoch = randomBytes(16).toString("hex")
       db.query(
         `insert into transfer_leases(session_id, transfer_id, epoch, state, expires_at, created_at, renewed_at, reclaimed_at)
@@ -624,7 +692,8 @@ function activate(db: Database, target: string, id: string, input: string) {
 }
 
 function checkArg(a: string, max = 512): void {
-  if (typeof a !== "string" || !a || a.length > max || a.includes("\0") || /[\r\n]/.test(a)) throw new Error("invalid transfer argument")
+  if (typeof a !== "string" || !a || a.length > max || a.includes("\0") || /[\r\n]/.test(a))
+    throw new Error("invalid transfer argument")
 }
 
 function requireArgs(rest: string[], count: number, usage: string): void {

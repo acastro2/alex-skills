@@ -84,18 +84,18 @@ export function worktreeNew(
     let wsId = a.workstreamId
     if (!wsId) {
       wsId = ulid()
-      db.query("insert into workstreams(id, owner_session_id, repo, title, state, updated_at) values(?, ?, ?, ?, 'active', ?)").run(
-        wsId,
-        a.session,
-        main,
-        a.name,
-        now,
-      )
+      db.query(
+        "insert into workstreams(id, owner_session_id, repo, title, state, updated_at) values(?, ?, ?, ?, 'active', ?)",
+      ).run(wsId, a.session, main, a.name, now)
     }
     db.query(
       "insert into worktrees(id, workstream_id, session_id, repo, path, branch, state, sync_state, created_at) values(?, ?, ?, ?, ?, ?, 'active', null, ?)",
     ).run(id, wsId, a.session, main, path, a.name, now)
-    append(db, { session_id: a.session, event: "worktree.created", data: { id, path, branch: a.name, workstream_id: wsId, repo: main } })
+    append(db, {
+      session_id: a.session,
+      event: "worktree.created",
+      data: { id, path, branch: a.name, workstream_id: wsId, repo: main },
+    })
   }).immediate()
   writeLive(db, main)
   return { id, path, branch: a.name }
@@ -154,9 +154,12 @@ export function land(
     if (w.workstream_id) {
       // shortcut: a step has no worktree link in the schema, so the first open step of the workstream is the one that landed.
       const step = db
-        .query("select id from workstream_steps where workstream_id = ? and coalesce(state, '') != 'done' order by position, id limit 1")
+        .query(
+          "select id from workstream_steps where workstream_id = ? and coalesce(state, '') != 'done' order by position, id limit 1",
+        )
         .get(w.workstream_id) as { id: string } | null
-      if (step) db.query("update workstream_steps set state = 'done', done_at = ? where id = ?").run(Date.now(), step.id)
+      if (step)
+        db.query("update workstream_steps set state = 'done', done_at = ? where id = ?").run(Date.now(), step.id)
       db.query("update workstreams set updated_at = ? where id = ?").run(Date.now(), w.workstream_id)
     }
     log("worktree.landed", { branch: w.branch })
@@ -175,7 +178,9 @@ export function land(
       log("landing.held", { reason: dirty.ok ? "worktree has uncommitted changes" : dirty.err })
     } else {
       const ign = git(["status", "--porcelain", "--ignored"], w.path)
-      const secret = ign.ok ? ign.out.split("\n").find((l) => l.startsWith("!! ") && !l.trimEnd().endsWith("/")) : undefined
+      const secret = ign.ok
+        ? ign.out.split("\n").find((l) => l.startsWith("!! ") && !l.trimEnd().endsWith("/"))
+        : undefined
       if (!ign.ok || secret) {
         log("landing.held", { reason: ign.ok ? `worktree has ignored file: ${secret!.slice(3)}` : ign.err })
       } else {
@@ -193,7 +198,11 @@ export function land(
       }
     }
   }
-  db.query("update worktrees set state = ?, removed_at = ? where id = ?").run(state, state === "removed" ? Date.now() : null, w.id)
+  db.query("update worktrees set state = ?, removed_at = ? where id = ?").run(
+    state,
+    state === "removed" ? Date.now() : null,
+    w.id,
+  )
   log(state === "removed" ? "worktree.removed" : "worktree.held", { path: w.path })
   writeLive(db, main)
   return { state, ...(ffSkipped ? { ffSkipped } : {}), ...(branchKept ? { branchKept } : {}) }
@@ -211,7 +220,8 @@ function fastForwardMain(db: Database, git: Git, main: string, skip: (reason: st
   const head = git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], main)
   if (!head.ok) return bail("origin/HEAD is not set")
   const cur = git(["symbolic-ref", "--short", "HEAD"], main)
-  if (!cur.ok || `origin/${cur.out}` !== head.out) return bail(`main checkout is not on ${head.out.replace("origin/", "")}`)
+  if (!cur.ok || `origin/${cur.out}` !== head.out)
+    return bail(`main checkout is not on ${head.out.replace("origin/", "")}`)
 
   const now = Date.now()
   const fetchKey = `land_fetch:${main}`
@@ -247,62 +257,89 @@ function cleanObjective(o: string | undefined): string | undefined {
 export function workstreamUpdate(db: Database, a: WorkstreamUpdate) {
   const objective = cleanObjective(a.objective)
   const nonGoals = a.nonGoals === undefined ? undefined : a.nonGoals.trim() || null
-  const id = db.transaction(() => {
-    touch(db, a.session)
-    const now = Date.now()
-    let ws = a.workstreamId
-    if (ws) {
-      const row = db.query("select owner_session_id from workstreams where id = ?").get(ws) as { owner_session_id: string | null } | null
-      if (!row) throw new Error(`unknown workstream: ${ws}`)
-      if (row.owner_session_id !== a.session) throw new Error(`workstream ${ws} belongs to session ${row.owner_session_id}, not ${a.session}`)
-    } else {
-      const mine = db
-        .query("select id from workstreams where owner_session_id = ? and coalesce(state, '') != 'done' order by updated_at desc, id desc limit 1")
-        .get(a.session) as { id: string } | null
-      if (mine) ws = mine.id
-      else {
-        const repo = (
-          db.query("select repo from worktrees where session_id = ? and repo is not null order by created_at desc limit 1").get(a.session) ??
-          db.query("select repo from sessions where id = ?").get(a.session)
-        ) as { repo: string | null } | null
-        ws = ulid()
-        db.query("insert into workstreams(id, owner_session_id, repo, title, state, updated_at) values(?, ?, ?, ?, 'active', ?)").run(
-          ws,
-          a.session,
-          repo?.repo ?? null,
-          a.title ?? "untitled",
-          now,
+  const id = db
+    .transaction(() => {
+      touch(db, a.session)
+      const now = Date.now()
+      let ws = a.workstreamId
+      if (ws) {
+        const row = db.query("select owner_session_id from workstreams where id = ?").get(ws) as {
+          owner_session_id: string | null
+        } | null
+        if (!row) throw new Error(`unknown workstream: ${ws}`)
+        if (row.owner_session_id !== a.session)
+          throw new Error(`workstream ${ws} belongs to session ${row.owner_session_id}, not ${a.session}`)
+      } else {
+        const mine = db
+          .query(
+            "select id from workstreams where owner_session_id = ? and coalesce(state, '') != 'done' order by updated_at desc, id desc limit 1",
+          )
+          .get(a.session) as { id: string } | null
+        if (mine) ws = mine.id
+        else {
+          const repo = (db
+            .query(
+              "select repo from worktrees where session_id = ? and repo is not null order by created_at desc limit 1",
+            )
+            .get(a.session) ?? db.query("select repo from sessions where id = ?").get(a.session)) as {
+            repo: string | null
+          } | null
+          ws = ulid()
+          db.query(
+            "insert into workstreams(id, owner_session_id, repo, title, state, updated_at) values(?, ?, ?, ?, 'active', ?)",
+          ).run(ws, a.session, repo?.repo ?? null, a.title ?? "untitled", now)
+        }
+      }
+      if (a.title !== undefined) db.query("update workstreams set title = ? where id = ?").run(a.title, ws)
+      if (objective !== undefined) db.query("update workstreams set objective = ? where id = ?").run(objective, ws)
+      if (nonGoals !== undefined) db.query("update workstreams set non_goals = ? where id = ?").run(nonGoals, ws)
+      if (a.state !== undefined) db.query("update workstreams set state = ? where id = ?").run(a.state, ws)
+
+      const own = new Set(
+        (db.query("select id from workstream_steps where workstream_id = ?").all(ws) as { id: string }[]).map(
+          (r) => r.id,
+        ),
+      )
+      const check = (ids: string[]) => {
+        for (const s of ids) if (!own.has(s)) throw new Error(`step ${s} is not in workstream ${ws}`)
+      }
+      for (const text of a.steps?.add ?? []) {
+        const next = (
+          db
+            .query("select coalesce(max(position), 0) + 1 as p from workstream_steps where workstream_id = ?")
+            .get(ws) as { p: number }
+        ).p
+        const sid = ulid()
+        db.query(
+          "insert into workstream_steps(id, workstream_id, position, text, state) values(?, ?, ?, ?, 'todo')",
+        ).run(sid, ws, next, text)
+        own.add(sid)
+      }
+      check(a.steps?.done ?? [])
+      for (const s of a.steps?.done ?? [])
+        db.query("update workstream_steps set state = 'done', done_at = ? where id = ?").run(now, s)
+      if (a.steps?.reorder) {
+        check(a.steps.reorder)
+        const rest = (
+          db.query("select id from workstream_steps where workstream_id = ? order by position, id").all(ws) as {
+            id: string
+          }[]
+        )
+          .map((r) => r.id)
+          .filter((s) => !a.steps!.reorder!.includes(s))
+        ;[...new Set(a.steps.reorder), ...rest].forEach((s, i) =>
+          db.query("update workstream_steps set position = ? where id = ?").run(i + 1, s),
         )
       }
-    }
-    if (a.title !== undefined) db.query("update workstreams set title = ? where id = ?").run(a.title, ws)
-    if (objective !== undefined) db.query("update workstreams set objective = ? where id = ?").run(objective, ws)
-    if (nonGoals !== undefined) db.query("update workstreams set non_goals = ? where id = ?").run(nonGoals, ws)
-    if (a.state !== undefined) db.query("update workstreams set state = ? where id = ?").run(a.state, ws)
-
-    const own = new Set((db.query("select id from workstream_steps where workstream_id = ?").all(ws) as { id: string }[]).map((r) => r.id))
-    const check = (ids: string[]) => {
-      for (const s of ids) if (!own.has(s)) throw new Error(`step ${s} is not in workstream ${ws}`)
-    }
-    for (const text of a.steps?.add ?? []) {
-      const next = (db.query("select coalesce(max(position), 0) + 1 as p from workstream_steps where workstream_id = ?").get(ws) as { p: number }).p
-      const sid = ulid()
-      db.query("insert into workstream_steps(id, workstream_id, position, text, state) values(?, ?, ?, ?, 'todo')").run(sid, ws, next, text)
-      own.add(sid)
-    }
-    check(a.steps?.done ?? [])
-    for (const s of a.steps?.done ?? []) db.query("update workstream_steps set state = 'done', done_at = ? where id = ?").run(now, s)
-    if (a.steps?.reorder) {
-      check(a.steps.reorder)
-      const rest = (db.query("select id from workstream_steps where workstream_id = ? order by position, id").all(ws) as { id: string }[])
-        .map((r) => r.id)
-        .filter((s) => !a.steps!.reorder!.includes(s))
-      ;[...new Set(a.steps.reorder), ...rest].forEach((s, i) => db.query("update workstream_steps set position = ? where id = ?").run(i + 1, s))
-    }
-    db.query("update workstreams set updated_at = ? where id = ?").run(now, ws)
-    append(db, { session_id: a.session, event: "workstream.updated", data: { workstream_id: ws, title: a.title, objective, nonGoals, state: a.state, steps: a.steps } })
-    return ws!
-  }).immediate()
+      db.query("update workstreams set updated_at = ? where id = ?").run(now, ws)
+      append(db, {
+        session_id: a.session,
+        event: "workstream.updated",
+        data: { workstream_id: ws, title: a.title, objective, nonGoals, state: a.state, steps: a.steps },
+      })
+      return ws!
+    })
+    .immediate()
 
   const row = db.query("select id, title, objective, non_goals, state, repo from workstreams where id = ?").get(id) as {
     id: string
@@ -313,7 +350,9 @@ export function workstreamUpdate(db: Database, a: WorkstreamUpdate) {
     repo: string | null
   }
   if (row.repo) writeLive(db, row.repo)
-  const steps = db.query("select id, position, text, state from workstream_steps where workstream_id = ? order by position, id").all(id)
+  const steps = db
+    .query("select id, position, text, state from workstream_steps where workstream_id = ? order by position, id")
+    .all(id)
   return { id: row.id, title: row.title, objective: row.objective, nonGoals: row.non_goals, state: row.state, steps }
 }
 
@@ -321,7 +360,9 @@ export function closeSessionWorkstreams(db: Database, session: string): string[]
   const { ids, repos } = db
     .transaction(() => {
       const rows = db
-        .query("select id, repo from workstreams where owner_session_id = ? and coalesce(state, '') != 'done' order by updated_at, id")
+        .query(
+          "select id, repo from workstreams where owner_session_id = ? and coalesce(state, '') != 'done' order by updated_at, id",
+        )
         .all(session) as { id: string; repo: string | null }[]
       if (!rows.length) return { ids: [] as string[], repos: new Set<string>() }
       touch(db, session)
@@ -352,29 +393,46 @@ export function keepProcess(
     .transaction(() => {
       touch(db, a.session)
       const keep = a.keep ? 1 : 0
-      const row = db.query("select id from processes where session_id = ? and pid = ? and ended_at is null order by id desc limit 1").get(a.session, a.pid) as {
+      const row = db
+        .query(
+          "select id from processes where session_id = ? and pid = ? and ended_at is null order by id desc limit 1",
+        )
+        .get(a.session, a.pid) as {
         id: number
       } | null
       let id: number
       if (row) {
         id = row.id
-        db.query("update processes set keep = ?, command = coalesce(?, command), port = coalesce(?, port) where id = ?").run(
-          keep,
-          a.command ?? null,
-          a.port ?? null,
-          id,
-        )
+        db.query(
+          "update processes set keep = ?, command = coalesce(?, command), port = coalesce(?, port) where id = ?",
+        ).run(keep, a.command ?? null, a.port ?? null, id)
       } else {
         // Record the live identity, so session.end and the janitor check pid reuse strictly (FMEA K1), not by a loose command match.
         const cur = procInfo(a.pid)
         id = Number(
           db
             .query("insert into processes(session_id, pid, command, port, keep, started_at) values(?, ?, ?, ?, ?, ?)")
-            .run(a.session, a.pid, a.command ?? cur?.cmd.slice(0, 300) ?? null, a.port ?? null, keep, cur?.startMs ?? Date.now()).lastInsertRowid,
+            .run(
+              a.session,
+              a.pid,
+              a.command ?? cur?.cmd.slice(0, 300) ?? null,
+              a.port ?? null,
+              keep,
+              cur?.startMs ?? Date.now(),
+            ).lastInsertRowid,
         )
-        if (cur) append(db, { session_id: a.session, event: "process.registered", data: { pid: a.pid, port: a.port ?? null, cmdHash: hash(cur.cmd), startMs: cur.startMs } })
+        if (cur)
+          append(db, {
+            session_id: a.session,
+            event: "process.registered",
+            data: { pid: a.pid, port: a.port ?? null, cmdHash: hash(cur.cmd), startMs: cur.startMs },
+          })
       }
-      append(db, { session_id: a.session, event: "process.keep", data: { pid: a.pid, keep: a.keep, command: a.command, port: a.port } })
+      append(db, {
+        session_id: a.session,
+        event: "process.keep",
+        data: { pid: a.pid, keep: a.keep, command: a.command, port: a.port },
+      })
       return { id, keep: a.keep }
     })
     .immediate()

@@ -206,7 +206,10 @@ export function builtinJobs(db: Database): JobDef[] {
 
 // The MCP tool reads the table directly: the running `harness serve` owns the schedule and the run state.
 export function status(db: Database): Omit<JobStatus, "running">[] {
-  return db.query("select name, schedule, last_run_at, last_result from jobs order by name").all() as Omit<JobStatus, "running">[]
+  return db.query("select name, schedule, last_run_at, last_result from jobs order by name").all() as Omit<
+    JobStatus,
+    "running"
+  >[]
 }
 
 // The agent cannot run a job itself. It journals a request, and `harness serve` picks it up (startJobs polls).
@@ -247,8 +250,19 @@ export function startJobs(
       running.delete(name)
     }
     try {
-      const seq = append(db, { session_id: null, event: "job.run", outcome: result.startsWith("error") ? "error" : "ok", reason: result, data: { job: name } })
-      db.query("update jobs set last_run_at = ?, last_result = ?, last_seq = ? where name = ?").run(Date.now(), result, seq, name)
+      const seq = append(db, {
+        session_id: null,
+        event: "job.run",
+        outcome: result.startsWith("error") ? "error" : "ok",
+        reason: result,
+        data: { job: name },
+      })
+      db.query("update jobs set last_run_at = ?, last_result = ?, last_seq = ? where name = ?").run(
+        Date.now(),
+        result,
+        seq,
+        name,
+      )
     } catch {
       // a locked or closed ledger must not reject or leak running state
     }

@@ -4,7 +4,17 @@ import { append } from "../ledger/journal.ts"
 import { mode } from "../ledger/registry.ts"
 import { ulid } from "../ledger/ulid.ts"
 import { capSessions } from "../policies/cgroup.ts"
-import { ABORT_AFTER_MS, MAX_NUDGES, THROTTLE_MS, abortOpenCodeWorker, escalatedText, recordStale, staleNudges, staleText, staleWorkers } from "../policies/staleworker.ts"
+import {
+  ABORT_AFTER_MS,
+  MAX_NUDGES,
+  THROTTLE_MS,
+  abortOpenCodeWorker,
+  escalatedText,
+  recordStale,
+  staleNudges,
+  staleText,
+  staleWorkers,
+} from "../policies/staleworker.ts"
 import { land, spawnGit } from "../worktree/lifecycle.ts"
 import { deliver as realDeliver, run, type Deliver, type Runner } from "./deliver.ts"
 
@@ -16,14 +26,9 @@ export function addWatch(
 ): string {
   const id = ulid()
   const now = w.now ?? Date.now()
-  db.query("insert into watches(id, session_id, worker_id, kind, target, last_state, polled_at, expires_at) values(?, ?, ?, ?, ?, null, null, ?)").run(
-    id,
-    w.session,
-    w.worker_id ?? null,
-    w.kind,
-    w.target,
-    now + WATCH_TTL_MS,
-  )
+  db.query(
+    "insert into watches(id, session_id, worker_id, kind, target, last_state, polled_at, expires_at) values(?, ?, ?, ?, ?, null, null, ?)",
+  ).run(id, w.session, w.worker_id ?? null, w.kind, w.target, now + WATCH_TTL_MS)
   return id
 }
 
@@ -62,11 +67,7 @@ const CTRL_MULTILINE = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2
 export function sanitizeUntrusted(text: string, multiline = false): string {
   const noAnsi = text.replace(ANSI_RE, "")
   if (!multiline) return noAnsi.replace(CTRL_INLINE, " ").replace(/`{3,}/g, "'''").trim()
-  return noAnsi
-    .replace(/\r\n?/g, "\n")
-    .replace(CTRL_MULTILINE, "")
-    .replace(/`{3,}/g, "'''")
-    .trim()
+  return noAnsi.replace(/\r\n?/g, "\n").replace(CTRL_MULTILINE, "").replace(/`{3,}/g, "'''").trim()
 }
 
 export function frameUntrusted(label: string, body: string): string {
@@ -106,7 +107,10 @@ async function prMessages(
     })
   }
   if (cur.mergeable === "CONFLICTING" && prev.mergeable !== "CONFLICTING") {
-    out.push({ kind: "pr.conflict", text: `PR #${n} has a conflict with its base. Rebase and re-run the acceptance commands.` })
+    out.push({
+      kind: "pr.conflict",
+      text: `PR #${n} has a conflict with its base. Rebase and re-run the acceptance commands.`,
+    })
   }
   return out
 }
@@ -117,7 +121,10 @@ function sessionTool(db: Database, id: string): "claude" | "opencode" {
 }
 
 function parseRepoSlug(remoteUrl: string): string | null {
-  const s = remoteUrl.trim().replace(/\/+$/, "").replace(/\.git$/i, "")
+  const s = remoteUrl
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\.git$/i, "")
   const m = /^(?:(?:https?|ssh|git):\/\/[^/]+\/|[^@:/\s]+@[^:/\s]+:)([\w.-]+\/[\w.-]+)$/i.exec(s)
   return m ? m[1]!.toLowerCase() : null
 }
@@ -127,7 +134,9 @@ function parseRepoSlug(remoteUrl: string): string | null {
 function landMerged(db: Database, repo: string, branch: string, sha: string): void {
   try {
     const want = repo.trim().toLowerCase()
-    const rows = db.query("select id, repo, session_id from worktrees where state = 'active' and branch = ?").all(branch) as {
+    const rows = db
+      .query("select id, repo, session_id from worktrees where state = 'active' and branch = ?")
+      .all(branch) as {
       id: string
       repo: string
       session_id: string | null
@@ -155,9 +164,25 @@ async function pollPrs(db: Database, gh: Runner, send: Deliver, now: number): Pr
     const m = /^(.+)#(\d+)$/.exec(w.target)
     if (!m) continue
     const [, repo, n] = m as unknown as [string, string, string]
-    const r = await gh(["gh", "pr", "view", n, "--repo", repo, "--json", "state,reviewDecision,mergeable,statusCheckRollup,headRefOid,headRefName"])
+    const r = await gh([
+      "gh",
+      "pr",
+      "view",
+      n,
+      "--repo",
+      repo,
+      "--json",
+      "state,reviewDecision,mergeable,statusCheckRollup,headRefOid,headRefName",
+    ])
     if (r.code !== 0) continue
-    const j = JSON.parse(r.stdout) as { state: string; reviewDecision?: string; mergeable?: string; statusCheckRollup?: Check[]; headRefOid?: string; headRefName?: string }
+    const j = JSON.parse(r.stdout) as {
+      state: string
+      reviewDecision?: string
+      mergeable?: string
+      statusCheckRollup?: Check[]
+      headRefOid?: string
+      headRefName?: string
+    }
     const checks = failedChecks(j.statusCheckRollup)
     const cur: PrState = {
       state: j.state,
@@ -167,7 +192,8 @@ async function pollPrs(db: Database, gh: Runner, send: Deliver, now: number): Pr
       head: j.headRefOid ?? "",
     }
     if (cur.state !== "OPEN") cur.done = true
-    if (cur.state === "MERGED" && prev.state !== "MERGED" && j.headRefName) landMerged(db, repo, j.headRefName, cur.head)
+    if (cur.state === "MERGED" && prev.state !== "MERGED" && j.headRefName)
+      landMerged(db, repo, j.headRefName, cur.head)
     let next: string | null = null
     if (cur.state === "MERGED" && w.session_id) {
       const step = db
@@ -211,8 +237,13 @@ async function staleWorkerWake(db: Database, send: Deliver, runCmd: Runner, now:
   for (const w of staleWorkers(db, now)) {
     if (w.parentEnded) {
       if (w.tool !== "opencode" || m === "advise" || now - w.idleSince < ABORT_AFTER_MS) continue
-      const tries = db.query("select outcome, time from journal where event = 'worker.aborted' and json_extract(data_json, '$.worker_id') = ?").all(w.id) as { outcome: string; time: number }[]
-      if (tries.some((t) => t.outcome === "ok") || tries.length >= 3 || tries.some((t) => t.time > now - THROTTLE_MS)) continue
+      const tries = db
+        .query(
+          "select outcome, time from journal where event = 'worker.aborted' and json_extract(data_json, '$.worker_id') = ?",
+        )
+        .all(w.id) as { outcome: string; time: number }[]
+      if (tries.some((t) => t.outcome === "ok") || tries.length >= 3 || tries.some((t) => t.time > now - THROTTLE_MS))
+        continue
       await abortOpenCodeWorker(db, w, runCmd, now)
       continue
     }
@@ -224,7 +255,12 @@ async function staleWorkerWake(db: Database, send: Deliver, runCmd: Runner, now:
         continue
       }
       const stopped = w.tool === "opencode" ? await abortOpenCodeWorker(db, w, runCmd, now) : false
-      const r = await send({ session: w.parent, tool: sessionTool(db, w.parent), kind: "worker.stale", text: escalatedText(w, stopped) })
+      const r = await send({
+        session: w.parent,
+        tool: sessionTool(db, w.parent),
+        kind: "worker.stale",
+        text: escalatedText(w, stopped),
+      })
       recordStale(db, w, now, r.ok ? "escalated" : "failed", "waker", undefined, r.ok ? { escalated: true } : undefined)
       continue
     }
@@ -232,7 +268,12 @@ async function staleWorkerWake(db: Database, send: Deliver, runCmd: Runner, now:
       recordStale(db, w, now, "advise", "waker")
       continue
     }
-    const r = await send({ session: w.parent, tool: sessionTool(db, w.parent), kind: "worker.stale", text: staleText(w) })
+    const r = await send({
+      session: w.parent,
+      tool: sessionTool(db, w.parent),
+      kind: "worker.stale",
+      text: staleText(w),
+    })
     recordStale(db, w, now, r.ok ? "delivered" : "failed", "waker")
   }
 }

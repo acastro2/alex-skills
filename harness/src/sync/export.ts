@@ -88,10 +88,7 @@ export async function exportAll(
       const body = await get(q)
       if (!Array.isArray(body.rows)) throw new Error("export server returned an invalid journal page")
       const rows = body.rows as Array<Record<string, any>>
-      const err = checkChain(
-        prev,
-        rows as Array<{ local_seq: number; prev_hash: string; row_hash: string }>,
-      )
+      const err = checkChain(prev, rows as Array<{ local_seq: number; prev_hash: string; row_hash: string }>)
       if (err) throw new Error(`stream ${stream.stream_id}: ${err}`)
       for (const row of rows) {
         lines.push(JSON.stringify({ kind: "journal", ...row }))

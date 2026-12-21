@@ -98,8 +98,48 @@ const GIT_GLOBAL_VAL = new Set([
   "--exec-path",
 ])
 
-const CURL_VAL_SHORT = new Set(["o", "H", "d", "X", "u", "A", "e", "F", "T", "b", "c", "w", "m", "x", "K", "E", "r", "Y", "y", "z"])
-const CURL_BOOL_SHORT = new Set(["s", "S", "f", "L", "i", "I", "k", "v", "O", "4", "6", "g", "n", "N", "q", "G", "J", "l"])
+const CURL_VAL_SHORT = new Set([
+  "o",
+  "H",
+  "d",
+  "X",
+  "u",
+  "A",
+  "e",
+  "F",
+  "T",
+  "b",
+  "c",
+  "w",
+  "m",
+  "x",
+  "K",
+  "E",
+  "r",
+  "Y",
+  "y",
+  "z",
+])
+const CURL_BOOL_SHORT = new Set([
+  "s",
+  "S",
+  "f",
+  "L",
+  "i",
+  "I",
+  "k",
+  "v",
+  "O",
+  "4",
+  "6",
+  "g",
+  "n",
+  "N",
+  "q",
+  "G",
+  "J",
+  "l",
+])
 const CURL_VAL_LONG = new Set([
   "--output",
   "--output-dir",
@@ -171,10 +211,16 @@ function sleepSeconds(args: string[]): number | null {
 
 function isBoundedCursorBgLauncher(line: string): boolean {
   const trimmed = line.trim()
-  if (!trimmed.startsWith("cursor_job='") || !/\nprintf '\\n__CURSOR_BACKGROUND_SHELL__%s:%s:%s\\n' [^\n]+$/.test(trimmed)) {
+  if (
+    !trimmed.startsWith("cursor_job='") ||
+    !/\nprintf '\\n__CURSOR_BACKGROUND_SHELL__%s:%s:%s\\n' [^\n]+$/.test(trimmed)
+  ) {
     return false
   }
-  const stripped = trimmed.replace(/cat >"\$cursor_job\/command\.sh" <<'(CURSOR_COMMAND_[0-9a-f]+)'[^\n]*\n[\s\S]*?\n\1(?:\n|$)/, "")
+  const stripped = trimmed.replace(
+    /cat >"\$cursor_job\/command\.sh" <<'(CURSOR_COMMAND_[0-9a-f]+)'[^\n]*\n[\s\S]*?\n\1(?:\n|$)/,
+    "",
+  )
   if (stripped === trimmed) return false
   const hasLauncher =
     stripped.includes('nohup "$cursor_runner" "$cursor_job/runner.sh"') ||
@@ -288,7 +334,10 @@ function ghApiPollPath(args: string[]): string | null {
   }
   const isGet = method ? method === "GET" : !hasBody
   if (!isGet || !endpoint) return null
-  const path = endpoint.split("?", 1)[0]!.replace(/^https?:\/\/[^/]+/i, "").replace(/^\/+/, "")
+  const path = endpoint
+    .split("?", 1)[0]!
+    .replace(/^https?:\/\/[^/]+/i, "")
+    .replace(/^\/+/, "")
   return GH_API_POLL_PATH.test(path) ? path : null
 }
 
@@ -468,7 +517,7 @@ function splitSegments(line: string): string[][] {
     pendingHeredocs = []
     return j
   }
-  for (let i = 0; i < n; ) {
+  for (let i = 0; i < n;) {
     const c = line[i]!
     if (c === "\\") {
       if (line[i + 1] === "\n") i += 2

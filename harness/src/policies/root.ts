@@ -60,7 +60,10 @@ export function isWorker(db: Database, ev: RootSubject): boolean {
 
 // Parent session of a worker/subagent, or null for a root session.
 // Claude subagents share their parent's session id and carry agentId.
-export function parentSessionOf(db: Database, ev: Pick<HarnessEvent, "session" | "parentSession" | "agentId">): string | null {
+export function parentSessionOf(
+  db: Database,
+  ev: Pick<HarnessEvent, "session" | "parentSession" | "agentId">,
+): string | null {
   if (ev.agentId) return ev.session || null
   if (ev.parentSession) return ev.parentSession
   if (!ev.session) return null

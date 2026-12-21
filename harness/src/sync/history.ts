@@ -45,8 +45,10 @@ export function parseHistoryArgs(args: string[]): HistoryOptions {
       const n = Number(raw)
       if (n < 1 || n > 200) throw new Error("harness history: --limit must be a whole number from 1 to 200")
       opts.limit = n
-    } else if (a === "--machine" || a.startsWith("--machine=")) opts.machine_id = a === "--machine" ? val() : a.slice("--machine=".length)
-    else if (a === "--event" || a.startsWith("--event=")) opts.event = a === "--event" ? val() : a.slice("--event=".length)
+    } else if (a === "--machine" || a.startsWith("--machine="))
+      opts.machine_id = a === "--machine" ? val() : a.slice("--machine=".length)
+    else if (a === "--event" || a.startsWith("--event="))
+      opts.event = a === "--event" ? val() : a.slice("--event=".length)
     else if (a === "--before" || a.startsWith("--before=")) {
       const raw = a === "--before" ? val() : a.slice("--before=".length)
       if (!/^\d+$/.test(raw)) throw new Error("harness history: --before must be a Unix ms timestamp")
@@ -54,7 +56,8 @@ export function parseHistoryArgs(args: string[]): HistoryOptions {
     } else if (a === "--json") opts.json = true
     else throw new Error(`harness history: unknown argument: ${a}`)
   }
-  if (opts.machine_id !== undefined && !opts.machine_id.trim()) throw new Error("harness history: --machine must not be empty")
+  if (opts.machine_id !== undefined && !opts.machine_id.trim())
+    throw new Error("harness history: --machine must not be empty")
   if (opts.event !== undefined && !opts.event.trim()) throw new Error("harness history: --event must not be empty")
   return opts
 }
@@ -86,7 +89,8 @@ export async function fetchHistory(
     const msg = body && typeof body.error === "string" ? body.error : text.slice(0, 300)
     throw new Error(msg || `history failed with HTTP ${res.status}`)
   }
-  if (!body || body.ok !== true || !Array.isArray(body.rows)) throw new Error("history server returned an invalid response")
+  if (!body || body.ok !== true || !Array.isArray(body.rows))
+    throw new Error("history server returned an invalid response")
   return { ok: true, rows: body.rows as HistoryRow[], next_before: body.next_before ?? null }
 }
 

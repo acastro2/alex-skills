@@ -133,7 +133,11 @@ export interface OfficeState {
 type Session = LedgerSnapshot["sessions"][number]
 
 // Ids from the ledger share their first characters (a time prefix), so the tail tells them apart.
-const slug = (id: string) => id.replace(/[^a-z0-9]/gi, "").slice(-5).toLowerCase() || "-----"
+const slug = (id: string) =>
+  id
+    .replace(/[^a-z0-9]/gi, "")
+    .slice(-5)
+    .toLowerCase() || "-----"
 
 /** Ticker speed, 0..1, on a log scale of rows per minute (O14). 1000 rows a minute is full speed. */
 export function tickerSpeed(rate: number): number {
@@ -157,7 +161,8 @@ function rank(s: Session): number {
   return 1
 }
 
-const byPriority = (a: Session, b: Session) => rank(b) - rank(a) || a.last_activity - b.last_activity || a.started_at - b.started_at || a.id.localeCompare(b.id)
+const byPriority = (a: Session, b: Session) =>
+  rank(b) - rank(a) || a.last_activity - b.last_activity || a.started_at - b.started_at || a.id.localeCompare(b.id)
 
 function deskLabel(s: Session, slot: number, side: boolean, parent: string | null): string {
   const where = side ? `Side desk ${slot + 1}, worker of ${parent ? slug(parent) : "no session"}` : `Desk ${slot + 1}`
@@ -267,7 +272,13 @@ function assign(snap: LedgerSnapshot, prev?: OfficeState): Seats & { racked: str
   // A worker whose parent was racked or evicted above may still be unseated: give it a second look.
   for (const id of [...racked]) {
     const s = byId.get(id)
-    if (s && !seated().has(id) && s.parent_session_id && main.includes(s.parent_session_id) && side[main.indexOf(s.parent_session_id)] === null) {
+    if (
+      s &&
+      !seated().has(id) &&
+      s.parent_session_id &&
+      main.includes(s.parent_session_id) &&
+      side[main.indexOf(s.parent_session_id)] === null
+    ) {
       racked.delete(id)
       place(s)
     }
@@ -275,13 +286,17 @@ function assign(snap: LedgerSnapshot, prev?: OfficeState): Seats & { racked: str
   for (const s of eligible) if (!seated().has(s.id)) racked.add(s.id)
   for (const id of seated()) racked.delete(id)
 
-  const rackedList = [...racked].map((id) => byId.get(id)!).sort(byPriority).map((s) => s.id)
+  const rackedList = [...racked]
+    .map((id) => byId.get(id)!)
+    .sort(byPriority)
+    .map((s) => s.id)
   return { main, side, racked: rackedList }
 }
 
 function pickAccent(snap: LedgerSnapshot): Accent | null {
   const live = snap.sessions.filter((s) => s.ended_at === null)
-  const oldest = (list: Session[]) => [...list].sort((a, b) => a.last_activity - b.last_activity || a.id.localeCompare(b.id))[0]
+  const oldest = (list: Session[]) =>
+    [...list].sort((a, b) => a.last_activity - b.last_activity || a.id.localeCompare(b.id))[0]
   const question = oldest(live.filter((s) => s.waitingQuestion))
   if (question) return { kind: "question", id: question.id }
   const stuck = oldest(live.filter((s) => s.stuck))
@@ -291,7 +306,11 @@ function pickAccent(snap: LedgerSnapshot): Accent | null {
   return null
 }
 
-function drawers(snap: LedgerSnapshot, accent: Accent | null, prev?: OfficeState): { list: (DrawerState | null)[]; overflow: number } {
+function drawers(
+  snap: LedgerSnapshot,
+  accent: Accent | null,
+  prev?: OfficeState,
+): { list: (DrawerState | null)[]; overflow: number } {
   const slots: (string | null)[] = Array(MAX_DRAWERS).fill(null)
   const byId = new Map(snap.worktrees.map((w) => [w.id, w]))
   prev?.drawers.forEach((d, slot) => {
@@ -299,8 +318,11 @@ function drawers(snap: LedgerSnapshot, accent: Accent | null, prev?: OfficeState
     // A removed worktree keeps its slot for one snapshot, so the drawer slides shut. After that it frees.
     if (d && w && (w.state !== "removed" || !d.removed)) slots[slot] = d.id
   })
-  const rank = (w: LedgerSnapshot["worktrees"][number]) => (w.sync_state === "conflict" ? 0 : w.state === "active" ? 1 : 2)
-  const waiting = snap.worktrees.filter((w) => w.state !== "removed" && !slots.includes(w.id)).sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id))
+  const rank = (w: LedgerSnapshot["worktrees"][number]) =>
+    w.sync_state === "conflict" ? 0 : w.state === "active" ? 1 : 2
+  const waiting = snap.worktrees
+    .filter((w) => w.state !== "removed" && !slots.includes(w.id))
+    .sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id))
   let overflow = 0
   for (const w of waiting) {
     const free = slots.indexOf(null)
@@ -343,7 +365,11 @@ export function officeState(snap: LedgerSnapshot, prev?: OfficeState): OfficeSta
 
   const rackSessions = seats.racked.map((id) => byId.get(id)!)
   const rack = {
-    slots: rackSessions.slice(0, MAX_RACK).map((s) => ({ session: s.id, lit: s.running && s.ended_at === null, label: `Rack slot: session ${slug(s.id)}, ${s.waitingQuestion ? "waiting for your answer, " : ""}${s.stuck ? "stuck, " : ""}${s.running ? "turn running" : s.ended_at !== null ? "ended" : "idle"}` })),
+    slots: rackSessions.slice(0, MAX_RACK).map((s) => ({
+      session: s.id,
+      lit: s.running && s.ended_at === null,
+      label: `Rack slot: session ${slug(s.id)}, ${s.waitingQuestion ? "waiting for your answer, " : ""}${s.stuck ? "stuck, " : ""}${s.running ? "turn running" : s.ended_at !== null ? "ended" : "idle"}`,
+    })),
     total: rackSessions.length,
     overflow: Math.max(0, rackSessions.length - MAX_RACK),
   }
@@ -353,7 +379,13 @@ export function officeState(snap: LedgerSnapshot, prev?: OfficeState): OfficeSta
   sides.forEach((d) => d && sessionSlot.set(d.session, { slot: d.slot, side: true }))
   const capsules: CapsuleState[] = snap.wakes
     .filter((w) => snap.now - w.time >= 0 && snap.now - w.time < WAKE_FLIGHT_MS && sessionSlot.has(w.session_id))
-    .map((w) => ({ key: `${w.session_id}@${w.time}`, session: w.session_id, ...sessionSlot.get(w.session_id)!, kind: w.kind, age: snap.now - w.time }))
+    .map((w) => ({
+      key: `${w.session_id}@${w.time}`,
+      session: w.session_id,
+      ...sessionSlot.get(w.session_id)!,
+      kind: w.kind,
+      age: snap.now - w.time,
+    }))
     .sort((a, b) => a.age - b.age)
 
   const dr = drawers(snap, accent, prev)
@@ -361,20 +393,36 @@ export function officeState(snap: LedgerSnapshot, prev?: OfficeState): OfficeSta
   const speed = tickerSpeed(snap.journalRate)
   const pending = snap.grants.filter((g) => g.used_at === null).length
   const angle = needleAngle(snap.steeringShare)
-  const nextJobs = snap.jobs.filter((j): j is { name: string; next_at: number } => j.next_at !== null).sort((a, b) => a.next_at - b.next_at)
+  const nextJobs = snap.jobs
+    .filter((j): j is { name: string; next_at: number } => j.next_at !== null)
+    .sort((a, b) => a.next_at - b.next_at)
   const next = nextJobs[0]
   const breakers = snap.rules.slice(0, MAX_BREAKERS).map((r) => ({ id: r.id, mode: r.mode }))
   const questions = snap.sessions.filter((s) => s.ended_at === null && s.waitingQuestion).length
   const stuck = snap.sessions.filter((s) => s.ended_at === null && s.stuck).length
   const conflicts = snap.worktrees.filter((w) => w.state !== "removed" && w.sync_state === "conflict").length
   const live = snap.sessions.filter((s) => s.ended_at === null)
-  const counts = { sessions: live.length, workers: live.filter((s) => s.parent_session_id !== null).length, questions, stuck, conflicts, racked: rackSessions.length }
+  const counts = {
+    sessions: live.length,
+    workers: live.filter((s) => s.parent_session_id !== null).length,
+    questions,
+    stuck,
+    conflicts,
+    racked: rackSessions.length,
+  }
 
   const readout = snap.harnessOff
     ? `harness off · ${counts.sessions} live`
     : counts.sessions === 0 && conflicts === 0
       ? "no sessions on this host"
-      : [`${counts.sessions} live`, questions ? `${questions} waiting` : null, stuck ? `${stuck} stuck` : null, conflicts ? `${conflicts} conflict${conflicts > 1 ? "s" : ""}` : null].filter(Boolean).join(" · ")
+      : [
+          `${counts.sessions} live`,
+          questions ? `${questions} waiting` : null,
+          stuck ? `${stuck} stuck` : null,
+          conflicts ? `${conflicts} conflict${conflicts > 1 ? "s" : ""}` : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
 
   const lead = accent
     ? accent.kind === "question"
@@ -411,13 +459,18 @@ export function officeState(snap: LedgerSnapshot, prev?: OfficeState): OfficeSta
       share: snap.steeringShare,
       angle,
       baseline: needleAngle(BASELINE_SHARE),
-      label: snap.steeringShare === null ? "Steering gauge: no data" : `Steering gauge: ${Math.round(snap.steeringShare * 100)}% of prompts in the last 7 days are steering, baseline ${Math.round(BASELINE_SHARE * 100)}%`,
+      label:
+        snap.steeringShare === null
+          ? "Steering gauge: no data"
+          : `Steering gauge: ${Math.round(snap.steeringShare * 100)}% of prompts in the last 7 days are steering, baseline ${Math.round(BASELINE_SHARE * 100)}%`,
     },
     clock: {
       now: snap.now,
       jobAngle: next ? hourAngle(next.next_at) : null,
       nextJob: next ? next.name : null,
-      label: next ? `Job clock: next job ${next.name} at ${new Date(next.next_at).toTimeString().slice(0, 5)}` : "Job clock: no job scheduled",
+      label: next
+        ? `Job clock: next job ${next.name} at ${new Date(next.next_at).toTimeString().slice(0, 5)}`
+        : "Job clock: no job scheduled",
     },
     fuses: {
       main: !snap.harnessOff,
@@ -440,9 +493,28 @@ export interface ServerSnapshot {
   ledger: {
     now: number
     harnessOn: boolean
-    sessions: { id: string; tool: string | null; parent_session_id: string | null; repo: string | null; goal: string | null; running: boolean; stuck: boolean; waiting: boolean; started_at: number; ended_at: number | null; last_event_at: number | null }[]
+    sessions: {
+      id: string
+      tool: string | null
+      parent_session_id: string | null
+      repo: string | null
+      goal: string | null
+      running: boolean
+      stuck: boolean
+      waiting: boolean
+      started_at: number
+      ended_at: number | null
+      last_event_at: number | null
+    }[]
     questions: unknown[]
-    worktrees: { id: string; repo: string | null; branch: string | null; state: string; sync_state: string | null; owner_session_id: string | null }[]
+    worktrees: {
+      id: string
+      repo: string | null
+      branch: string | null
+      state: string
+      sync_state: string | null
+      owner_session_id: string | null
+    }[]
     rules: { id: string; mode: string }[]
     wakes: { time: number; session_id: string | null; reason: string | null }[]
     grants: { id: string; used_at: number | null; expires_at: number | null }[]
@@ -460,7 +532,8 @@ const MODES = ["enforce", "advise", "inject", "off"] as const
 /** Map the page's snapshot to the LedgerSnapshot the model reads. Pure. Grants that expired unused do not count as pending. */
 export function ledgerFromServer(snap: ServerSnapshot): LedgerSnapshot {
   const l = snap.ledger
-  const pick = <T extends string>(list: readonly T[], v: string | null, fallback: T): T => (list.find((x) => x === v) ?? fallback)
+  const pick = <T extends string>(list: readonly T[], v: string | null, fallback: T): T =>
+    list.find((x) => x === v) ?? fallback
   return {
     now: l.now,
     host: snap.host,
@@ -486,10 +559,14 @@ export function ledgerFromServer(snap: ServerSnapshot): LedgerSnapshot {
       sync_state: w.sync_state === null ? null : pick(SYNC_STATES, w.sync_state, "current"),
       session_id: w.owner_session_id,
     })),
-    wakes: l.wakes.filter((w): w is typeof w & { session_id: string } => w.session_id !== null).map((w) => ({ session_id: w.session_id, kind: w.reason ?? "wake", time: w.time })),
+    wakes: l.wakes
+      .filter((w): w is typeof w & { session_id: string } => w.session_id !== null)
+      .map((w) => ({ session_id: w.session_id, kind: w.reason ?? "wake", time: w.time })),
     journalRate: l.journalPerMin,
     denies: l.recent.filter((r) => r.outcome === "deny" && l.now - r.time < 60_000).length,
-    grants: l.grants.filter((g) => g.used_at !== null || g.expires_at === null || g.expires_at > l.now).map((g) => ({ id: g.id, time: l.now, used_at: g.used_at })),
+    grants: l.grants
+      .filter((g) => g.used_at !== null || g.expires_at === null || g.expires_at > l.now)
+      .map((g) => ({ id: g.id, time: l.now, used_at: g.used_at })),
     steeringShare: l.steeringShare7d,
     jobs: l.jobs.map((j) => ({ name: j.name, next_at: j.next_run_at })),
     rules: l.rules.map((r) => ({ id: r.id, mode: pick(MODES, r.mode, "enforce") })),

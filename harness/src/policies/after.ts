@@ -76,7 +76,11 @@ function sameQuestion(a: unknown, b: unknown): boolean {
 
 // Extract { question -> answer } from Claude Code AskUserQuestion PostToolUse tool_response
 // ({ questions, answers, annotations?, response?, afkTimeoutMs?, is_error? }). Any parse doubt returns null.
-function parseClaudeAnswers(output: string | undefined, rawQs: unknown[], qTexts: string[]): Map<string, string> | null {
+function parseClaudeAnswers(
+  output: string | undefined,
+  rawQs: unknown[],
+  qTexts: string[],
+): Map<string, string> | null {
   if (!output) return null
   const trimmed = output.trim()
   if (!trimmed.startsWith("{")) return null
@@ -229,7 +233,8 @@ function grantFromQuestion(env: Env): { token_id: string; target: string; offer_
   }
   if (new Set(qTexts).size !== qTexts.length) return []
 
-  const answers = ev.tool === "claude" ? parseClaudeAnswers(ev.output, rawQs, qTexts) : parseOpenCodeAnswers(ev.output, qTexts)
+  const answers =
+    ev.tool === "claude" ? parseClaudeAnswers(ev.output, rawQs, qTexts) : parseOpenCodeAnswers(ev.output, qTexts)
   if (!answers) return []
 
   // No offer window: a question can be answered whenever Alex taps it (live 2026-12-03: a Yes 7 h later was dropped).
@@ -238,11 +243,17 @@ function grantFromQuestion(env: Env): { token_id: string; target: string; offer_
     .query("select data_json from journal where session_id = ? and event = 'grant.offer' order by seq desc")
     .all(ev.session) as { data_json: string | null }[]
   if (!rows.length) return []
-  const offers = rows.map((r) => parseOffer(r.data_json)).filter((o): o is OfferData => o !== null && o.session === ev.session)
+  const offers = rows
+    .map((r) => parseOffer(r.data_json))
+    .filter((o): o is OfferData => o !== null && o.session === ev.session)
   if (!offers.length) return []
 
   const usedOffer = (offerId: string): boolean =>
-    !!q1(db, "select 1 as x from journal where event = 'grant' and json_extract(data_json, '$.offer_id') = ? limit 1", offerId)
+    !!q1(
+      db,
+      "select 1 as x from journal where event = 'grant' and json_extract(data_json, '$.offer_id') = ? limit 1",
+      offerId,
+    )
 
   const granted: { token_id: string; target: string; offer_id: string }[] = []
   for (const item of rawQs) {
@@ -290,7 +301,13 @@ function grantFromQuestion(env: Env): { token_id: string; target: string; offer_
 
     const cmd = grant(
       db,
-      { channel: "question", session: ev.session, isRootSession: true, text: `${match.question} = ${answer}`, now: ev.time },
+      {
+        channel: "question",
+        session: ev.session,
+        isRootSession: true,
+        text: `${match.question} = ${answer}`,
+        now: ev.time,
+      },
       `${match.target} (${answer})`,
       ev.time,
       {
@@ -327,7 +344,9 @@ export function afterTool(env: Env): Out {
     const granted = grantFromQuestion(env)
     if (granted.length) base.grants = granted
     const context = granted.length
-      ? granted.map((g) => `harness: grant recorded for ${g.target}, valid 2 min, single use. Run the action now.`).join("\n")
+      ? granted
+          .map((g) => `harness: grant recorded for ${g.target}, valid 2 min, single use. Run the action now.`)
+          .join("\n")
       : undefined
     const decision = context ? { outcome: "allow" as const, context } : { outcome: "allow" as const }
     if (hasPendingQuestion(db, ev.session)) return { decision, event: "question.answered", data: base }

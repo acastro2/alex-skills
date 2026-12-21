@@ -18,7 +18,8 @@ export const NOWRITE_AT = 30
 export const NOWRITE_PARENT_AT = 60
 const MAX_OBJECTIVE = 160
 const OBJ_PREFIX = "Workstream objective: "
-const TAIL = "Stop overdoing it: do only what it needs, and do it well, the smallest change that holds. Then run your ACCEPTANCE commands, report, and stop."
+const TAIL =
+  "Stop overdoing it: do only what it needs, and do it well, the smallest change that holds. Then run your ACCEPTANCE commands, report, and stop."
 const WRITE_TOOLS = new Set(["edit", "write", "multiedit", "apply_patch", "patch", "notebookedit", "mcp:apply:patch"])
 const WRITE_SQL =
   "lower(json_extract(data_json, '$.tool')) in ('edit', 'write', 'multiedit', 'apply_patch', 'patch', 'notebookedit', 'mcp:apply:patch') and coalesce(json_extract(data_json, '$.failed'), 0) = 0"
@@ -41,7 +42,11 @@ function promptFromArg(arg: unknown): string | null {
   } catch {
     // toolData() cuts non-shell args at 160 chars, so long spawn inputs arrive as truncated JSON.
     const m = /"prompt"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(arg)
-    if (m?.[1]) return m[1].replace(/\\r\\n|\\n|\\r/g, "\n").replace(/\\"/g, '"').replace(/\\\\/g, "\\")
+    if (m?.[1])
+      return m[1]
+        .replace(/\\r\\n|\\n|\\r/g, "\n")
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, "\\")
   }
   return null
 }
@@ -225,13 +230,19 @@ export function focusInjections(env: Env): Injection[] {
     lastWriteCall = count
   } else {
     const lastWriteSeq =
-      q1<{ s: number | null }>(db, `select max(seq) as s from journal where ${scope} and ${WRITE_SQL}`, ...scopeParams)?.s ?? null
+      q1<{ s: number | null }>(db, `select max(seq) as s from journal where ${scope} and ${WRITE_SQL}`, ...scopeParams)
+        ?.s ?? null
     if (lastWriteSeq == null) {
       sinceWrite = count
       lastWriteCall = 0
     } else {
       const afterWrite =
-        q1<{ n: number }>(db, `select count(*) as n from journal where ${scope} and seq > ?`, ...scopeParams, lastWriteSeq)?.n ?? 0
+        q1<{ n: number }>(
+          db,
+          `select count(*) as n from journal where ${scope} and seq > ?`,
+          ...scopeParams,
+          lastWriteSeq,
+        )?.n ?? 0
       sinceWrite = afterWrite + 1
       lastWriteCall = count - sinceWrite
     }
@@ -252,7 +263,8 @@ export function focusInjections(env: Env): Injection[] {
             db,
             "select max(cast(json_extract(data_json, '$.count') as integer)) as c from journal where session_id = ? and event = 'focus.nudge' and json_extract(data_json, '$.nowrite') is null and json_extract(data_json, '$.root') is null",
             ev.session,
-          ))?.c ?? 0
+          )
+      )?.c ?? 0
     if (lastWriteCall <= lastPlainCount) return out
   }
 

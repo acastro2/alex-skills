@@ -70,7 +70,24 @@ function guardPrStack(env: Env): Out | null {
 
 // The order here is the order of evaluation within a kind. The first deny wins (chain() in core.ts).
 export const GUARDS: Guard[] = [
-  { name: "shell", kinds: ["shell"], rules: ["recursive-delete", "merge-in-shell", "github-delete", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "local-iac", "long-wait", "opaque-exec"], pure: true, run: guardShell },
+  {
+    name: "shell",
+    kinds: ["shell"],
+    rules: [
+      "recursive-delete",
+      "merge-in-shell",
+      "github-delete",
+      "destructive-git",
+      "harness-self",
+      "ledger-write",
+      "harness-config-write",
+      "local-iac",
+      "long-wait",
+      "opaque-exec",
+    ],
+    pure: true,
+    run: guardShell,
+  },
   { name: "path", kinds: ["edit"], rules: ["ledger-write", "harness-config-write"], pure: true, run: guardPath },
   { name: "new-surface", kinds: ["edit"], rules: ["new-surface"], run: guardNewSurface },
   { name: "spawn", kinds: ["subagent"], rules: ["spawn-model", "spawn-lane", "spawn-acceptance"], run: spawn },
@@ -107,17 +124,47 @@ export const GUARDS: Guard[] = [
       "egress",
     ],
     pure: true,
-    run: (env) => guardExecute(env, shellGuards().map((g) => g.run)),
+    run: (env) =>
+      guardExecute(
+        env,
+        shellGuards().map((g) => g.run),
+      ),
   },
   {
     name: "turn-budget",
-    kinds: ["shell", "edit", "read", "subagent", "question", "todo", "browse", "fetch", "harness", "external-write", "mcp", "other"],
+    kinds: [
+      "shell",
+      "edit",
+      "read",
+      "subagent",
+      "question",
+      "todo",
+      "browse",
+      "fetch",
+      "harness",
+      "external-write",
+      "mcp",
+      "other",
+    ],
     rules: ["turn-budget"],
     run: guardTurnBudget,
   },
   {
     name: "context-ceiling",
-    kinds: ["shell", "edit", "read", "subagent", "question", "todo", "browse", "fetch", "harness", "external-write", "mcp", "other"],
+    kinds: [
+      "shell",
+      "edit",
+      "read",
+      "subagent",
+      "question",
+      "todo",
+      "browse",
+      "fetch",
+      "harness",
+      "external-write",
+      "mcp",
+      "other",
+    ],
     rules: ["context-ceiling"],
     run: guardContextCeiling,
   },
@@ -133,7 +180,16 @@ export const shellGuards = (): Guard[] => guardsFor("shell").filter((g) => !CROS
 // Pure guards safe to run without a writable ledger (guard-lite.ts / fallback).
 export const pureGuardsFor = (kind: Kind): Guard[] =>
   GUARDS.filter((g) => g.pure && g.kinds.includes(kind)).map((g) =>
-    g.name === "execute" ? { ...g, run: (env) => guardExecute(env, pureGuardsFor("shell").map((s) => s.run)) } : g,
+    g.name === "execute"
+      ? {
+          ...g,
+          run: (env) =>
+            guardExecute(
+              env,
+              pureGuardsFor("shell").map((s) => s.run),
+            ),
+        }
+      : g,
   )
 
 // Every event a rule runs on: its registry event plus the ones it declares in `also`.

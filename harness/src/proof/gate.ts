@@ -18,7 +18,28 @@ interface Push {
 
 const GIT_OPT_WITH_ARG = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"])
 const PUSH_OPT_WITH_ARG = new Set(["--repo", "--receive-pack", "--exec", "-o", "--push-option"])
-const COMMIT_OPT_WITH_ARG = new Set(["-m", "--message", "-F", "--file", "-C", "--reuse-message", "-c", "--reedit-message", "--fixup", "--squash", "-t", "--template", "--author", "--date", "-S", "--gpg-sign", "-u", "--untracked-files", "--cleanup", "--trailer"])
+const COMMIT_OPT_WITH_ARG = new Set([
+  "-m",
+  "--message",
+  "-F",
+  "--file",
+  "-C",
+  "--reuse-message",
+  "-c",
+  "--reedit-message",
+  "--fixup",
+  "--squash",
+  "-t",
+  "--template",
+  "--author",
+  "--date",
+  "-S",
+  "--gpg-sign",
+  "-u",
+  "--untracked-files",
+  "--cleanup",
+  "--trailer",
+])
 
 function gitSubcmd(a: string[], baseDir: string): { dir: string; sub: string; idx: number } | null {
   if (a[0] !== "git") return null
@@ -198,7 +219,7 @@ function readHeadAndBranch(cwd: string, dirs: GitDirs | null): { sha: string; br
 // What this push adds: a diff against the remote copy of the target, else against main, else the parent.
 function pushedFiles(cwd: string, head: string, targets: string[], dirs: GitDirs | null): string[] | null {
   const ok = (rev: string) => git(cwd, "rev-parse", "--verify", "--quiet", `${rev}^{commit}`).out.trim()
-  const refSha = (ref: string, rev: string) => (dirs ? resolveRef(dirs, ref) ?? "" : ok(rev))
+  const refSha = (ref: string, rev: string) => (dirs ? (resolveRef(dirs, ref) ?? "") : ok(rev))
   let base = ""
   for (const t of targets) {
     if (!t) continue
@@ -232,10 +253,16 @@ function stagedAreOnlyDocs(cwd: string): boolean {
   return r.code === 0 && lines(r.out).every(isDocPath)
 }
 
-function unpushedAreDocOrVerified(db: Database, cwd: string, sha: string, target: string, dirs: GitDirs | null): boolean {
+function unpushedAreDocOrVerified(
+  db: Database,
+  cwd: string,
+  sha: string,
+  target: string,
+  dirs: GitDirs | null,
+): boolean {
   if (bundleFor(db, sha, { preferGreen: true })?.verdict === "green") return true
   const ok = (rev: string) => git(cwd, "rev-parse", "--verify", "--quiet", `${rev}^{commit}`).out.trim()
-  const refSha = (ref: string, rev: string) => (dirs ? resolveRef(dirs, ref) ?? "" : ok(rev))
+  const refSha = (ref: string, rev: string) => (dirs ? (resolveRef(dirs, ref) ?? "") : ok(rev))
 
   let base = ""
   if (target) {
@@ -259,7 +286,10 @@ function unpushedAreDocOrVerified(db: Database, cwd: string, sha: string, target
 }
 
 // Spec D44. The core decides the mode (registry push-gate, default advise); this only says what it would deny.
-export function pushGate(db: Database, o: { cwd: string; command: string }): { ruleId: "push-gate"; message: string } | null {
+export function pushGate(
+  db: Database,
+  o: { cwd: string; command: string },
+): { ruleId: "push-gate"; message: string } | null {
   if (!o.command) return null
   const P = parse(o.command)
   const pushes = findPushes(P, o.cwd)
@@ -319,7 +349,11 @@ export function pushGate(db: Database, o: { cwd: string; command: string }): { r
       if (isHeadPush && hasChainedCommit) {
         if (chainedNonDoc) return { ruleId: "push-gate" as const, message: MESSAGE }
         if (chainedAllDoc) {
-          if ((chainedAllExplicitPaths || stagedAreOnlyDocs(push.cwd)) && unpushedAreDocOrVerified(db, push.cwd, sha, target, dirs)) continue
+          if (
+            (chainedAllExplicitPaths || stagedAreOnlyDocs(push.cwd)) &&
+            unpushedAreDocOrVerified(db, push.cwd, sha, target, dirs)
+          )
+            continue
           return { ruleId: "push-gate" as const, message: MESSAGE }
         }
       }

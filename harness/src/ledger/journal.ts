@@ -183,7 +183,8 @@ export function append(db: Database, row: JournalRow): number {
     outcome: row.outcome ?? null,
     reason,
     prompt_text: promptText,
-    args_hash: row.args === undefined ? null : sha256(typeof row.args === "string" ? row.args : JSON.stringify(row.args)),
+    args_hash:
+      row.args === undefined ? null : sha256(typeof row.args === "string" ? row.args : JSON.stringify(row.args)),
     output_hash: row.output == null ? null : sha256(row.output),
     data_json: dataJson,
   }
@@ -197,7 +198,9 @@ export function append(db: Database, row: JournalRow): number {
   }
   return db
     .transaction(() => {
-      const last = db.query("select row_hash from journal order by seq desc limit 1").get() as { row_hash: string } | null
+      const last = db.query("select row_hash from journal order by seq desc limit 1").get() as {
+        row_hash: string
+      } | null
       const prev = last ? last.row_hash : anchor(db)
       const r = db
         .query(
@@ -223,7 +226,7 @@ export function append(db: Database, row: JournalRow): number {
       // A worker's last activity, on its own row, so staleWorkers reads one column instead of scanning the
       // parent's journal per worker (~32 ms per tool.after and prompt with 21 workers, measured 2026-11-30).
       // Claude tags a subagent's rows with the agent id inside the parent's session; OpenCode uses the session.
-      const agent = row.data?.agent_id
+      const agent = (row.data as Record<string, unknown> | null | undefined)?.agent_id
       if (ACTIVITY.has(stored.event) || stored.event.startsWith("tool.") || stored.event.startsWith("question.")) {
         db.query("update workers set last_active_at = ?, last_active_event = ? where worker_session_id = ?").run(
           stored.time,
@@ -238,7 +241,9 @@ export function append(db: Database, row: JournalRow): number {
 
 export function verifyChain(db: Database): { ok: boolean; badSeq?: number } {
   let prev = anchor(db)
-  for (const r of db.query("select * from journal order by seq").iterate() as Iterable<Stored & { seq: number; prev_hash: string; row_hash: string }>) {
+  for (const r of db.query("select * from journal order by seq").iterate() as Iterable<
+    Stored & { seq: number; prev_hash: string; row_hash: string }
+  >) {
     if (r.prev_hash !== prev || r.row_hash !== rowHash(prev, r)) return { ok: false, badSeq: r.seq }
     prev = r.row_hash
   }
@@ -260,9 +265,15 @@ export function prune(db: Database, olderThanMs: number, now: number = Date.now(
       // Drop tokens and bundles tied to pruned journal rows before deleting the journal rows,
       // which would otherwise null grant_seq/journal_seq (ON DELETE SET NULL) and fail integrity().
       // Tokens referenced by applies stay as audit rows (applies.token_id is a NOT NULL FK).
-      db.query("delete from tokens where grant_seq < ? and not exists (select 1 from applies a where a.token_id = tokens.id)").run(upTo)
-      db.query("update worktrees set landed_bundle_id = null where landed_bundle_id in (select id from bundles where journal_seq < ?)").run(upTo)
-      db.query("update workstream_steps set bundle_id = null where bundle_id in (select id from bundles where journal_seq < ?)").run(upTo)
+      db.query(
+        "delete from tokens where grant_seq < ? and not exists (select 1 from applies a where a.token_id = tokens.id)",
+      ).run(upTo)
+      db.query(
+        "update worktrees set landed_bundle_id = null where landed_bundle_id in (select id from bundles where journal_seq < ?)",
+      ).run(upTo)
+      db.query(
+        "update workstream_steps set bundle_id = null where bundle_id in (select id from bundles where journal_seq < ?)",
+      ).run(upTo)
       db.query("delete from bundles where journal_seq < ?").run(upTo)
       setMeta(db, "chain_anchor", newest.row_hash)
       return db.query("delete from journal where seq < ?").run(upTo).changes

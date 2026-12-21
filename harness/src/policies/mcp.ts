@@ -38,7 +38,12 @@ export function guardMcp(env: Env): Out | null {
   if (ev.tool === "opencode" && !("session" in input) && "resources" in input) return null
 
   if (ev.tool === "claude") {
-    return { decision: { outcome: "modify", input: { ...input, session: ev.session }, ruleId }, ruleId, reason: "session set from the hook", data: { rule: RULE } }
+    return {
+      decision: { outcome: "modify", input: { ...input, session: ev.session }, ruleId },
+      ruleId,
+      reason: "session set from the hook",
+      data: { rule: RULE },
+    }
   }
   // OpenCode cannot change the input (Phase 0): the deny message carries the fix.
   const message = `Pass session: "${ev.session}" to this harness tool.`

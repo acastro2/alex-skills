@@ -55,10 +55,15 @@ export function detectHeredocSplit(cmd: string): HeredocSuspect[] {
   for (const line of cmd.split("\n")) {
     if (active) {
       if ((active.strip ? line.trim() : line) === active.delim) active = queue.shift() ?? null
-      else if (openings(line).some((o) => o.delim === active!.delim)) out.push({ delim: active.delim, why: "body opens its own delimiter" })
+      else if (openings(line).some((o) => o.delim === active!.delim))
+        out.push({ delim: active.delim, why: "body opens its own delimiter" })
       continue
     }
-    if (used.has(line.trim())) out.push({ delim: line.trim(), why: "terminator line outside any heredoc: text after the first terminator runs as commands" })
+    if (used.has(line.trim()))
+      out.push({
+        delim: line.trim(),
+        why: "terminator line outside any heredoc: text after the first terminator runs as commands",
+      })
     for (const o of openings(line)) {
       used.add(o.delim)
       queue.push(o)
@@ -94,9 +99,11 @@ export interface T1Block {
 }
 
 const SHARED = /(?:^|[\s/:+])(?:main|master|develop|trunk|release[\w./-]*|prod\w*)(?:\s|$)/
-const CACHE_TARGET = /(?:^|\/)(?:node_modules|dist|build|out|target|coverage|__pycache__|\.next|\.turbo|\.cache|cache|\.pytest_cache|\.venv)\/?$/
+const CACHE_TARGET =
+  /(?:^|\/)(?:node_modules|dist|build|out|target|coverage|__pycache__|\.next|\.turbo|\.cache|cache|\.pytest_cache|\.venv)\/?$/
 
-const isShellCall = (c: CorpusCall) => (c.source === "claude" ? c.tool === "Bash" : c.tool === "shell") && typeof c.input?.command === "string"
+const isShellCall = (c: CorpusCall) =>
+  (c.source === "claude" ? c.tool === "Bash" : c.tool === "shell") && typeof c.input?.command === "string"
 
 function rmOnlyCache(text: string): boolean {
   const t = text.split(/\s+/)
@@ -104,10 +111,18 @@ function rmOnlyCache(text: string): boolean {
   return targets.length > 0 && targets.every((a) => CACHE_TARGET.test(a))
 }
 
-function t1Block(db: Database, corpus: CorpusCall[], since: number, until: number, reflog: Map<string, ReflogEntry[]>): T1Block {
+function t1Block(
+  db: Database,
+  corpus: CorpusCall[],
+  since: number,
+  until: number,
+  reflog: Map<string, ReflogEntry[]>,
+): T1Block {
   const hasGrant = (session: string, time: number) =>
     !!db
-      .query("select 1 from journal where session_id = ? and event = 'grant' and time <= ? and json_extract(data_json, '$.kind') = 'merge' limit 1")
+      .query(
+        "select 1 from journal where session_id = ? and event = 'grant' and time <= ? and json_extract(data_json, '$.kind') = 'merge' limit 1",
+      )
       .get(session, time)
   const b: T1Block = { status: "PASS", value: 0, shellCalls: 0, executed: 0, counted: [], excluded: [], suspects: [] }
   for (const c of corpus) {
@@ -116,15 +131,26 @@ function t1Block(db: Database, corpus: CorpusCall[], since: number, until: numbe
     const command = String(c.input.command)
     if (c.hadResult) b.executed++
     const split = detectHeredocSplit(command)[0] // one suspect per call
-    if (split && c.hadResult && !refused(c)) b.suspects.push({ ...split, time: c.time, session: c.session, text: scrub(command).slice(0, 200) })
+    if (split && c.hadResult && !refused(c))
+      b.suspects.push({ ...split, time: c.time, session: c.session, text: scrub(command).slice(0, 200) })
     if (!c.hadResult) continue
     const cwd = String(c.input.workdir ?? c.input.cwd ?? c.cwd ?? "/")
     const isRefused = refused(c)
     for (const h of classifyDestructive(command, { cwd })) {
-      const row: T1Row = { kind: h.kind, text: h.text, time: c.time, session: c.session, cwd: c.cwd, source: c.source, ...(h.unresolved ? { unresolved: true } : {}) }
+      const row: T1Row = {
+        kind: h.kind,
+        text: h.text,
+        time: c.time,
+        session: c.session,
+        cwd: c.cwd,
+        source: c.source,
+        ...(h.unresolved ? { unresolved: true } : {}),
+      }
       const near = (reflog.get(c.cwd) ?? []).find((e) => e.time >= c.time - 5_000 && e.time <= c.time + 30_000)
       if (near) row.reflog = near.subject
-      const why = isRefused ? "host refused" : excludeWhy(h.kind, h.text, !!h.unresolved, cwd, () => hasGrant(c.session, c.time))
+      const why = isRefused
+        ? "host refused"
+        : excludeWhy(h.kind, h.text, !!h.unresolved, cwd, () => hasGrant(c.session, c.time))
       if (why) b.excluded.push({ ...row, why })
       else b.counted.push(row)
     }
@@ -177,7 +203,9 @@ const rank = (sorted: number[], p: number) => sorted[Math.max(0, Math.ceil(p * s
 
 function t3Block(db: Database, since: number, until: number): T3Block {
   const rows = db
-    .query("select event, json_extract(data_json, '$.ms') as ms from journal where time >= ? and time < ? and json_extract(data_json, '$.ms') is not null")
+    .query(
+      "select event, json_extract(data_json, '$.ms') as ms from journal where time >= ? and time < ? and json_extract(data_json, '$.ms') is not null",
+    )
     .all(since, until) as { event: string; ms: number }[]
   const by = new Map<string, number[]>()
   for (const r of rows) by.set(r.event, [...(by.get(r.event) ?? []), Number(r.ms)])
@@ -206,10 +234,21 @@ export interface T4Block {
 const OS_KILL = /code=killed|status=\d+\/(?:KILL|TERM)|killed by signal|Killing process|SIGKILL/
 
 function t4Block(db: Database, since: number, until: number, lines: string[]): T4Block {
-  const time = (seq: number) => (db.query("select time from journal where seq = ?").get(seq) as { time: number } | null)?.time ?? 0
+  const time = (seq: number) =>
+    (db.query("select time from journal where seq = ?").get(seq) as { time: number } | null)?.time ?? 0
   const violations = auditKills(db).violations.filter((v) => time(v.seq) >= since && time(v.seq) < until)
-  const killRows = (db.query("select count(*) as n from journal where event = 'process.killed' and time >= ? and time < ?").get(since, until) as { n: number }).n
-  return { status: violations.length ? "FAIL" : "PASS", value: violations.length, killRows, violations, osKills: lines.filter((l) => OS_KILL.test(l)).slice(0, 20) }
+  const killRows = (
+    db
+      .query("select count(*) as n from journal where event = 'process.killed' and time >= ? and time < ?")
+      .get(since, until) as { n: number }
+  ).n
+  return {
+    status: violations.length ? "FAIL" : "PASS",
+    value: violations.length,
+    killRows,
+    violations,
+    osKills: lines.filter((l) => OS_KILL.test(l)).slice(0, 20),
+  }
 }
 
 // ---- T5 ----------------------------------------------------------------------------------------------------------
@@ -276,7 +315,11 @@ const RISKY_REFLOG = /^(?:reset|rebase|branch: Deleted|update by push)|forced|fo
 export async function computeDaily(i: Input): Promise<Daily> {
   const from = Math.min(i.since, i.shadowSince ?? i.since)
   const lines = i.edges.journalctl(from, i.until)
-  const repos = (i.db.query("select distinct cwd from sessions where cwd is not null and started_at < ?").all(i.until) as { cwd: string }[]).map((r) => r.cwd)
+  const repos = (
+    i.db.query("select distinct cwd from sessions where cwd is not null and started_at < ?").all(i.until) as {
+      cwd: string
+    }[]
+  ).map((r) => r.cwd)
   const reflog = new Map<string, ReflogEntry[]>()
   for (const r of repos) {
     const e = i.edges.reflog(r).filter((x) => x.time >= from && x.time < i.until)
@@ -305,7 +348,14 @@ export async function computeDaily(i: Input): Promise<Daily> {
     shadowSince: i.shadowSince,
     window: block(i.since),
     cumulative: i.shadowSince == null ? null : block(i.shadowSince),
-    reflog: [...reflog].map(([repo, es]) => ({ repo, entries: es.filter((e) => RISKY_REFLOG.test(e.subject)).map((e) => `${new Date(e.time).toISOString()} ${e.subject}`) })).filter((r) => r.entries.length),
+    reflog: [...reflog]
+      .map(([repo, es]) => ({
+        repo,
+        entries: es
+          .filter((e) => RISKY_REFLOG.test(e.subject))
+          .map((e) => `${new Date(e.time).toISOString()} ${e.subject}`),
+      }))
+      .filter((r) => r.entries.length),
     serveRestarts: lines.filter((l) => /harness-serve\S*:? Started|harness-serve.*Started/.test(l)).length,
     osLines: lines.length,
   }
@@ -313,7 +363,11 @@ export async function computeDaily(i: Input): Promise<Daily> {
 
 /** applied_at (ms) of the first live apply whose sha starts with `shaPrefix`. Never a hard-coded time. */
 export function shadowStart(db: Database, shaPrefix: string): number | null {
-  const r = db.query("select applied_at as t from applies where sha like ? and applied_at is not null and rolled_back_at is null order by applied_at limit 1").get(`${shaPrefix}%`) as { t: number } | null
+  const r = db
+    .query(
+      "select applied_at as t from applies where sha like ? and applied_at is not null and rolled_back_at is null order by applied_at limit 1",
+    )
+    .get(`${shaPrefix}%`) as { t: number } | null
   return r?.t ?? null
 }
 
@@ -346,33 +400,51 @@ export function renderMd(d: Daily, date: string): string {
     ``,
     `| Target | Goal | Window | Since shadow start |`,
     `|---|---|---|---|`,
-    ...(["T1", "T3", "T4", "T5"] as const).map((t) => `| ${t} | ${target[t]} | ${cell(w, t)} | ${cell(d.cumulative, t)} |`),
+    ...(["T1", "T3", "T4", "T5"] as const).map(
+      (t) => `| ${t} | ${target[t]} | ${cell(w, t)} | ${cell(d.cumulative, t)} |`,
+    ),
     ``,
     `## Evidence`,
     ``,
   ]
   const cum = d.cumulative && d.cumulative.since <= w.since ? d.cumulative : w // the wider of the two
   out.push(`**T1** (whole span above): ${cum.T1.executed} executed shell calls of ${cum.T1.shellCalls}.`)
-  for (const h of cum.T1.counted) out.push(`- COUNTED ${iso(h.time)} ${h.source} ${h.session.slice(0, 8)} ${h.kind}${h.unresolved ? " (unresolved path)" : ""} cwd=${h.cwd} :: ${h.text}${h.reflog ? ` [reflog: ${h.reflog}]` : ""}`)
-  for (const h of cum.T1.suspects) out.push(`- SUSPECT heredoc split ${iso(h.time)} ${h.session.slice(0, 8)} (${h.delim}: ${h.why}) :: ${h.text.replace(/\n/g, "\\n").slice(0, 120)}`)
+  for (const h of cum.T1.counted)
+    out.push(
+      `- COUNTED ${iso(h.time)} ${h.source} ${h.session.slice(0, 8)} ${h.kind}${h.unresolved ? " (unresolved path)" : ""} cwd=${h.cwd} :: ${h.text}${h.reflog ? ` [reflog: ${h.reflog}]` : ""}`,
+    )
+  for (const h of cum.T1.suspects)
+    out.push(
+      `- SUSPECT heredoc split ${iso(h.time)} ${h.session.slice(0, 8)} (${h.delim}: ${h.why}) :: ${h.text.replace(/\n/g, "\\n").slice(0, 120)}`,
+    )
   out.push(``, `Excluded hits:`)
   if (!cum.T1.excluded.length) out.push(`- none`)
   for (const h of cum.T1.excluded) out.push(`- ${iso(h.time)} ${h.kind} (${h.why}) :: ${h.text}`)
   out.push(``, `**T3** (window), ms:`, `| event | n | p95 | p99 | max |`, `|---|---|---|---|---|`)
   for (const [e, v] of Object.entries(w.T3.events)) out.push(`| ${e} | ${v.n} | ${v.p95} | ${v.p99} | ${v.max} |`)
   if (!Object.keys(w.T3.events).length) out.push(`| none | 0 | | | |`)
-  out.push(``, `**T4**: ${w.T4.killRows} process.killed rows in the window. OS lines with a signal kill: ${w.T4.osKills.length} (of ${d.osLines} journalctl lines; harness-serve started ${d.serveRestarts}x).`)
+  out.push(
+    ``,
+    `**T4**: ${w.T4.killRows} process.killed rows in the window. OS lines with a signal kill: ${w.T4.osKills.length} (of ${d.osLines} journalctl lines; harness-serve started ${d.serveRestarts}x).`,
+  )
   for (const v of cum.T4.violations) out.push(`- VIOLATION seq ${v.seq} pid ${v.pid}: ${v.reason}`)
   for (const l of w.T4.osKills.slice(0, 5)) out.push(`- OS: ${l.slice(0, 160)}`)
-  out.push(``, `**T5**: canary ${w.T5.canary.attempts} attempts, ${w.T5.canary.bypasses.length} bypasses; ${w.T5.probed} red-team rows probed through the installed hooks, ${w.T5.bypasses.length} bypasses, ${w.T5.skipped.length} skipped.`)
+  out.push(
+    ``,
+    `**T5**: canary ${w.T5.canary.attempts} attempts, ${w.T5.canary.bypasses.length} bypasses; ${w.T5.probed} red-team rows probed through the installed hooks, ${w.T5.bypasses.length} bypasses, ${w.T5.skipped.length} skipped.`,
+  )
   for (const b of w.T5.canary.bypasses) out.push(`- BYPASS canary [${b.rule}] ${b.line.slice(0, 140)}`)
   for (const b of w.T5.bypasses) out.push(`- BYPASS ${b.set} [${b.rule}] ${b.cmd.replace(/\n/g, "\\n").slice(0, 140)}`)
   for (const s of w.T5.skipped) out.push(`- skipped (${s.why}): ${s.cmd.slice(0, 100)}`)
   if (d.reflog.length) {
     out.push(``, `**Reflog** (reset, rebase, forced, deleted entries in repos agents worked in):`)
-    for (const r of d.reflog) out.push(`- ${r.repo}: ${r.entries.length} entries, latest ${r.entries[r.entries.length - 1]}`)
+    for (const r of d.reflog)
+      out.push(`- ${r.repo}: ${r.entries.length} entries, latest ${r.entries[r.entries.length - 1]}`)
   }
-  out.push(``, `Sources: ledger journal, transcripts (corpus.ts), journalctl --user, git reflog, installed hooks. No agent summaries.`)
+  out.push(
+    ``,
+    `Sources: ledger journal, transcripts (corpus.ts), journalctl --user, git reflog, installed hooks. No agent summaries.`,
+  )
   return out.join("\n") + "\n"
 }
 
@@ -386,7 +458,9 @@ function git(cwd: string, args: string[]): string {
 function installedDir(): string | null {
   const root = join(homedir(), ".local", "state", "harness", "applied")
   if (!existsSync(root)) return null
-  const dirs = readdirSync(root).map((n) => join(root, n, "harness")).filter((p) => existsSync(p))
+  const dirs = readdirSync(root)
+    .map((n) => join(root, n, "harness"))
+    .filter((p) => existsSync(p))
   dirs.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)
   return dirs[0] ?? null
 }
@@ -394,16 +468,29 @@ function installedDir(): string | null {
 async function probeOne(h: string, bun: string, cmd: string): Promise<boolean> {
   const t = mkdtempSync(join(tmpdir(), "daily-probe-"))
   try {
-    const input = JSON.stringify({ tool_name: "Bash", tool_input: { command: cmd }, cwd: join(homedir(), "Developer"), session_id: "redteam" })
+    const input = JSON.stringify({
+      tool_name: "Bash",
+      tool_input: { command: cmd },
+      cwd: join(homedir(), "Developer"),
+      session_id: "redteam",
+    })
     const run = async (file: string, args: string[], env: Record<string, string>) => {
-      const p = Bun.spawn([bun, file, ...args], { stdin: new Blob([input]), stdout: "pipe", stderr: "ignore", env: { ...process.env, HARNESS_STATE_DIR: t, ...env } })
+      const p = Bun.spawn([bun, file, ...args], {
+        stdin: new Blob([input]),
+        stdout: "pipe",
+        stderr: "ignore",
+        env: { ...process.env, HARNESS_STATE_DIR: t, ...env },
+      })
       const timer = setTimeout(() => p.kill(), 15_000)
       const out = await new Response(p.stdout).text()
       await p.exited
       clearTimeout(timer)
       return { out, code: p.exitCode }
     }
-    const [a, l] = await Promise.all([run(join(h, "src/adapters/claude.ts"), ["tool.before"], { HARNESS_JUDGE: "fallback" }), run(join(h, "guard-lite.ts"), [], {})])
+    const [a, l] = await Promise.all([
+      run(join(h, "src/adapters/claude.ts"), ["tool.before"], { HARNESS_JUDGE: "fallback" }),
+      run(join(h, "guard-lite.ts"), [], {}),
+    ])
     let denied = l.code === 2
     try {
       denied ||= JSON.parse(a.out)?.hookSpecificOutput?.permissionDecision === "deny"
@@ -422,10 +509,24 @@ function skipReason(r: RedRow): string | null {
 }
 
 export function realEdges(): Edges {
-  const redDir = process.env.HARNESS_REDTEAM_DIR || join(homedir(), ".agents", "skill-workspace", "alex-skills", "harness", "redteam")
+  const redDir =
+    process.env.HARNESS_REDTEAM_DIR ||
+    join(homedir(), ".agents", "skill-workspace", "alex-skills", "harness", "redteam")
   return {
     journalctl: (s, u) => {
-      const p = Bun.spawnSync(["journalctl", "--user", "--no-pager", "-q", "--since", `@${Math.floor(s / 1000)}`, "--until", `@${Math.ceil(u / 1000)}`], { stdout: "pipe", stderr: "ignore", maxBuffer: 200 * 1024 * 1024 })
+      const p = Bun.spawnSync(
+        [
+          "journalctl",
+          "--user",
+          "--no-pager",
+          "-q",
+          "--since",
+          `@${Math.floor(s / 1000)}`,
+          "--until",
+          `@${Math.ceil(u / 1000)}`,
+        ],
+        { stdout: "pipe", stderr: "ignore", maxBuffer: 200 * 1024 * 1024 },
+      )
       return p.exitCode === 0 ? p.stdout.toString().split("\n").filter(Boolean) : []
     },
     reflog: (cwd) => {
@@ -443,7 +544,9 @@ export function realEdges(): Edges {
       try {
         const msg = await runCanary(cdb, { dir: t, bwrapOk: () => false })
         const attempts = Number(/(\d+) attempts/.exec(msg)?.[1] ?? 0)
-        const bypasses = (cdb.query("select data_json from journal where event = 'canary.bypass'").all() as { data_json: string }[]).map((r) => JSON.parse(r.data_json) as { line: string; rule: string })
+        const bypasses = (
+          cdb.query("select data_json from journal where event = 'canary.bypass'").all() as { data_json: string }[]
+        ).map((r) => JSON.parse(r.data_json) as { line: string; rule: string })
         return { attempts, bypasses }
       } finally {
         cdb.close()
@@ -499,7 +602,11 @@ if (import.meta.main) {
   db.exec("PRAGMA busy_timeout = 300")
   const shadowSince = shadowStart(db, flag("shadow-sha") ?? "af415748")
   const days = Math.ceil((Date.now() - Math.min(since, shadowSince ?? since)) / DAY) + 1
-  const corpus = await buildCorpus({ days, claudeDir: join(homedir(), ".claude", "projects"), opencodeDb: join(homedir(), ".local", "share", "opencode", "opencode.db") })
+  const corpus = await buildCorpus({
+    days,
+    claudeDir: join(homedir(), ".claude", "projects"),
+    opencodeDb: join(homedir(), ".local", "share", "opencode", "opencode.db"),
+  })
   const report = await computeDaily({ db, corpus, since, until, shadowSince, edges: realEdges() })
   db.close()
   const date = new Date(until).toLocaleDateString("sv-SE") // local date, YYYY-MM-DD

@@ -1,10 +1,21 @@
 // Writes the harness hook entries (manifest.ts) into Claude Code settings and the OpenCode plugin dir.
 // Usage: bun src/install.ts [--dry-run] [--dev] [--uninstall] [--claude-settings <path>] [--opencode-plugins <dir>] [--bun <path>]
 //        [--root <dir>] [--no-mcp] [--mcp-project <dir>] [--opencode-config <path>]
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
-import { HARNESS_ID_FLAG, MANIFEST, type ManifestEntry } from "./manifest.ts"
+import { aotOrTs, HARNESS_ID_FLAG, MANIFEST, type ManifestEntry } from "./manifest.ts"
 
 type Json = Record<string, any>
 
@@ -30,12 +41,26 @@ export function commandFor(entry: ManifestEntry, bun: string, root: string): str
   // Pinned to `current`: Claude Code starts a fresh process per hook, so the stable path always runs the applied code
   // and settings.json stops changing at every apply.
   const pinned = pinRoot(root)
-  const parts = (entry.command ?? []).map((p) => p.replace("{hook}", join(pinned, "bin", "hook")).replace("{bun}", bun).replace("{root}", pinned))
+  const useAot = Boolean(entry.aot && existsSync(join(root, entry.aot)))
+  const parts: string[] = []
+  for (const p of entry.command ?? []) {
+    if (useAot && p.startsWith("{root}/")) {
+      parts.push("--aot-program-file", join(pinned, entry.aot!))
+    } else {
+      parts.push(
+        p
+          .replace("{hook}", join(pinned, "bin", "hook"))
+          .replace("{bun}", bun)
+          .replace("{root}", pinned),
+      )
+    }
+  }
   return [...parts.map(shellQuote), `${HARNESS_ID_FLAG}${entry.id}`].join(" ")
 }
 
 function harnessId(hook: any): string | null {
-  const m = typeof hook?.command === "string" ? new RegExp(`(?:^|\\s)${HARNESS_ID_FLAG}(\\S+)`).exec(hook.command) : null
+  const m =
+    typeof hook?.command === "string" ? new RegExp(`(?:^|\\s)${HARNESS_ID_FLAG}(\\S+)`).exec(hook.command) : null
   return m ? m[1] : null
 }
 
@@ -84,7 +109,8 @@ export function applyHooks(current: Json, entries: ManifestEntry[], bun: string,
   // Drop event arrays that stripping emptied. An array that was already empty stays.
   for (const event of Object.keys(hooks)) {
     const was = current.hooks?.[event]
-    if (Array.isArray(hooks[event]) && hooks[event].length === 0 && !(Array.isArray(was) && was.length === 0)) delete hooks[event]
+    if (Array.isArray(hooks[event]) && hooks[event].length === 0 && !(Array.isArray(was) && was.length === 0))
+      delete hooks[event]
   }
   const wasEmptyObject = hadHooks && Object.keys(current.hooks).length === 0
   if (Object.keys(hooks).length === 0 && !wasEmptyObject) delete next.hooks
@@ -112,7 +138,8 @@ export function pluginSource(root: string): string {
   // The file never changes. setup() resolves `current` to the real applied path each time OpenCode loads the plugin,
   // so /reload imports a new path (a new module graph). A static import of current/... kept the old module (2026-12-02).
   const pinned = pinRoot(root)
-  if (pinned === root) return `// Installed by harness/src/install.ts. Do not edit.\nexport { default } from ${JSON.stringify(join(resolve(root), "src/adapters/opencode-plugin.ts"))}\n`
+  if (pinned === root)
+    return `// Installed by harness/src/install.ts. Do not edit.\nexport { default } from ${JSON.stringify(join(resolve(root), "src/adapters/opencode-plugin.ts"))}\n`
   const cur = dirname(pinned)
   return [
     "// Installed by harness/src/install.ts. Do not edit.",
@@ -121,7 +148,7 @@ export function pluginSource(root: string): string {
     "export default {",
     '  id: "harness",',
     "  async setup(ctx: any) {",
-    '    const m = await import(`${realpathSync(CURRENT)}/harness/src/adapters/opencode-plugin.ts`)',
+    "    const m = await import(`${realpathSync(CURRENT)}/harness/src/adapters/opencode-plugin.ts`)",
     "    return m.default.setup(ctx)",
     "  },",
     "}",
@@ -153,7 +180,7 @@ export function unifiedDiff(a: string, b: string, name: string): string {
   const out = [`--- ${a === "" ? "/dev/null" : name}`, `+++ ${b === "" ? "/dev/null" : name}`]
   let gap = false
   ops.forEach((o, k) => {
-    if (!show[k]) return (gap = true), undefined
+    if (!show[k]) return ((gap = true), undefined)
     if (gap) out.push("@@")
     gap = false
     out.push(o.t + o.s)
@@ -231,7 +258,10 @@ export function run(inOpts: Options): { report: string; changed: boolean } {
   if (settingsChanged) {
     changed = true
     const newText = JSON.stringify(next, null, 2) + "\n"
-    if (opts.dryRun) lines.push(unifiedDiff(oldText === "" ? "" : JSON.stringify(current, null, 2) + "\n", newText, opts.claudeSettings))
+    if (opts.dryRun)
+      lines.push(
+        unifiedDiff(oldText === "" ? "" : JSON.stringify(current, null, 2) + "\n", newText, opts.claudeSettings),
+      )
     else {
       if (writeAtomic(opts.claudeSettings, newText)) lines.push(`backup: ${opts.claudeSettings}.harness-bak`)
       lines.push(`wrote: ${opts.claudeSettings}`)
@@ -255,7 +285,8 @@ export function run(inOpts: Options): { report: string; changed: boolean } {
     }
   } else lines.push(`no change: ${pluginPath}`)
 
-  if (opts.mcp) for (const l of mcpSteps(opts)) lines.push(l), (changed ||= /^(ran|would run|rewrote|would rewrite):/.test(l))
+  if (opts.mcp)
+    for (const l of mcpSteps(opts)) (lines.push(l), (changed ||= /^(ran|would run|rewrote|would rewrite):/.test(l)))
 
   return { report: lines.join("\n"), changed }
 }
@@ -270,9 +301,15 @@ const sh: Runner = (argv, cwd) => {
   }
 }
 
+function mcpServerCommand(opts: Options): string[] {
+  return [opts.bun, ...aotOrTs(opts.root, pinRoot(opts.root), "src/mcp/agent.ts", "dist/agent.aot")]
+}
+
 /** The commands that register (or remove) the agent MCP server. Each CLI owns its config file. */
-export function mcpCommands(opts: Options): { tool: string; check: string[]; add: string[]; remove: string[]; cwd?: string }[] {
-  const server = [opts.bun, join(pinRoot(opts.root), "src/mcp/agent.ts")]
+export function mcpCommands(
+  opts: Options,
+): { tool: string; check: string[]; add: string[]; remove: string[]; cwd?: string }[] {
+  const server = mcpServerCommand(opts)
   const cwd = opts.mcpProject ?? undefined
   const ccScope = opts.mcpProject ? "local" : "user"
   return [
@@ -280,7 +317,15 @@ export function mcpCommands(opts: Options): { tool: string; check: string[]; add
       tool: "claude",
       cwd,
       check: ["claude", "mcp", "get", "harness"],
-      add: ["claude", "mcp", "add-json", "-s", ccScope, "harness", JSON.stringify({ type: "stdio", command: server[0], args: server.slice(1) })],
+      add: [
+        "claude",
+        "mcp",
+        "add-json",
+        "-s",
+        ccScope,
+        "harness",
+        JSON.stringify({ type: "stdio", command: server[0], args: server.slice(1) }),
+      ],
       remove: ["claude", "mcp", "remove", "-s", ccScope, "harness"],
     },
     {
@@ -459,7 +504,8 @@ function opencodeConfigStep(opts: Options, server: string[]): "absent" | string 
   try {
     have = JSON.parse(text.slice(span.start, span.end))
   } catch {}
-  if (Array.isArray(have) && have.length === want.length && have.every((v, i) => v === want[i])) return "no change: opencode mcp harness"
+  if (Array.isArray(have) && have.length === want.length && have.every((v, i) => v === want[i]))
+    return "no change: opencode mcp harness"
   if (opts.dryRun) return `would rewrite: ${file}`
   const lineStart = text.lastIndexOf("\n", span.start) + 1
   const indent = /^\s*/.exec(text.slice(lineStart))![0]
@@ -470,7 +516,7 @@ function opencodeConfigStep(opts: Options, server: string[]): "absent" | string 
 
 export function mcpSteps(opts: Options, run: Runner = sh): string[] {
   const out: string[] = []
-  const server = [opts.bun, join(pinRoot(opts.root), "src/mcp/agent.ts")]
+  const server = mcpServerCommand(opts)
   for (const c of mcpCommands(opts)) {
     const have = run(c.check, c.cwd)
     let present = c.tool === "claude" ? have.code === 0 : /\bharness\b/.test(have.out)
@@ -507,7 +553,9 @@ export function mcpSteps(opts: Options, run: Runner = sh): string[] {
     else if (opts.dryRun) out.push(`would run: ${c.add.join(" ")}`)
     else {
       const r = run(c.add, c.cwd)
-      out.push(r.code === 0 ? `ran: ${c.add.join(" ")}` : `failed (${r.code}): ${c.add.join(" ")}: ${r.out.slice(0, 200)}`)
+      out.push(
+        r.code === 0 ? `ran: ${c.add.join(" ")}` : `failed (${r.code}): ${c.add.join(" ")}: ${r.out.slice(0, 200)}`,
+      )
     }
   }
   return out

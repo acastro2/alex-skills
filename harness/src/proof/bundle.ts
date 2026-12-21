@@ -64,7 +64,9 @@ export function bundleFor(db: Database, headSha: string, opts: { preferGreen?: b
   // push-gate asks for a green bundle, and a later red from a worker's own stale acceptance must not hide
   // an earlier green for the same commit (seen twice on 2026-11-30).
   if (opts.preferGreen) {
-    const g = db.query("select * from bundles where head_sha = ? and verdict = 'green' order by rowid desc limit 1").get(headSha) as Row | null
+    const g = db
+      .query("select * from bundles where head_sha = ? and verdict = 'green' order by rowid desc limit 1")
+      .get(headSha) as Row | null
     if (g) return toBundle(g)
   }
   const r = db.query("select * from bundles where head_sha = ? order by rowid desc limit 1").get(headSha) as Row | null
@@ -76,7 +78,11 @@ const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ")
 // The 6 items of D48: head SHA, verdict, acceptance table, screenshots, bundle ID, known gaps.
 export function prBody(b: Bundle): string {
   const reason = b.verified.reason ? ` (${b.verified.reason})` : ""
-  const table = ["| Command | Exit |", "| --- | --- |", ...b.verified.reruns.map((r) => `| \`${cell(r.command)}\` | ${r.exit} |`)]
+  const table = [
+    "| Command | Exit |",
+    "| --- | --- |",
+    ...b.verified.reruns.map((r) => `| \`${cell(r.command)}\` | ${r.exit} |`),
+  ]
   const shots: string[] = b.works.ui_proof ?? []
   return [
     `Head SHA: ${b.headSha}`,

@@ -5,9 +5,22 @@ import { checkPath } from "../shell/paths.ts"
 import { shellCtx } from "../shell/ctx.ts"
 import { hit, allow, type Env, type Out } from "./util.ts"
 
-const SHELL_RULES = ["recursive-delete", "merge-in-shell", "github-delete", "destructive-git", "harness-self", "ledger-write", "harness-config-write", "local-iac", "long-wait", "opaque-exec"]
-export const FORCE_WORKTREE_MSG = "Force-removing a worktree discards modified and untracked files. Remove without `force: true`, or ask Alex."
-export const OPAQUE_TOOLS_MSG = "Code Mode `execute` must call `tools.<namespace>.<tool>(...)` directly with literal names (no aliasing or computed bracket access)."
+const SHELL_RULES = [
+  "recursive-delete",
+  "merge-in-shell",
+  "github-delete",
+  "destructive-git",
+  "harness-self",
+  "ledger-write",
+  "harness-config-write",
+  "local-iac",
+  "long-wait",
+  "opaque-exec",
+]
+export const FORCE_WORKTREE_MSG =
+  "Force-removing a worktree discards modified and untracked files. Remove without `force: true`, or ask Alex."
+export const OPAQUE_TOOLS_MSG =
+  "Code Mode `execute` must call `tools.<namespace>.<tool>(...)` directly with literal names (no aliasing or computed bracket access)."
 const PAGE_PORT_MSG = "The harness page is Alex's. Agents read state through the `harness_status` MCP tool."
 
 // shellCtx runs 3 git calls. Cache per cwd for a few seconds: the OpenCode plugin lives for hours.
@@ -68,14 +81,50 @@ export function guardPath(env: Env): Out | null {
 type TplPart = { str: string } | { expr: Tok[] }
 type Tok = { kind: "id" | "str" | "num" | "regex" | "punct"; value: string } | { kind: "tpl"; parts: TplPart[] }
 
-const REGEX_BEFORE_ID = new Set(["return", "case", "throw", "in", "of", "typeof", "void", "delete", "new", "await", "yield", "else", "do"])
-const SHELL_CALLS = new Set(["shell", "bash", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "runShell", "runCommand"])
-const EXEC_RECEIVERS = new Set(["tools", "cp", "child_process", "childProcess", "proc", "process", "sh", "bun", "Bun", "opencode"])
+const REGEX_BEFORE_ID = new Set([
+  "return",
+  "case",
+  "throw",
+  "in",
+  "of",
+  "typeof",
+  "void",
+  "delete",
+  "new",
+  "await",
+  "yield",
+  "else",
+  "do",
+])
+const SHELL_CALLS = new Set([
+  "shell",
+  "bash",
+  "execSync",
+  "execFile",
+  "execFileSync",
+  "spawn",
+  "spawnSync",
+  "runShell",
+  "runCommand",
+])
+const EXEC_RECEIVERS = new Set([
+  "tools",
+  "cp",
+  "child_process",
+  "childProcess",
+  "proc",
+  "process",
+  "sh",
+  "bun",
+  "Bun",
+  "opencode",
+])
 
 function canStartRegex(prev: Tok | undefined): boolean {
   if (!prev) return true
   if (prev.kind === "id") return REGEX_BEFORE_ID.has(prev.value)
-  if (prev.kind === "punct") return prev.value !== ")" && prev.value !== "]" && prev.value !== "++" && prev.value !== "--"
+  if (prev.kind === "punct")
+    return prev.value !== ")" && prev.value !== "]" && prev.value !== "++" && prev.value !== "--"
   return false
 }
 
@@ -340,7 +389,11 @@ function evalStringExpr(
   return { value, next: i }
 }
 
-function evalStringArray(tokens: Tok[], start: number, constStrs: Map<string, string>): { items: string[]; next: number } | null {
+function evalStringArray(
+  tokens: Tok[],
+  start: number,
+  constStrs: Map<string, string>,
+): { items: string[]; next: number } | null {
   if (!isPunct(tokens[start], "[")) return null
   const { inner, after } = sliceInside(tokens, start, "[", "]")
   const items: string[] = []
@@ -366,7 +419,8 @@ function splitTopArgs(tokens: Tok[]): Tok[][] {
   let depth = 0
   for (const t of tokens) {
     if (t.kind === "punct" && (t.value === "(" || t.value === "[" || t.value === "{")) depth++
-    else if (t.kind === "punct" && (t.value === ")" || t.value === "]" || t.value === "}")) depth = Math.max(0, depth - 1)
+    else if (t.kind === "punct" && (t.value === ")" || t.value === "]" || t.value === "}"))
+      depth = Math.max(0, depth - 1)
     if (depth === 0 && isPunct(t, ",")) {
       args.push(cur)
       cur = []
@@ -382,7 +436,8 @@ function isBoolTrue(tokens: Tok[], start: number, constBools: Map<string, boolea
   const t = tokens[start]
   if (!t) return false
   if (isId(t, "true")) return true
-  if (isPunct(t, "!") && tokens[start + 1]?.kind === "num" && tokens[start + 1]!.value === "0") return true
+  const nextTok = tokens[start + 1]
+  if (isPunct(t, "!") && nextTok?.kind === "num" && nextTok.value === "0") return true
   if (t.kind === "id" && constBools.get(t.value) === true) return true
   return false
 }
@@ -398,7 +453,8 @@ function objectHasForceTrue(tokens: Tok[], constBools: Map<string, boolean>, for
     const isForceKey = isId(cur, "force") || (cur.kind === "str" && cur.value === "force")
     if (!isForceKey) continue
     if (isPunct(next, ":") && isBoolTrue(tokens, i + 2, constBools)) return true
-    if (isId(cur, "force") && (!next || isPunct(next, ",") || isPunct(next, "}")) && constBools.get("force") === true) return true
+    if (isId(cur, "force") && (!next || isPunct(next, ",") || isPunct(next, "}")) && constBools.get("force") === true)
+      return true
   }
   return false
 }
@@ -419,7 +475,10 @@ function dashboardPortList(): string[] {
 
 function loopbackPortRe(): RegExp {
   const list = dashboardPortList()
-  return new RegExp(`(?:localhost|127(?:\\.\\d{1,3}){3}|\\[?::1\\]?|0\\.0\\.0\\.0)[:/ \\t]+(?:${list.join("|")})(?!\\d)`, "i")
+  return new RegExp(
+    `(?:localhost|127(?:\\.\\d{1,3}){3}|\\[?::1\\]?|0\\.0\\.0\\.0)[:/ \\t]+(?:${list.join("|")})(?!\\d)`,
+    "i",
+  )
 }
 
 function dashboardPortTokenRe(): RegExp {
@@ -514,7 +573,11 @@ export function inspectExecute(code: string, depth = 0): ExecuteInspection {
         constBools.set(name.value, true)
         continue
       }
-      if (isId(toks[valIdx], "false") || (isPunct(toks[valIdx], "!") && toks[valIdx + 1]?.kind === "num" && toks[valIdx + 1]!.value === "1")) {
+      const nextVal = toks[valIdx + 1]
+      if (
+        isId(toks[valIdx], "false") ||
+        (isPunct(toks[valIdx], "!") && nextVal?.kind === "num" && nextVal.value === "1")
+      ) {
         constBools.set(name.value, false)
         continue
       }
@@ -558,8 +621,9 @@ export function inspectExecute(code: string, depth = 0): ExecuteInspection {
       ) {
         let j = i + 1
         let ns: string | null = null
-        if ((isPunct(toks[j], ".") || isPunct(toks[j], "?.")) && toks[j + 1]?.kind === "id") {
-          ns = toks[j + 1]!.value
+        const nsTok = toks[j + 1]
+        if ((isPunct(toks[j], ".") || isPunct(toks[j], "?.")) && nsTok?.kind === "id") {
+          ns = nsTok.value
           j += 2
         } else if (isPunct(toks[j], "[")) {
           const { inner, after } = sliceInside(toks, j, "[", "]")
@@ -572,8 +636,9 @@ export function inspectExecute(code: string, depth = 0): ExecuteInspection {
           opaqueTools = OPAQUE_TOOLS_MSG
         } else if (ns === "opencode" || mentionsGuarded) {
           const segs: string[] = []
-          while ((isPunct(toks[j], ".") || isPunct(toks[j], "?.")) && toks[j + 1]?.kind === "id") {
-            segs.push(toks[j + 1]!.value)
+          let segTok: Tok | undefined
+          while ((isPunct(toks[j], ".") || isPunct(toks[j], "?.")) && (segTok = toks[j + 1])?.kind === "id") {
+            segs.push(segTok.value)
             j += 2
           }
           if (isPunct(toks[j], "[")) {
@@ -608,13 +673,18 @@ export function inspectExecute(code: string, depth = 0): ExecuteInspection {
           if (isPunct(next, ":")) {
             const expr = evalStringExpr(toks, i + 2, constStrs, constNums)
             if (expr) addCmd(expr.value)
-          } else if (cur.kind === "id" && (!next || isPunct(next, ",") || isPunct(next, "}")) && constStrs.has("command")) {
+          } else if (
+            cur.kind === "id" &&
+            (!next || isPunct(next, ",") || isPunct(next, "}")) &&
+            constStrs.has("command")
+          ) {
             addCmd(constStrs.get("command")!)
           }
         } else if (key === "code" && depth < 2) {
           let nested: string | null = null
           if (isPunct(next, ":")) nested = evalStringExpr(toks, i + 2, constStrs, constNums)?.value ?? null
-          else if (cur.kind === "id" && (!next || isPunct(next, ",") || isPunct(next, "}")) && constStrs.has("code")) nested = constStrs.get("code")!
+          else if (cur.kind === "id" && (!next || isPunct(next, ",") || isPunct(next, "}")) && constStrs.has("code"))
+            nested = constStrs.get("code")!
           if (nested) {
             const inner = inspectExecute(nested, depth + 1)
             for (const c of inner.commands) addCmd(c)
@@ -626,8 +696,9 @@ export function inspectExecute(code: string, depth = 0): ExecuteInspection {
       }
 
       // 2) Tagged template shell call: `` $`...` `` / `` Bun.$`...` ``
-      if (isId(cur, "$") && (next?.kind === "tpl" || next?.kind === "str")) {
-        addCmd(next.kind === "str" ? next.value : renderTpl(next.parts, constStrs, constNums))
+      if (isId(cur, "$") && next) {
+        if (next.kind === "str") addCmd(next.value)
+        else if (next.kind === "tpl") addCmd(renderTpl(next.parts, constStrs, constNums))
       }
 
       // 3) Call name via identifier or bracket string (`tools.shell(...)`, `tools["shell"](...)`, `worktree_remove(...)`)
@@ -663,7 +734,9 @@ export function inspectExecute(code: string, depth = 0): ExecuteInspection {
 
       const isShellCall =
         SHELL_CALLS.has(callName) ||
-        (callName === "exec" && (!isPunct(prev, ".") && !isPunct(prev, "?.") || (receiver?.kind === "id" && EXEC_RECEIVERS.has(receiver.value))))
+        (callName === "exec" &&
+          ((!isPunct(prev, ".") && !isPunct(prev, "?.")) ||
+            (receiver?.kind === "id" && EXEC_RECEIVERS.has(receiver.value))))
       if (isShellCall) {
         const { inner } = sliceInside(toks, paren, "(", ")")
         const args = splitTopArgs(inner)
@@ -696,7 +769,10 @@ export function inspectExecute(code: string, depth = 0): ExecuteInspection {
   return out
 }
 
-export function guardExecute(env: Env, shellGuards: ReadonlyArray<(env: Env) => Out | null> = [guardShell]): Out | null {
+export function guardExecute(
+  env: Env,
+  shellGuards: ReadonlyArray<(env: Env) => Out | null> = [guardShell],
+): Out | null {
   if (env.ev.toolName !== "execute") return null
   const code = String(env.ev.input?.code ?? "")
   if (!code.trim()) return null
@@ -734,6 +810,7 @@ export function guardExecute(env: Env, shellGuards: ReadonlyArray<(env: Env) => 
     const denied = note(hit(env, "opaque-exec", opaqueTools))
     if (denied) return denied
   }
-  if (advised) return Object.keys(data).length ? { ...advised, data } : advised
+  const adv = advised as Out | null
+  if (adv) return Object.keys(data).length ? { ...adv, data } : adv
   return Object.keys(data).length ? allow({ data }) : null
 }

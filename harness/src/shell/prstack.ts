@@ -6,9 +6,30 @@ import { cdDir, parse, type Parsed } from "./parse.ts"
 const TARGET_REPO = "chamberlaingroup-myq-shared/bt-hub"
 const STALE_PR_MS = 72 * 60 * 60 * 1000
 const PR_CREATE_VALUE_FLAGS = new Set([
-  "-R", "--repo", "-B", "--base", "-H", "--head", "-l", "--label",
-  "-t", "--title", "-b", "--body", "-F", "--body-file",
-  "-a", "--assignee", "-r", "--reviewer", "-p", "--project", "-m", "--milestone", "-T", "--template",
+  "-R",
+  "--repo",
+  "-B",
+  "--base",
+  "-H",
+  "--head",
+  "-l",
+  "--label",
+  "-t",
+  "--title",
+  "-b",
+  "--body",
+  "-F",
+  "--body-file",
+  "-a",
+  "--assignee",
+  "-r",
+  "--reviewer",
+  "-p",
+  "--project",
+  "-m",
+  "--milestone",
+  "-T",
+  "--template",
 ])
 
 interface OpenPr {
@@ -80,14 +101,23 @@ function parseGhPrCreate(c: string[]): { base: string; repo: string | null; labe
 
 function hasStackExemptLabel(labels: unknown): boolean {
   if (!Array.isArray(labels)) return false
-  return labels.some((l) => l === "stack-exempt" || (typeof l === "object" && l !== null && (l as { name?: unknown }).name === "stack-exempt"))
+  return labels.some(
+    (l) =>
+      l === "stack-exempt" ||
+      (typeof l === "object" && l !== null && (l as { name?: unknown }).name === "stack-exempt"),
+  )
 }
 
 function prUnits(files: unknown): Set<string> {
   const out = new Set<string>()
   if (!Array.isArray(files)) return out
   for (const f of files) {
-    const p = typeof f === "string" ? f : typeof f === "object" && f !== null && typeof (f as { path?: unknown }).path === "string" ? (f as { path: string }).path : ""
+    const p =
+      typeof f === "string"
+        ? f
+        : typeof f === "object" && f !== null && typeof (f as { path?: unknown }).path === "string"
+          ? (f as { path: string }).path
+          : ""
     const u = unitOf(p)
     if (u) out.add(u)
   }
@@ -102,10 +132,12 @@ export function prStack(P: Parsed, cwd: string): string | null {
     if (parsed.labels.includes("stack-exempt")) continue
 
     const dir = cdDir(P.dirs[n], cwd)
-    const targetRepo = parsed.repo ?? (() => {
-      const r = git(["remote", "get-url", "origin"], dir)
-      return r.ok ? repoFromRemote(r.out) : null
-    })()
+    const targetRepo =
+      parsed.repo ??
+      (() => {
+        const r = git(["remote", "get-url", "origin"], dir)
+        return r.ok ? repoFromRemote(r.out) : null
+      })()
     if (targetRepo !== TARGET_REPO) continue
 
     const diff = git(["diff", "--name-only", "origin/main...HEAD"], dir)
@@ -120,7 +152,20 @@ export function prStack(P: Parsed, cwd: string): string | null {
     // Pass {} so spawnGh builds `{ ...process.env }` and resolves `gh` against the current PATH.
     const { r: listed } = runGhForRepo(
       "ChamberlainGroup-myQ-Shared/bt-hub",
-      ["pr", "list", "-R", "ChamberlainGroup-myQ-Shared/bt-hub", "--state", "open", "--base", "main", "--limit", "100", "--json", "number,headRefName,headRefOid,labels,files,updatedAt"],
+      [
+        "pr",
+        "list",
+        "-R",
+        "ChamberlainGroup-myQ-Shared/bt-hub",
+        "--state",
+        "open",
+        "--base",
+        "main",
+        "--limit",
+        "100",
+        "--json",
+        "number,headRefName,headRefOid,labels,files,updatedAt",
+      ],
       (a, e) => spawnGh(a, e ?? {}),
     )
     if (listed.code !== 0) continue
@@ -134,7 +179,8 @@ export function prStack(P: Parsed, cwd: string): string | null {
     }
 
     for (const pr of prs) {
-      if (typeof pr.number !== "number" || typeof pr.headRefName !== "string" || typeof pr.headRefOid !== "string") continue
+      if (typeof pr.number !== "number" || typeof pr.headRefName !== "string" || typeof pr.headRefOid !== "string")
+        continue
       if (isStalePr(pr.updatedAt)) continue
       if (hasStackExemptLabel(pr.labels)) continue
       const theirUnits = prUnits(pr.files)

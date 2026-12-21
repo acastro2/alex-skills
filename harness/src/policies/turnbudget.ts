@@ -10,7 +10,17 @@ export const RULE = "turn-budget"
 export const DEFAULT_BUDGET = 150
 const WARN_RATIO = 0.8
 
-const EXEMPT_TOOLS = new Set(["question", "askuserquestion", "read", "grep", "glob", "subagent", "task", "agent", "subtask"])
+const EXEMPT_TOOLS = new Set([
+  "question",
+  "askuserquestion",
+  "read",
+  "grep",
+  "glob",
+  "subagent",
+  "task",
+  "agent",
+  "subtask",
+])
 const EXEMPT_HARNESS = new Set([
   "wrap_up",
   "workstream_update",

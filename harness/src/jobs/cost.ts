@@ -55,7 +55,14 @@ function chicagoMidnightMs(year: number, month: number, day: number): number {
   for (let i = 0; i < 3; i++) {
     const p = partsMap(CHICAGO_FULL_FMT, guess)
     const hr = p.hour === "24" ? 0 : Number(p.hour)
-    const localAsUtc = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), hr, Number(p.minute), Number(p.second))
+    const localAsUtc = Date.UTC(
+      Number(p.year),
+      Number(p.month) - 1,
+      Number(p.day),
+      hr,
+      Number(p.minute),
+      Number(p.second),
+    )
     const diff = localAsUtc - targetUtc
     if (diff === 0) break
     guess -= diff
@@ -121,7 +128,9 @@ export async function runCostDaily(db: Database, opts: CostDailyOpts = {}): Prom
   let alerted = false
   if (summary.usd >= threshold) {
     const alreadyAlerted = db
-      .query("select 1 as x from journal where event = 'cost.alert' and outcome = 'ok' and json_extract(data_json, '$.day') = ? limit 1")
+      .query(
+        "select 1 as x from journal where event = 'cost.alert' and outcome = 'ok' and json_extract(data_json, '$.day') = ? limit 1",
+      )
       .get(day)
     if (!alreadyAlerted) {
       const target = db
@@ -344,7 +353,10 @@ export function renderCostWeeklyReport(d: CostWeeklyData): string {
   if (d.top_sessions.length === 0) {
     lines.push("- none (no Claude spend in window)")
   } else {
-    lines.push("| Session | Source | Claude $ | Calls | Avg Context | Merged PRs |", "| --- | --- | ---: | ---: | ---: | ---: |")
+    lines.push(
+      "| Session | Source | Claude $ | Calls | Avg Context | Merged PRs |",
+      "| --- | --- | ---: | ---: | ---: | ---: |",
+    )
     for (const s of d.top_sessions) {
       lines.push(
         `| \`${s.session_id}\` | ${s.source} | ${fmtUsd(s.usd)} | ${s.calls} | ${s.avg_context_tokens.toLocaleString("en-US")} | ${s.merged_prs} |`,
@@ -370,10 +382,7 @@ export async function runCostWeekly(db: Database, opts: CostWeeklyOpts = {}): Pr
   const opencodeDb = opts.opencodeDb ?? defaultOpenCodeDbPath()
   const claudeDir = opts.claudeDir ?? defaultClaudeProjectsDir()
 
-  const calls = [
-    ...readOpenCodeUsage(opencodeDb, since, now),
-    ...readClaudeTranscriptUsage(claudeDir, since, now),
-  ]
+  const calls = [...readOpenCodeUsage(opencodeDb, since, now), ...readClaudeTranscriptUsage(claudeDir, since, now)]
   const summary = summarizeUsage(calls, table)
   const rootOf = buildRootMap(db)
   const mergedByRoot = collectMergedPrsBySession(db, since, now, rootOf)

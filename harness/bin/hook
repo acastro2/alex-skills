@@ -16,7 +16,11 @@ state="${HARNESS_STATE_DIR:-${HOME:-}/.local/state/harness}"
 bun="$state/bin/bun"
 [ -x "$bun" ] || bun="$(command -v bun 2>/dev/null)" || bun=""
 [ -n "$bun" ] && [ -x "$bun" ] || deny
-[ -f "${1:-}" ] || deny
+if [ "${1:-}" = "--aot-program-file" ]; then
+  [ -f "${2:-}" ] || deny
+else
+  [ -f "${1:-}" ] || deny
+fi
 
 "$bun" "$@"
 rc=$?

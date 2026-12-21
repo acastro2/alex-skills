@@ -279,13 +279,14 @@ The UI (`harness/ui/app/` and `harness/ui/office/`) streams snapshots over SSE (
 
 | Entry point | Purpose |
 | --- | --- |
-| `harness/bin/harness` | Runs `harness/src/cli.ts`: `harness requests` (read-only), `harness approve <sha8>` (requires `/dev/tty`, typed digest, and Touch ID on macOS), `harness open [--hours N] [--dry-run]` (opens in-progress OpenCode chats as Rex tabs, waiting first; no TTY needed), and `harness transfer <prepare|stage|release|activate|cancel|lease-status|renew|reclaim> ...` (prints clean JSON to stdout) |
+| `harness/bin/harness` | Runs `harness/dist/cli.aot` via `--aot-program-file` when compiled, else `harness/src/cli.ts`: `harness requests` (read-only), `harness approve <sha8>` (requires `/dev/tty`, typed digest, and Touch ID on macOS), `harness open [--hours N] [--dry-run]` (opens in-progress OpenCode chats as Rex tabs, waiting first; no TTY needed), and `harness transfer <prepare|stage|release|activate|cancel|lease-status|renew|reclaim> ...` (prints clean JSON to stdout) |
 | `harness/bin/harness-rollback` | Out-of-band rollback to the previous verified `applied/<sha>` tree without depending on installed hooks |
 | `harness/bin/harness-service` | Installs, uninstalls, or checks the `harness-serve` user service (`systemd --user` on Linux, LaunchAgent on macOS) |
-| `harness/bin/harness-serve-run` | Execs `bun` against `~/.local/state/harness/current/harness/src/serve/main.ts` so `harness_apply` takes effect on restart |
+| `harness/bin/harness-serve-run` | Execs `bun` against `~/.local/state/harness/current/harness/dist/serve.aot` (`--aot-program-file`) when compiled, else `src/serve/main.ts`, so `harness_apply` takes effect on restart |
 | `harness/bin/harness-tls` | Issues or checks the `mkcert` localhost TLS certificate in `~/.config/harness/tls/` |
-| `harness/bin/hook` | POSIX `/bin/sh` fail-closed wrapper for Claude Code `PreToolUse` hooks |
-| `harness/src/install.ts` | Writes Claude Code hook entries and the OpenCode plugin shim from `harness/src/manifest.ts` |
+| `harness/bin/hook` | POSIX `/bin/sh` fail-closed wrapper for Claude Code `PreToolUse` hooks (accepts `--aot-program-file <file.aot>` or `<script.ts>`) |
+| `harness/src/compile.ts` | Compiles `guard-lite.ts`, `src/adapters/claude.ts`, `src/cli.ts`, `src/mcp/agent.ts`, and `src/serve/main.ts` to `harness/dist/*.aot` with Bun 1.5.0 (`--no-compile-runtime --compile-in-place`); run automatically during `harness_apply` |
+| `harness/src/install.ts` | Writes Claude Code hook entries (using `--aot-program-file dist/*.aot` when present, else `.ts`) and the OpenCode plugin shim (`opencode-plugin.ts` stays `.ts`) from `harness/src/manifest.ts` |
 
 `harness/src/install.ts` updates OpenCode V2 `mcp.servers.harness.command` (and V1 `mcp.harness.command`) using `{env:HOME}` so `opencode.jsonc` stays portable across macOS and Linux.
 
@@ -294,6 +295,10 @@ The UI (`harness/ui/app/` and `harness/ui/office/`) streams snapshots over SSE (
 Run targeted checks from `harness/` (run `bun install` inside a fresh worktree's `harness/` folder first):
 
 ```bash
+# Type-check, lint, format-check, and compile AOT entrypoints (Bun 1.5.0)
+bun check && bun lint && bun fmt --check
+bun src/compile.ts
+
 # Run one targeted test file (never run the full suite locally unless needed)
 bun test tests/shell.test.ts
 

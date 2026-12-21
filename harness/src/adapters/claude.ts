@@ -19,7 +19,11 @@ function denyOutput(message: string): HookResult {
   return {
     code: 0,
     stdout: JSON.stringify({
-      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: message },
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: message,
+      },
     }),
   }
 }
@@ -60,7 +64,11 @@ function toResult(name: EventName, stdin: any, d: Decision): HookResult {
         return {
           code: 0,
           stdout: JSON.stringify({
-            hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason },
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "ask",
+              permissionDecisionReason: reason,
+            },
           }),
         }
       }
@@ -106,7 +114,9 @@ export async function handle(name: EventName, raw: string): Promise<HookResult> 
     const d = await decideWithFallback(ev)
     return toResult(name, stdin, d)
   } catch {
-    return name === "tool.before" ? denyOutput("harness unavailable: fallback guard failed; retry after recovery.") : SILENT
+    return name === "tool.before"
+      ? denyOutput("harness unavailable: fallback guard failed; retry after recovery.")
+      : SILENT
   }
 }
 

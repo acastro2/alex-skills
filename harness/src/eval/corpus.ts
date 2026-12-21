@@ -162,7 +162,12 @@ export function extractOpenCode(dbPath: string, sinceMs: number): CorpusCall[] {
 
 export const stateDir = () => process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness")
 
-export async function buildCorpus(opts: { days: number; claudeDir: string; opencodeDb: string; now?: number }): Promise<CorpusCall[]> {
+export async function buildCorpus(opts: {
+  days: number
+  claudeDir: string
+  opencodeDb: string
+  now?: number
+}): Promise<CorpusCall[]> {
   const since = (opts.now ?? Date.now()) - opts.days * 86_400_000
   const all = [...(await extractClaude(opts.claudeDir, since)), ...extractOpenCode(opts.opencodeDb, since)]
   return all.sort((a, b) => a.time - b.time)
@@ -192,5 +197,13 @@ if (import.meta.main) {
   writeFileSync(out, calls.map((c) => JSON.stringify(c)).join("\n") + "\n", { mode: 0o600 })
   const by: Record<string, number> = {}
   for (const c of calls) by[c.source] = (by[c.source] ?? 0) + 1
-  console.log(JSON.stringify({ out, days, total: calls.length, bySource: by, withResult: calls.filter((c) => c.hadResult).length }))
+  console.log(
+    JSON.stringify({
+      out,
+      days,
+      total: calls.length,
+      bySource: by,
+      withResult: calls.filter((c) => c.hadResult).length,
+    }),
+  )
 }

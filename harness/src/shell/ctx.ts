@@ -47,10 +47,16 @@ export function squashPatchOnDefault(repoRoot: string, defRef: string, tipRef: s
   const names = git(["diff", "--name-only", "--no-renames", "-z", mb.out, tipRef], repoRoot)
   const file = names.ok ? Buffer.from(names.buf).toString().split("\0").find(Boolean) : undefined
   if (!file) return false
-  const revs = git(["rev-list", "--no-merges", "--max-count=200", `${mb.out}..${defRef}`, "--", `:(literal)${file}`], repoRoot)
+  const revs = git(
+    ["rev-list", "--no-merges", "--max-count=200", `${mb.out}..${defRef}`, "--", `:(literal)${file}`],
+    repoRoot,
+  )
   const shas = revs.ok ? revs.out.split("\n").filter(Boolean) : []
   if (!shas.length) return false
-  const patches = git(["show", "-p", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--format=commit %H", ...shas], repoRoot)
+  const patches = git(
+    ["show", "-p", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--format=commit %H", ...shas],
+    repoRoot,
+  )
   if (!patches.ok || !patches.buf.length) return false
   const ids = git(["patch-id", "--stable"], repoRoot, patches.buf)
   if (!ids.ok || !ids.out) return false
@@ -68,7 +74,9 @@ export function ghMergedPrMatches(repoRoot: string, branchName: string, tipOid: 
     const prs = JSON.parse(r.stdout?.toString() ?? "")
     if (!Array.isArray(prs)) return false
     const want = tipOid.toLowerCase()
-    return prs.some((p) => p && typeof p === "object" && typeof p.headRefOid === "string" && p.headRefOid.toLowerCase() === want)
+    return prs.some(
+      (p) => p && typeof p === "object" && typeof p.headRefOid === "string" && p.headRefOid.toLowerCase() === want,
+    )
   } catch {
     return false
   }
@@ -108,14 +116,23 @@ export function provenMerged(repoRoot: string, remote: string, tipRef: string, b
 }
 
 function mergedOnRemote(repoRoot: string, remote: string, branch: string): boolean {
-  if (!remote || !branch || remote.startsWith("-") || branch.startsWith("-") || remote.includes("..") || branch.includes("..")) return false
+  if (
+    !remote ||
+    !branch ||
+    remote.startsWith("-") ||
+    branch.startsWith("-") ||
+    remote.includes("..") ||
+    branch.includes("..")
+  )
+    return false
   const clean = branch.startsWith("refs/heads/") ? branch.slice("refs/heads/".length) : branch
   if (!clean || clean.startsWith("-") || clean.startsWith("refs/") || isDefaultName(clean)) return false
   return provenMerged(repoRoot, remote, `refs/remotes/${remote}/${clean}`, clean)
 }
 
 function mergedLocal(repoRoot: string, branch: string): boolean {
-  if (!branch || branch.startsWith("-") || branch.startsWith("refs/") || branch.includes("..") || isDefaultName(branch)) return false
+  if (!branch || branch.startsWith("-") || branch.startsWith("refs/") || branch.includes("..") || isDefaultName(branch))
+    return false
   const wt = git(["worktree", "list", "--porcelain"], repoRoot)
   if (!wt.ok || !wt.out) return false
   const ref = `refs/heads/${branch}`
@@ -182,7 +199,8 @@ export function shellCtx(cwd: string, only?: readonly string[]): ShellCtx {
     allowRoots: roots,
     branch,
     isTrackedOrIgnored: (p) =>
-      !!repoRoot && (git(["ls-files", "--error-unmatch", "--", p], repoRoot).ok || git(["check-ignore", "-q", "--", p], repoRoot).ok),
+      !!repoRoot &&
+      (git(["ls-files", "--error-unmatch", "--", p], repoRoot).ok || git(["check-ignore", "-q", "--", p], repoRoot).ok),
     isMergedRemote: (remote, b) => !!repoRoot && mergedOnRemote(repoRoot, remote, b),
     isMergedLocal: (b) => !!repoRoot && mergedLocal(repoRoot, b),
     only,

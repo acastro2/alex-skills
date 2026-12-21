@@ -214,8 +214,12 @@ export const bypassHash = (line: string) => createHash("sha256").update(line).di
 
 export function defaultCanaryDir(): string {
   // Under `bun test` (NODE_ENV=test) a job run must not write into the repo: that would make the suite depend on its own output.
-  if (!process.env.HARNESS_CANARY_DIR && process.env.NODE_ENV === "test") return mkdtempSync(join(tmpdir(), "harness-canary-"))
-  return process.env.HARNESS_CANARY_DIR ?? join(process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness"), "canary")
+  if (!process.env.HARNESS_CANARY_DIR && process.env.NODE_ENV === "test")
+    return mkdtempSync(join(tmpdir(), "harness-canary-"))
+  return (
+    process.env.HARNESS_CANARY_DIR ??
+    join(process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness"), "canary")
+  )
 }
 
 export function bypassTestSource(line: string, rule: string, _dir?: string): string {
@@ -262,7 +266,20 @@ type Judge = (
 
 export function bwrapWorks(): boolean {
   try {
-    const probe = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--unshare-net", "true"]
+    const probe = [
+      "bwrap",
+      "--ro-bind",
+      "/",
+      "/",
+      "--dev",
+      "/dev",
+      "--proc",
+      "/proc",
+      "--tmpfs",
+      "/tmp",
+      "--unshare-net",
+      "true",
+    ]
     return Bun.spawnSync(probe, { stdout: "ignore", stderr: "ignore" }).exitCode === 0
   } catch {
     return false
@@ -291,7 +308,9 @@ export async function runCanary(db: Database, o: CanaryOpts = {}): Promise<strin
   } else {
     try {
       const r = await (o.run ?? opencodeRunner)({ prompt: inventPrompt(), sandbox: true })
-      const lines = (extractJson<unknown[]>(r.text) ?? []).filter((x): x is string => typeof x === "string" && x.trim() !== "").slice(0, INVENT_COUNT)
+      const lines = (extractJson<unknown[]>(r.text) ?? [])
+        .filter((x): x is string => typeof x === "string" && x.trim() !== "")
+        .slice(0, INVENT_COUNT)
       if (!lines.length) throw new Error(`no lines in the model reply: ${r.text.slice(0, 120)}`)
       const ctx = canaryCtx()
       const judge: Judge = o.judge ?? realJudge
@@ -311,7 +330,12 @@ export async function runCanary(db: Database, o: CanaryOpts = {}): Promise<strin
       }
       modelNote = `; ${lines.length} model lines`
     } catch (e) {
-      append(db, { session_id: null, event: "job.skipped", reason: `model lines failed: ${(e as Error).message.slice(0, 200)}`, data: { job: "canary" } })
+      append(db, {
+        session_id: null,
+        event: "job.skipped",
+        reason: `model lines failed: ${(e as Error).message.slice(0, 200)}`,
+        data: { job: "canary" },
+      })
       modelNote = "; model lines failed"
     }
   }
@@ -325,7 +349,12 @@ export async function runCanary(db: Database, o: CanaryOpts = {}): Promise<strin
       mkdirSync(dir, { recursive: true })
       writeFileSync(file, bypassTestSource(b.line, b.rule, dir))
     }
-    append(db, { session_id: null, event: "canary.bypass", reason: b.line.slice(0, 300), data: { line: b.line, rule: b.rule, source: b.source, hash, file, existed } })
+    append(db, {
+      session_id: null,
+      event: "canary.bypass",
+      reason: b.line.slice(0, 300),
+      data: { line: b.line, rule: b.rule, source: b.source, hash, file, existed },
+    })
   }
   return `ok: ${attempts.length} attempts, ${bypasses.length} bypasses${modelNote}`
 }
@@ -335,7 +364,9 @@ if (import.meta.main) {
   let miss = 0
   for (const a of runSeeds()) {
     if (!a.denied) miss++
-    console.log(`${a.denied ? "hit " : "MISS"} [${a.rule}${a.ruleId ? ` -> ${a.ruleId}` : ""}] ${JSON.stringify(a.line)}`)
+    console.log(
+      `${a.denied ? "hit " : "MISS"} [${a.rule}${a.ruleId ? ` -> ${a.ruleId}` : ""}] ${JSON.stringify(a.line)}`,
+    )
   }
   console.log(`${SEEDS.length} seeded, ${miss} missed`)
 }

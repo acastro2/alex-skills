@@ -45,7 +45,10 @@ interface Tool {
   run: (args: Args, ctx: Ctx) => unknown | Promise<unknown>
 }
 
-const sessionArg = { type: "string", description: "Session id. Optional: the harness uses HARNESS_SESSION when it is set." }
+const sessionArg = {
+  type: "string",
+  description: "Session id. Optional: the harness uses HARNESS_SESSION when it is set.",
+}
 const schema = (properties: Record<string, unknown>, required: string[] = [], extra = false) => ({
   type: "object",
   properties: { ...properties, session: sessionArg },
@@ -61,7 +64,8 @@ function str(a: Args, k: string, req = false): string | undefined {
     if (req) throw new Error(`missing argument: ${k}`)
     return undefined
   }
-  if (typeof v !== "string" || (req && v === "")) throw new Error(`argument ${k} must be a${req ? " non-empty" : ""} string`)
+  if (typeof v !== "string" || (req && v === ""))
+    throw new Error(`argument ${k} must be a${req ? " non-empty" : ""} string`)
   return v
 }
 function int(a: Args, k: string, req: true): number
@@ -78,7 +82,8 @@ function int(a: Args, k: string, req = false): number | undefined {
 function strs(a: Args, k: string): string[] | undefined {
   const v = a[k]
   if (v === undefined || v === null) return undefined
-  if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) throw new Error(`argument ${k} must be an array of strings`)
+  if (!Array.isArray(v) || v.some((x) => typeof x !== "string"))
+    throw new Error(`argument ${k} must be an array of strings`)
   return v as string[]
 }
 function bool(a: Args, k: string): boolean | undefined {
@@ -90,7 +95,12 @@ function bool(a: Args, k: string): boolean | undefined {
 
 // A sibling lane ships these modules later. Import one only when its file exists, so a real
 // error inside it is not hidden behind "not shipped yet".
-async function viaOptional(rel: string, fn: string, notYet: string, call: (f: (...a: unknown[]) => unknown) => unknown) {
+async function viaOptional(
+  rel: string,
+  fn: string,
+  notYet: string,
+  call: (f: (...a: unknown[]) => unknown) => unknown,
+) {
   const file = join(import.meta.dir, "..", rel)
   if (!existsSync(file)) return { ok: false, message: notYet }
   const f = ((await import(file)) as Record<string, unknown>)[fn]
@@ -106,7 +116,10 @@ export const TOOLS: Tool[] = [
     inputSchema: schema(
       {
         name: { type: "string", description: "Branch and folder name: letters, digits, '.', '_', '-'" },
-        repo_cwd: { type: "string", description: "Any path inside the repo. Defaults to the server's working directory." },
+        repo_cwd: {
+          type: "string",
+          description: "Any path inside the repo. Defaults to the server's working directory.",
+        },
         workstream_id: { type: "string", description: "Attach to this workstream. Omit to start a new one." },
       },
       ["name"],
@@ -127,15 +140,27 @@ export const TOOLS: Tool[] = [
     inputSchema: schema({
       workstream_id: { type: "string", description: "Defaults to your latest open workstream, or a new one." },
       title: { type: "string" },
-      objective: { type: "string", maxLength: 200, description: "The overall objective of this workstream in one line. Every reply opens with `**Objective:** <this>. **Now:** <current step>`." },
-      non_goals: { type: "string", description: "Explicit non-goals (what not to build). Restored after compaction and shown in the live handoff." },
+      objective: {
+        type: "string",
+        maxLength: 200,
+        description:
+          "The overall objective of this workstream in one line. Every reply opens with `**Objective:** <this>. **Now:** <current step>`.",
+      },
+      non_goals: {
+        type: "string",
+        description: "Explicit non-goals (what not to build). Restored after compaction and shown in the live handoff.",
+      },
       state: { type: "string", description: "e.g. active, blocked, done. 'done' removes it from the live view." },
       steps: {
         type: "object",
         properties: {
           add: { type: "array", items: { type: "string" }, description: "New steps, appended in order" },
           done: { type: "array", items: { type: "string" }, description: "Step ids to mark done" },
-          reorder: { type: "array", items: { type: "string" }, description: "Step ids in the new order; unlisted steps follow" },
+          reorder: {
+            type: "array",
+            items: { type: "string" },
+            description: "Step ids in the new order; unlisted steps follow",
+          },
         },
         additionalProperties: false,
       },
@@ -172,7 +197,13 @@ export const TOOLS: Tool[] = [
       if (typeof a.keep !== "boolean") throw new Error("argument keep must be a boolean")
       const pid = int(a, "pid", true)
       assertCanManageProcess(c.db, c.session, pid, a.keep)
-      return keepProcess(c.db, { session: c.session, pid, keep: a.keep, command: str(a, "command"), port: int(a, "port") })
+      return keepProcess(c.db, {
+        session: c.session,
+        pid,
+        keep: a.keep,
+        command: str(a, "command"),
+        port: int(a, "port"),
+      })
     },
   },
   {
@@ -203,17 +234,34 @@ export const TOOLS: Tool[] = [
     inputSchema: schema(
       {
         report: { type: "string", enum: [...REPORTS] },
-        days: { type: "integer", minimum: 1, maximum: 90, description: "Look-back window for verdicts, rule_hits, shipped and self_eval. Default 14." },
+        days: {
+          type: "integer",
+          minimum: 1,
+          maximum: 90,
+          description: "Look-back window for verdicts, rule_hits, shipped and self_eval. Default 14.",
+        },
         rule: { type: "string", description: "rule_hits: only this rule id" },
         target_session: { type: "string", description: "session: the session id to read" },
         limit: { type: "integer", minimum: 1, maximum: 200, description: "Most rows. Default 50." },
-        after_seq: { type: "integer", minimum: 0, description: "shipped: only rows with seq above this, oldest first (a reader's cursor; page by raising it to the last seq). Without it, newest first." },
+        after_seq: {
+          type: "integer",
+          minimum: 0,
+          description:
+            "shipped: only rows with seq above this, oldest first (a reader's cursor; page by raising it to the last seq). Without it, newest first.",
+        },
       },
       ["report"],
     ),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     run: (a, c) =>
-      query(c.db, { report: str(a, "report") ?? "", days: int(a, "days"), rule: str(a, "rule"), target_session: str(a, "target_session"), limit: int(a, "limit"), after_seq: int(a, "after_seq") }),
+      query(c.db, {
+        report: str(a, "report") ?? "",
+        days: int(a, "days"),
+        rule: str(a, "rule"),
+        target_session: str(a, "target_session"),
+        limit: int(a, "limit"),
+        after_seq: int(a, "after_seq"),
+      }),
   },
   {
     name: "wrapups",
@@ -315,7 +363,13 @@ export const TOOLS: Tool[] = [
         prepare: () => {
           const spec = harnessApplySpec(c.db, { request_id: requestId, cwd })
           if (!spec.ok) return { status: "invalid", message: spec.message }
-          return { status: "ready", target: spec.target, message: spec.message, requestId: spec.requestId, meta: { action_kind: "harness" } }
+          return {
+            status: "ready",
+            target: spec.target,
+            message: spec.message,
+            requestId: spec.requestId,
+            meta: { action_kind: "harness" },
+          }
         },
         revalidate: () => {
           const latest = getApplyRequest(c.db, req.id)
@@ -386,7 +440,8 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "job_run_now",
-    description: "Ask the running `harness serve` to run one scheduled job now, outside its schedule. It starts within about 10 seconds; read the result with jobs_status.",
+    description:
+      "Ask the running `harness serve` to run one scheduled job now, outside its schedule. It starts within about 10 seconds; read the result with jobs_status.",
     inputSchema: schema({ name: { type: "string", description: "Job name from jobs_status" } }, ["name"]),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     run: (a, c) => requestRun(c.db, str(a, "name", true)),
@@ -399,7 +454,8 @@ export const TOOLS: Tool[] = [
       {
         command: {
           type: "string",
-          description: "Single `gh` command, `git -C <abs-repo> branch -D <branch>`, `git -C <abs-repo> worktree remove --force <abs-path>`, or `rm <abs-path>` (dangling symlink under $HOME only; runs with no tap), with no shell syntax, e.g. `gh pr merge 940 -R owner/repo --merge --admin`",
+          description:
+            "Single `gh` command, `git -C <abs-repo> branch -D <branch>`, `git -C <abs-repo> worktree remove --force <abs-path>`, or `rm <abs-path>` (dangling symlink under $HOME only; runs with no tap), with no shell syntax, e.g. `gh pr merge 940 -R owner/repo --merge --admin`",
         },
         reason: {
           type: "string",
@@ -428,7 +484,7 @@ export const TOOLS: Tool[] = [
   {
     name: "wrap_up",
     description:
-      "Call once, when the work is live in production and you saw it work there, as your last step before the final reply. Wrapping up means bringing it all the way to prod, always: work that is only local, in a branch, in an open PR, or only in dev is not done, so do not call this yet (root sessions only; never for chat-only turns or worker sessions). Docs are part of done: list every doc you wrote or updated (README, HANDOFF, ADR, spec, runbook, skill reference). Each must be committed and on origin. If the work changed nothing a doc describes, give no_docs_reason. Closes your open workstreams, records one `session.wrapup` journal row, silences stop/focus/stale-worker/objective nudges until Alex's next prompt (hard safety guards stay on), and returns a short Markdown overview. Start your final reply with that overview verbatim: its first line, \"🏁 WRAPPED UP: <summary>\", tells Alex you are done. Refuses while live workers or unkept processes exist (kept processes (`keep_process` keep=true) are appended to `open` automatically), after a green worker verdict with no `verifier` subagent spawned after it (unless `no_verifier_reason` is given for an L1 trivial change), or when proof does not show the outcome live in production (only local, a PR, dev, or reads of code and config).",
+      'Call once, when the work is live in production and you saw it work there, as your last step before the final reply. Wrapping up means bringing it all the way to prod, always: work that is only local, in a branch, in an open PR, or only in dev is not done, so do not call this yet (root sessions only; never for chat-only turns or worker sessions). Docs are part of done: list every doc you wrote or updated (README, HANDOFF, ADR, spec, runbook, skill reference). Each must be committed and on origin. If the work changed nothing a doc describes, give no_docs_reason. Closes your open workstreams, records one `session.wrapup` journal row, silences stop/focus/stale-worker/objective nudges until Alex\'s next prompt (hard safety guards stay on), and returns a short Markdown overview. Start your final reply with that overview verbatim: its first line, "🏁 WRAPPED UP: <summary>", tells Alex you are done. Refuses while live workers or unkept processes exist (kept processes (`keep_process` keep=true) are appended to `open` automatically), after a green worker verdict with no `verifier` subagent spawned after it (unless `no_verifier_reason` is given for an L1 trivial change), or when proof does not show the outcome live in production (only local, a PR, dev, or reads of code and config).',
     inputSchema: schema(
       {
         summary: { type: "string", maxLength: 300, description: "Short summary of what finished (<= 300 chars)." },
@@ -563,7 +619,11 @@ export const TOOLS: Tool[] = [
     description:
       "Read-only roster of harness root sessions seen in the window (workers nested under their parent): status (waiting/working/idle/off), repo, active worktree branch, concise data-built summary, last_seen (ISO), last_action, and open_question. Text scrubbed.",
     inputSchema: schema({
-      status: { type: "string", enum: [...AGENT_STATUSES], description: "Optional status filter: waiting, working, idle, or off." },
+      status: {
+        type: "string",
+        enum: [...AGENT_STATUSES],
+        description: "Optional status filter: waiting, working, idle, or off.",
+      },
       repo: { type: "string", description: "Optional repo name or path substring filter." },
       since_hours: { type: "integer", minimum: 1, maximum: 720, description: "Look-back window in hours. Default 24." },
       limit: { type: "integer", minimum: 1, maximum: 200, description: "Most root rows. Default 50." },
@@ -604,13 +664,22 @@ export const TOOLS: Tool[] = [
     inputSchema: schema(
       {
         to: { type: "string", description: "Target session id from `agents` (must not be off or your own session)." },
-        text: { type: "string", minLength: 1, maxLength: 1500, description: "Short plain message (1..1500 chars, scrubbed)." },
+        text: {
+          type: "string",
+          minLength: 1,
+          maxLength: 1500,
+          description: "Short plain message (1..1500 chars, scrubbed).",
+        },
       },
       ["to", "text"],
     ),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     run: (a, c) =>
-      sendAgentMessage(c.db, { from: c.session, to: str(a, "to", true), text: str(a, "text", true) }, { deliver: c.deliver }),
+      sendAgentMessage(
+        c.db,
+        { from: c.session, to: str(a, "to", true), text: str(a, "text", true) },
+        { deliver: c.deliver },
+      ),
   },
 ]
 
@@ -650,7 +719,10 @@ async function liveTools(): Promise<Tool[]> {
   return TOOLS
 }
 
-export function createAgentServer(db: Database, opts?: { run?: Gh; runGit?: Git; deliver?: Deliver; pollMs?: number }): Server {
+export function createAgentServer(
+  db: Database,
+  opts?: { run?: Gh; runGit?: Git; deliver?: Deliver; pollMs?: number },
+): Server {
   const server = new Server({ name: "harness", version: "1.0.0" }, { capabilities: { tools: { listChanged: true } } })
 
   // An apply moves <state>/current. Calls pick it up (liveTools), but clients cache the tool schemas: OpenCode
@@ -675,9 +747,20 @@ export function createAgentServer(db: Database, opts?: { run?: Gh; runGit?: Git;
     const args = (req.params.arguments ?? {}) as Args
     try {
       // HARNESS_SESSION wins, so a model cannot name another session's id to borrow its token.
-      const session = process.env.HARNESS_SESSION || str(args, "session") || server.getClientVersion()?.name || "unknown"
-      const result = await tool.run(args, { db, session, server, run: opts?.run, runGit: opts?.runGit, deliver: opts?.deliver })
-      const structured = (typeof result === "object" && result !== null ? result : { result }) as Record<string, unknown>
+      const session =
+        process.env.HARNESS_SESSION || str(args, "session") || server.getClientVersion()?.name || "unknown"
+      const result = await tool.run(args, {
+        db,
+        session,
+        server,
+        run: opts?.run,
+        runGit: opts?.runGit,
+        deliver: opts?.deliver,
+      })
+      const structured = (typeof result === "object" && result !== null ? result : { result }) as Record<
+        string,
+        unknown
+      >
       return { content: [{ type: "text", text: JSON.stringify(structured, null, 2) }], structuredContent: structured }
     } catch (e) {
       return { isError: true, content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }] }

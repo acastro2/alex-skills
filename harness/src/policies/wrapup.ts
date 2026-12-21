@@ -282,10 +282,9 @@ async function gitFetch(repo: string, timeoutMs = DOCS_FETCH_TIMEOUT_MS): Promis
 }
 
 function githubBlobUrl(remoteUrl: string, sha: string, relPath: string): string | null {
-  const m =
-    /^(?:https?:\/\/(?:[^/@]+@)?|ssh:\/\/[^/@]+@|git@)github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(
-      remoteUrl.trim(),
-    )
+  const m = /^(?:https?:\/\/(?:[^/@]+@)?|ssh:\/\/[^/@]+@|git@)github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(
+    remoteUrl.trim(),
+  )
   if (!m) return null
   const cleanPath = relPath
     .replace(/^\/+/, "")
@@ -433,7 +432,13 @@ export async function wrapUp(
   if (!Array.isArray(rawOpen)) return { ok: false, message: "open must be an array." }
   const open: OpenItem[] = []
   for (const item of rawOpen) {
-    if (!isPlainObject(item) || typeof item.what !== "string" || !item.what.trim() || typeof item.owner !== "string" || !item.owner.trim()) {
+    if (
+      !isPlainObject(item) ||
+      typeof item.what !== "string" ||
+      !item.what.trim() ||
+      typeof item.owner !== "string" ||
+      !item.owner.trim()
+    ) {
       return { ok: false, message: "each open item must have non-empty strings `what` and `owner`." }
     }
     open.push({ what: item.what.trim(), owner: item.owner.trim() })
@@ -449,7 +454,13 @@ export async function wrapUp(
   if (!Array.isArray(rawDocs)) return { ok: false, message: "docs must be an array." }
   const docs: DocItem[] = []
   for (const item of rawDocs) {
-    if (!isPlainObject(item) || typeof item.repo !== "string" || !item.repo.trim() || typeof item.path !== "string" || !item.path.trim()) {
+    if (
+      !isPlainObject(item) ||
+      typeof item.repo !== "string" ||
+      !item.repo.trim() ||
+      typeof item.path !== "string" ||
+      !item.path.trim()
+    ) {
       return { ok: false, message: "each doc must have non-empty strings `repo` and `path`." }
     }
     const repo = item.repo.trim()
@@ -469,7 +480,11 @@ export async function wrapUp(
   }
   const noDocsReason = typeof raw.no_docs_reason === "string" ? raw.no_docs_reason.trim() : ""
 
-  if (raw.no_verifier_reason !== undefined && raw.no_verifier_reason !== null && typeof raw.no_verifier_reason !== "string") {
+  if (
+    raw.no_verifier_reason !== undefined &&
+    raw.no_verifier_reason !== null &&
+    typeof raw.no_verifier_reason !== "string"
+  ) {
     return { ok: false, message: "no_verifier_reason must be a string." }
   }
   const noVerifierReason = typeof raw.no_verifier_reason === "string" ? raw.no_verifier_reason.trim() : ""
@@ -581,18 +596,24 @@ export async function wrapUp(
           .filter(Boolean)
       : []
     if (remoteBranches.length === 0) {
-      return refuseDocs(`Doc "${doc.path}" (${doc.repo}) is not pushed (commit ${sha.slice(0, 8)} not on a remote-tracking branch).`, {
-        doc,
-        sha,
-        missing: "not_pushed",
-      })
+      return refuseDocs(
+        `Doc "${doc.path}" (${doc.repo}) is not pushed (commit ${sha.slice(0, 8)} not on a remote-tracking branch).`,
+        {
+          doc,
+          sha,
+          missing: "not_pushed",
+        },
+      )
     }
     if (commitSec < sessionStartSec) {
-      return refuseDocs(`Doc "${doc.path}" (${doc.repo}) was not changed in this session (last commit ${sha.slice(0, 8)} predates session start).`, {
-        doc,
-        sha,
-        missing: "not_changed_in_session",
-      })
+      return refuseDocs(
+        `Doc "${doc.path}" (${doc.repo}) was not changed in this session (last commit ${sha.slice(0, 8)} predates session start).`,
+        {
+          doc,
+          sha,
+          missing: "not_changed_in_session",
+        },
+      )
     }
     const logDiff = gitSync(doc.repo, ["log", "-p", `--since=@${sessionStartSec}`, "--", doc.path])
     const diff = logDiff.ok && logDiff.out ? logDiff.out : gitSync(doc.repo, ["show", sha, "--", doc.path]).out

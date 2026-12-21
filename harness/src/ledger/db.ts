@@ -16,10 +16,9 @@ export function getMeta(db: Database, key: string): string | null {
 }
 
 export function setMeta(db: Database, key: string, value: string): void {
-  db.query("insert into schema_meta(key, value) values(?, ?) on conflict(key) do update set value = excluded.value").run(
-    key,
-    value,
-  )
+  db.query(
+    "insert into schema_meta(key, value) values(?, ?) on conflict(key) do update set value = excluded.value",
+  ).run(key, value)
 }
 
 function currentVersion(db: Database): number {
@@ -82,7 +81,9 @@ export function openLedger(path?: string): Database {
   // does nothing but still takes the write lock, so every hook opening the ledger queued behind every writer
   // (measured 2026-11-30). journal_mode is read (no lock) and set only when the file is not WAL yet.
   if (fresh) db.exec("PRAGMA auto_vacuum = INCREMENTAL") // D87 needs it for incremental_vacuum.
-  const journalMode = String((db.query("PRAGMA journal_mode").get() as { journal_mode?: string } | null)?.journal_mode ?? "")
+  const journalMode = String(
+    (db.query("PRAGMA journal_mode").get() as { journal_mode?: string } | null)?.journal_mode ?? "",
+  )
   if (journalMode.toLowerCase() !== "wal") db.exec("PRAGMA journal_mode = WAL")
   db.exec("PRAGMA synchronous = NORMAL")
   db.exec("PRAGMA foreign_keys = ON")

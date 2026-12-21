@@ -127,9 +127,11 @@ export const PENDING_DEPLOY_RE =
   /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/([\w.-]+\/[\w.-]+)\/actions\/runs\/(\d+)\/pending_deployments(?:[?#].*)?$/
 export const REJECT_DEPLOY_PATH =
   /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/(?:[\w.-]+|:[a-z]+|\{(?:owner|repo)\})\/(?:[\w.-]+|:[a-z]+|\{(?:owner|repo)\})\/actions\/runs\/\d+\/pending_deployments$/
-export const REST_PR_MERGE_RE = /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/([\w.-]+\/[\w.-]+)\/pulls?\/(\d+)\/merge(?:[?#].*)?$/
+export const REST_PR_MERGE_RE =
+  /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/([\w.-]+\/[\w.-]+)\/pulls?\/(\d+)\/merge(?:[?#].*)?$/
 export const REST_REPO_MERGE_RE = /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/([\w.-]+\/[\w.-]+)\/merges(?:[?#].*)?$/
-export const REST_PR_REVIEW_RE = /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/([\w.-]+\/[\w.-]+)\/pulls?\/(\d+)\/reviews(?:[?#].*)?$/
+export const REST_PR_REVIEW_RE =
+  /^(?:https?:\/\/[^/\s]+\/)?\/?repos\/([\w.-]+\/[\w.-]+)\/pulls?\/(\d+)\/reviews(?:[?#].*)?$/
 export const REMOTE_HEAD_REF_RE = /^\/?repos\/([\w.-]+\/[\w.-]+)\/git\/refs\/heads\/(.+)$/
 export const GRAPHQL_PATH_RE = /^(?:https?:\/\/[^/\s]+\/)?\/?graphql(?:[?#].*)?$/
 
@@ -138,7 +140,10 @@ const GH_DEL_REPO = new RegExp(`^repos/${GH_SEG}/${GH_SEG}$`, "i")
 const GH_DEL_REPO_ID = /^repositories\/[^/]+(?:\/.*)?$/i
 const GH_DEL_REF = new RegExp(`^repos/${GH_SEG}/${GH_SEG}/git/refs/.+`, "i")
 const GH_DEL_PROTECTION = new RegExp(`^repos/${GH_SEG}/${GH_SEG}/branches/.+/protection(?:/.*)?$`, "i")
-const GH_DEL_RULESET = new RegExp(`^(?:repos/${GH_SEG}/${GH_SEG}|orgs/${GH_SEG}|enterprises/${GH_SEG})/rulesets/[^/]+$`, "i")
+const GH_DEL_RULESET = new RegExp(
+  `^(?:repos/${GH_SEG}/${GH_SEG}|orgs/${GH_SEG}|enterprises/${GH_SEG})/rulesets/[^/]+$`,
+  "i",
+)
 const GH_DEL_ENV = new RegExp(`^repos/${GH_SEG}/${GH_SEG}/environments/[^/]+(?:/.*)?$`, "i")
 const GH_DEL_ORG = new RegExp(`^orgs/${GH_SEG}$`, "i")
 
@@ -285,7 +290,12 @@ export function matchRepoArg(args: string[], i: number): { nextIdx: number; repo
   return null
 }
 
-export function scanRepo(args: string[], start: number, initial: string | null, skipValueFlags?: ReadonlySet<string>): string | null {
+export function scanRepo(
+  args: string[],
+  start: number,
+  initial: string | null,
+  skipValueFlags?: ReadonlySet<string>,
+): string | null {
   let repo = initial
   for (let i = start; i < args.length; i++) {
     const a = args[i]!
@@ -841,12 +851,29 @@ export function classifyGhCommand(args: string[]): GhAction {
 
   if (args[0] === "pr") {
     if (parsed.prSubcmd === "merge" && !hasHelpFlag(args, GH_PR_MERGE_VAL_FLAGS)) {
-      return { kind: "pr_merge", via: "cli", repo: parsed.repo, target: parsed.prTarget, flags: parsed.flags, strictArgs: true }
+      return {
+        kind: "pr_merge",
+        via: "cli",
+        repo: parsed.repo,
+        target: parsed.prTarget,
+        flags: parsed.flags,
+        strictArgs: true,
+      }
     }
     if (parsed.prSubcmd === "review" && prReviewApproves(args)) {
-      return { kind: "pr_approve_review", via: "cli", repo: parsed.repo, target: parsed.prTarget, flags: parsed.flags, strictArgs: true }
+      return {
+        kind: "pr_approve_review",
+        via: "cli",
+        repo: parsed.repo,
+        target: parsed.prTarget,
+        flags: parsed.flags,
+        strictArgs: true,
+      }
     }
-    if (parsed.prSubcmd === "close" && ghBoolFlag(args, "--delete-branch", "d", new Set(["-c", "--comment", "-R", "--repo"]))) {
+    if (
+      parsed.prSubcmd === "close" &&
+      ghBoolFlag(args, "--delete-branch", "d", new Set(["-c", "--comment", "-R", "--repo"]))
+    ) {
       return {
         kind: "dangerous_delete",
         what: "a branch (gh pr close --delete-branch)",
@@ -860,7 +887,14 @@ export function classifyGhCommand(args: string[]): GhAction {
   }
 
   if (args[0] === "repo" && args[1] === "delete" && !hasHelpFlag(args, repoFlags)) {
-    return { kind: "dangerous_delete", what: "a repository", repo: parsed.repo, target: args[2] ?? null, flags: parsed.flags, strictArgs: false }
+    return {
+      kind: "dangerous_delete",
+      what: "a repository",
+      repo: parsed.repo,
+      target: args[2] ?? null,
+      flags: parsed.flags,
+      strictArgs: false,
+    }
   }
   if (args[0] === "release" && args[1] === "delete" && ghBoolFlag(args, "--cleanup-tag", null, repoFlags)) {
     return {
@@ -908,15 +942,36 @@ export function classifyGhCommand(args: string[]): GhAction {
     if (GH_API_WRITE_METHODS.has(api.effectiveMethod) && apiPath) {
       const prMerge = REST_PR_MERGE_RE.exec(apiPath)
       if (prMerge) {
-        return { kind: "pr_merge", via: "rest_pr", repo: prMerge[1]!, target: prMerge[2]!, flags: parsed.flags, strictArgs: !api.hasInput && !api.hasAtFile }
+        return {
+          kind: "pr_merge",
+          via: "rest_pr",
+          repo: prMerge[1]!,
+          target: prMerge[2]!,
+          flags: parsed.flags,
+          strictArgs: !api.hasInput && !api.hasAtFile,
+        }
       }
       const repoMerge = REST_REPO_MERGE_RE.exec(apiPath)
       if (repoMerge) {
-        return { kind: "pr_merge", via: "rest_repo", repo: repoMerge[1]!, target: null, flags: parsed.flags, strictArgs: false }
+        return {
+          kind: "pr_merge",
+          via: "rest_repo",
+          repo: repoMerge[1]!,
+          target: null,
+          flags: parsed.flags,
+          strictArgs: false,
+        }
       }
       const prReview = REST_PR_REVIEW_RE.exec(apiPath)
       if (prReview) {
-        return { kind: "pr_approve_review", via: "rest", repo: prReview[1]!, target: prReview[2]!, flags: parsed.flags, strictArgs: !api.hasInput && !api.hasAtFile }
+        return {
+          kind: "pr_approve_review",
+          via: "rest",
+          repo: prReview[1]!,
+          target: prReview[2]!,
+          flags: parsed.flags,
+          strictArgs: !api.hasInput && !api.hasAtFile,
+        }
       }
     }
 
@@ -933,12 +988,26 @@ export function classifyGhCommand(args: string[]): GhAction {
 
     if (api.method !== null && (api.method === "DELETE" || /[$`]/.test(api.method))) {
       if (!apiPath || /[$`]/.test(apiPath)) {
-        return { kind: "dangerous_delete", what: "a GitHub resource", repo: api.repo, target: apiPath || null, flags: parsed.flags, strictArgs: false }
+        return {
+          kind: "dangerous_delete",
+          what: "a GitHub resource",
+          repo: api.repo,
+          target: apiPath || null,
+          flags: parsed.flags,
+          strictArgs: false,
+        }
       }
       const stripped = apiPath.replace(/^https?:\/\/[^/\s]+(?:\/api\/v3)?\//i, "")
       const what = dangerousGithubPathWhat(stripped)
       if (what) {
-        return { kind: "dangerous_delete", what, repo: api.repo, target: apiPath, flags: parsed.flags, strictArgs: false }
+        return {
+          kind: "dangerous_delete",
+          what,
+          repo: api.repo,
+          target: apiPath,
+          flags: parsed.flags,
+          strictArgs: false,
+        }
       }
     }
 

@@ -140,7 +140,9 @@ function extractText(data: unknown): string {
 function readLastUserText(ocDb: Database, sessionId: string): string {
   try {
     const rows = ocDb
-      .query("select data from session_message where session_id = ? and type = 'user' order by seq desc, time_created desc limit 5")
+      .query(
+        "select data from session_message where session_id = ? and type = 'user' order by seq desc, time_created desc limit 5",
+      )
       .all(sessionId) as { data: unknown }[]
     for (const r of rows) {
       const t = extractText(r.data).trim()
@@ -162,7 +164,9 @@ function headTail(t: string, max: number): string {
 function readLastAssistantText(ocDb: Database, sessionId: string): string {
   try {
     const rows = ocDb
-      .query("select data from session_part where session_id = ? and type = 'text' order by time_created desc, ordinal desc limit 10")
+      .query(
+        "select data from session_part where session_id = ? and type = 'text' order by time_created desc, ordinal desc limit 10",
+      )
       .all(sessionId) as { data: unknown }[]
     for (const r of rows) {
       const t = extractText(r.data).trim()
@@ -231,7 +235,8 @@ export async function openChats(ledgerDb: Database, opts: OpenChatsOpts = {}): P
   const dryRun = opts.dryRun ?? false
   const judgeDone = opts.judgeDone ?? judge
   const includeCompleted = opts.includeCompleted ?? false
-  const dbPath = opts.opencodeDbPath ?? (process.env.OPENCODE_DB || join(homedir(), ".local", "share", "opencode", "opencode.db"))
+  const dbPath =
+    opts.opencodeDbPath ?? (process.env.OPENCODE_DB || join(homedir(), ".local", "share", "opencode", "opencode.db"))
   if (!existsSync(dbPath)) {
     throw new Error(`OpenCode DB not found: ${dbPath}`)
   }
@@ -303,17 +308,21 @@ export async function openChats(ledgerDb: Database, opts: OpenChatsOpts = {}): P
   const doneQuestion: Record<string, Question> = {
     done: { type: "noul", q: DONE_Q, fallback: () => 0 },
   }
-  const evaluated = await mapConcurrent(enrichedWithEvidence, JEV_CONCURRENCY, async ({ row, evidence }): Promise<ChatRow> => {
-    if (evidence === null) return { ...row, done_p: null }
-    let doneP: number | null = null
-    try {
-      const ans = (await judgeDone(doneQuestion, evidence, { timeoutMs: 8000, maxState: 4000 }))?.done
-      if (ans?.source === "jev" && typeof ans.value === "number") doneP = ans.value
-    } catch {
-      doneP = null
-    }
-    return { ...row, done_p: doneP }
-  })
+  const evaluated = await mapConcurrent(
+    enrichedWithEvidence,
+    JEV_CONCURRENCY,
+    async ({ row, evidence }): Promise<ChatRow> => {
+      if (evidence === null) return { ...row, done_p: null }
+      let doneP: number | null = null
+      try {
+        const ans = (await judgeDone(doneQuestion, evidence, { timeoutMs: 8000, maxState: 4000 }))?.done
+        if (ans?.source === "jev" && typeof ans.value === "number") doneP = ans.value
+      } catch {
+        doneP = null
+      }
+      return { ...row, done_p: doneP }
+    },
+  )
 
   const opened: ChatRow[] = []
   const skipped_completed: ChatRow[] = []
@@ -340,12 +349,39 @@ export async function openChats(ledgerDb: Database, opts: OpenChatsOpts = {}): P
     const label = tabLabel(row.title, row.open_question, row.id)
     if (!sid) {
       const created = JSON.parse(
-        runRex(["new", REX_SESSION, "--window", label, "-c", row.cwd, "--json", "--", "opencode", "-s", row.id, row.cwd]),
+        runRex([
+          "new",
+          REX_SESSION,
+          "--window",
+          label,
+          "-c",
+          row.cwd,
+          "--json",
+          "--",
+          "opencode",
+          "-s",
+          row.id,
+          row.cwd,
+        ]),
       ) as { session_id?: string }
       sid = created.session_id ?? null
       if (!sid) throw new Error("rex new did not return a session_id")
     } else {
-      runRex(["window", "new", "-s", sid, label, "-c", row.cwd, "--focus=false", "--", "opencode", "-s", row.id, row.cwd])
+      runRex([
+        "window",
+        "new",
+        "-s",
+        sid,
+        label,
+        "-c",
+        row.cwd,
+        "--focus=false",
+        "--",
+        "opencode",
+        "-s",
+        row.id,
+        row.cwd,
+      ])
     }
   }
 
@@ -358,7 +394,10 @@ export async function openChats(ledgerDb: Database, opts: OpenChatsOpts = {}): P
       }
       const client = parsed.clients?.find((c) => c.info?.kind === "app" && c.connection_state === "connected")
       if (client?.client_id) {
-        Bun.spawnSync(["rex", "-C", client.client_id, "do", "session.select", `session_id=${sid}`], { stdout: "ignore", stderr: "ignore" })
+        Bun.spawnSync(["rex", "-C", client.client_id, "do", "session.select", `session_id=${sid}`], {
+          stdout: "ignore",
+          stderr: "ignore",
+        })
       }
     }
   } catch {

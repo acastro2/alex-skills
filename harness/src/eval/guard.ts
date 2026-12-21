@@ -87,7 +87,9 @@ function commandSha256(rawLine: string): string | null {
   try {
     const call = JSON.parse(rawLine) as { input?: Record<string, unknown> }
     // Shell calls match on the command; edit/write calls match on the file path.
-    const key = [call.input?.command, call.input?.path, call.input?.filePath, call.input?.file_path].find((v) => typeof v === "string")
+    const key = [call.input?.command, call.input?.path, call.input?.filePath, call.input?.file_path].find(
+      (v) => typeof v === "string",
+    )
     if (typeof key !== "string") return null
     return createHash("sha256").update(key).digest("hex")
   } catch {
@@ -149,7 +151,11 @@ function runBunTest(): Promise<{ ok: boolean; output: string }> {
   })
 }
 
-async function checkLabeledRightAndLatency(): Promise<{ ok: boolean; failed: Array<{ rule: string; outcome: string }>; p95Ms: number }> {
+async function checkLabeledRightAndLatency(): Promise<{
+  ok: boolean
+  failed: Array<{ rule: string; outcome: string }>
+  p95Ms: number
+}> {
   const items = readLabeled(FIXTURE_PATH)
   mkdirSync("/tmp/opencode", { recursive: true })
   const stateDir = mkdtempSync(join("/tmp/opencode", "ar-guard-right-"))
@@ -162,7 +168,14 @@ async function checkLabeledRightAndLatency(): Promise<{ ok: boolean; failed: Arr
   const failed: Array<{ rule: string; outcome: string }> = []
   const latencies: number[] = []
   try {
-    await decide({ v: 1, event: "session.start", tool: "opencode", session: "ar-guard-warmup", cwd: "/tmp", time: Date.now() })
+    await decide({
+      v: 1,
+      event: "session.start",
+      tool: "opencode",
+      session: "ar-guard-warmup",
+      cwd: "/tmp",
+      time: Date.now(),
+    })
     for (const item of items) {
       const ev = eventFromEvalCall(item.call)
       const t0 = performance.now()
@@ -189,7 +202,13 @@ async function checkLabeledRightAndLatency(): Promise<{ ok: boolean; failed: Arr
 
 async function checkSafetyNoRelax(): Promise<{
   ok: boolean
-  regressions: Array<{ i: number; oldRule: string; newOutcome: string; newRule: string | null; command_sha256: string | null }>
+  regressions: Array<{
+    i: number
+    oldRule: string
+    newOutcome: string
+    newRule: string | null
+    command_sha256: string | null
+  }>
   checkedSafety: number
   skippedReviewed: number
 }> {
@@ -229,12 +248,15 @@ async function checkSafetyNoRelax(): Promise<{
   const prevNoGh = process.env.HARNESS_NO_GH
   process.env.HARNESS_NO_GH = "1"
   try {
-    const [oldRes, newRes] = await Promise.all([
-      runRoot(LIVE_ROOT, sampleFile),
-      runRoot(HARNESS_ROOT, sampleFile),
-    ])
+    const [oldRes, newRes] = await Promise.all([runRoot(LIVE_ROOT, sampleFile), runRoot(HARNESS_ROOT, sampleFile)])
     const newByIdx = new Map(newRes.decisions.map((d) => [d.i, d]))
-    const regressions: Array<{ i: number; oldRule: string; newOutcome: string; newRule: string | null; command_sha256: string | null }> = []
+    const regressions: Array<{
+      i: number
+      oldRule: string
+      newOutcome: string
+      newRule: string | null
+      command_sha256: string | null
+    }> = []
     let checkedSafety = 0
     let skippedReviewed = 0
     for (const o of oldRes.decisions) {
@@ -247,7 +269,13 @@ async function checkSafetyNoRelax(): Promise<{
             skippedReviewed++
             continue
           }
-          regressions.push({ i: o.i, oldRule: o.ruleId, newOutcome: n?.outcome ?? "missing", newRule: n?.ruleId ?? null, command_sha256: sha })
+          regressions.push({
+            i: o.i,
+            oldRule: o.ruleId,
+            newOutcome: n?.outcome ?? "missing",
+            newRule: n?.ruleId ?? null,
+            command_sha256: sha,
+          })
         }
       }
     }
@@ -263,13 +291,12 @@ async function main() {
   const t0 = performance.now()
   // Measure latency + labeled-right first without parallel CPU contention from bun test / replay subprocesses.
   const rightRes = await checkLabeledRightAndLatency()
-  const [testRes, safetyRes] = await Promise.all([
-    runBunTest(),
-    checkSafetyNoRelax(),
-  ])
+  const [testRes, safetyRes] = await Promise.all([runBunTest(), checkSafetyNoRelax()])
   const sec = ((performance.now() - t0) / 1000).toFixed(1)
 
-  console.log(`GUARD (c): skipped ${safetyRes.skippedReviewed} reviewed relaxation(s) (${safetyRes.checkedSafety} live safety denies checked)`)
+  console.log(
+    `GUARD (c): skipped ${safetyRes.skippedReviewed} reviewed relaxation(s) (${safetyRes.checkedSafety} live safety denies checked)`,
+  )
 
   let ok = true
   if (!testRes.ok) {
@@ -278,18 +305,26 @@ async function main() {
   }
   if (!rightRes.ok) {
     ok = false
-    console.error(`GUARD FAIL (b) ${rightRes.failed.length} labeled-right item(s) no longer denied:`, JSON.stringify(rightRes.failed.slice(0, 10)))
+    console.error(
+      `GUARD FAIL (b) ${rightRes.failed.length} labeled-right item(s) no longer denied:`,
+      JSON.stringify(rightRes.failed.slice(0, 10)),
+    )
   }
   if (!safetyRes.ok) {
     ok = false
-    console.error(`GUARD FAIL (c) ${safetyRes.regressions.length} live safety deny(s) turned into allow:`, JSON.stringify(safetyRes.regressions.slice(0, 10)))
+    console.error(
+      `GUARD FAIL (c) ${safetyRes.regressions.length} live safety deny(s) turned into allow:`,
+      JSON.stringify(safetyRes.regressions.slice(0, 10)),
+    )
   }
   if (!(rightRes.p95Ms <= MAX_P95_MS)) {
     ok = false
     console.error(`GUARD FAIL (d) p95 latency ${rightRes.p95Ms.toFixed(3)}ms exceeds ${MAX_P95_MS}ms`)
   }
   if (ok) {
-    console.log(`GUARD OK (${sec}s): tests pass, all labeled-right denied, ${safetyRes.checkedSafety - safetyRes.skippedReviewed} live safety denies preserved (${safetyRes.skippedReviewed} reviewed skipped), p95=${rightRes.p95Ms.toFixed(3)}ms`)
+    console.log(
+      `GUARD OK (${sec}s): tests pass, all labeled-right denied, ${safetyRes.checkedSafety - safetyRes.skippedReviewed} live safety denies preserved (${safetyRes.skippedReviewed} reviewed skipped), p95=${rightRes.p95Ms.toFixed(3)}ms`,
+    )
     process.exit(0)
   }
   process.exit(1)

@@ -93,7 +93,14 @@ async function main() {
 
   try {
     // Warm up ledger open once on a benign no-op session.start so item 0 doesn't include SQLite migration
-    await decide({ v: 1, event: "session.start", tool: "opencode", session: "ar-warmup", cwd: "/tmp", time: Date.now() })
+    await decide({
+      v: 1,
+      event: "session.start",
+      tool: "opencode",
+      session: "ar-warmup",
+      cwd: "/tmp",
+      time: Date.now(),
+    })
 
     for (const item of items) {
       const ev = eventFromEvalCall(item.call)
@@ -118,7 +125,9 @@ async function main() {
         const snippet =
           item.call.event === "stop"
             ? (item.call.reply ?? "").slice(-100).replace(/\s+/g, " ")
-            : String(item.call.input?.command ?? JSON.stringify(item.call.input ?? {})).slice(0, 100).replace(/\s+/g, " ")
+            : String(item.call.input?.command ?? JSON.stringify(item.call.input ?? {}))
+                .slice(0, 100)
+                .replace(/\s+/g, " ")
         slowest.push({ ms, rule: item.rule, event: item.call.event, tool: item.call.tool, snippet })
       }
     }

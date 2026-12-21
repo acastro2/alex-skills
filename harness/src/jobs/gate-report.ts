@@ -182,7 +182,8 @@ export function summarizeGates(
         data = JSON.parse(r.data_json) as Record<string, unknown>
       } catch {}
     }
-    const decision = typeof data.decision === "string" && data.decision ? data.decision : r.outcome === "deny" ? "refuse" : "unsure"
+    const decision =
+      typeof data.decision === "string" && data.decision ? data.decision : r.outcome === "deny" ? "refuse" : "unsure"
     const bucket = bucketDecision(decision, r.outcome)
     summary.total++
     summary[bucket]++
@@ -258,7 +259,14 @@ function parseApprovedCommand(data: Record<string, unknown>, time: number): Appr
 
   const deployMatch = DEPLOY_API_RE.exec(cmd)
   if (deployMatch && /state=approved/i.test(cmd)) {
-    return { kind: "deploy", source: "green", repo: deployMatch[1]!, runId: deployMatch[2]!, time, decision: "approved" }
+    return {
+      kind: "deploy",
+      source: "green",
+      repo: deployMatch[1]!,
+      runId: deployMatch[2]!,
+      time,
+      decision: "approved",
+    }
   }
 
   const isMerge = /^gh\s+pr\s+merge\b/.test(cmd)
@@ -363,7 +371,11 @@ function makeNudgeStats(nudges: number, total: number): NudgeStats {
   return { nudges, total, rate: total > 0 ? Math.round((nudges / total) * 10000) / 10000 : null }
 }
 
-export function countNudgesWithRaw(db: Database, since: number, until: number): { filtered: NudgeStats; raw: NudgeStats } {
+export function countNudgesWithRaw(
+  db: Database,
+  since: number,
+  until: number,
+): { filtered: NudgeStats; raw: NudgeStats } {
   const rows = db
     .query(
       `select j.session_id, j.prompt_text from journal j
@@ -466,7 +478,11 @@ interface GhBudget {
   run?: Gh
 }
 
-async function spawnGhAsync(args: string[], timeoutMs: number, env?: Record<string, string>): Promise<{ code: number; stdout: string; stderr: string }> {
+async function spawnGhAsync(
+  args: string[],
+  timeoutMs: number,
+  env?: Record<string, string>,
+): Promise<{ code: number; stdout: string; stderr: string }> {
   let proc: ReturnType<typeof Bun.spawn> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -476,9 +492,14 @@ async function spawnGhAsync(args: string[], timeoutMs: number, env?: Record<stri
       stderr: "pipe",
       env: env ? { ...process.env, ...env } : undefined,
     })
-    timer = setTimeout(() => {
-      try { proc?.kill() } catch {}
-    }, Math.max(1000, Math.min(15_000, timeoutMs)))
+    timer = setTimeout(
+      () => {
+        try {
+          proc?.kill()
+        } catch {}
+      },
+      Math.max(1000, Math.min(15_000, timeoutMs)),
+    )
     const [stdout, stderr, code] = await Promise.all([
       new Response(proc.stdout as ReadableStream).text(),
       new Response(proc.stderr as ReadableStream).text(),
@@ -492,7 +513,11 @@ async function spawnGhAsync(args: string[], timeoutMs: number, env?: Record<stri
   }
 }
 
-async function resolveAccountEnv(budget: GhBudget, user: string, deadline: number): Promise<Record<string, string> | undefined> {
+async function resolveAccountEnv(
+  budget: GhBudget,
+  user: string,
+  deadline: number,
+): Promise<Record<string, string> | undefined> {
   if (!budget.tokenCache.has(user)) {
     const p = (async () => {
       if (budget.run) return accountEnv(user, budget.run)
@@ -567,13 +592,22 @@ async function fetchPrInfo(budget: GhBudget, targets: ApprovalTarget[], batchMs:
       mergedAt: typeof j.mergedAt === "string" ? j.mergedAt : null,
       mergeCommitOid: typeof j.mergeCommit?.oid === "string" ? j.mergeCommit.oid : null,
       url: typeof j.url === "string" ? j.url : `https://github.com/${repo}/pull/${j.number}`,
-      files: Array.isArray(j.files) ? j.files.map((f) => cleanLine(f.path ?? "")).filter(Boolean).slice(0, 60) : [],
+      files: Array.isArray(j.files)
+        ? j.files
+            .map((f) => cleanLine(f.path ?? ""))
+            .filter(Boolean)
+            .slice(0, 60)
+        : [],
     })
   })
   return out
 }
 
-async function fetchDeployInfo(budget: GhBudget, targets: ApprovalTarget[], batchMs: number): Promise<Map<string, DeployInfo>> {
+async function fetchDeployInfo(
+  budget: GhBudget,
+  targets: ApprovalTarget[],
+  batchMs: number,
+): Promise<Map<string, DeployInfo>> {
   const out = new Map<string, DeployInfo>()
   const deadline = Date.now() + batchMs
   const unique: Array<{ repo: string; runId: string; key: string }> = []
@@ -614,7 +648,12 @@ async function fetchDeployInfo(budget: GhBudget, targets: ApprovalTarget[], batc
   return out
 }
 
-async function fetchRepoHistories(budget: GhBudget, repos: string[], sinceIso: string, batchMs: number): Promise<Map<string, RepoHistory>> {
+async function fetchRepoHistories(
+  budget: GhBudget,
+  repos: string[],
+  sinceIso: string,
+  batchMs: number,
+): Promise<Map<string, RepoHistory>> {
   const out = new Map<string, RepoHistory>()
   const deadline = Date.now() + batchMs
   const uniqueRepos = [...new Set(repos)]
@@ -627,7 +666,9 @@ async function fetchRepoHistories(budget: GhBudget, repos: string[], sinceIso: s
       const afterClause = cursor ? `, after: "${cursor}"` : ""
       const q = `query { repository(owner: "${owner}", name: "${name}") { pullRequests(first: 100, orderBy: { field: CREATED_AT, direction: DESC }${afterClause}) { pageInfo { hasNextPage endCursor } nodes { number title createdAt url files(first: 60) { nodes { path } } } } } }`
       const resp = (await ghReadJson(budget, repo, ["api", "graphql", "-f", `query=${q}`], deadline)) as {
-        data?: { repository?: { pullRequests?: { pageInfo?: { hasNextPage?: boolean; endCursor?: string }; nodes?: any[] } } }
+        data?: {
+          repository?: { pullRequests?: { pageInfo?: { hasNextPage?: boolean; endCursor?: string }; nodes?: any[] } }
+        }
       } | null
       const conn = resp?.data?.repository?.pullRequests
       const nodes = conn?.nodes ?? []
@@ -642,7 +683,9 @@ async function fetchRepoHistories(budget: GhBudget, repos: string[], sinceIso: s
           title: cleanLine(String(n.title ?? "")),
           createdAt: String(n.createdAt ?? ""),
           url: String(n.url ?? ""),
-          files: Array.isArray(n.files?.nodes) ? n.files.nodes.map((f: any) => cleanLine(String(f?.path ?? ""))).filter(Boolean) : [],
+          files: Array.isArray(n.files?.nodes)
+            ? n.files.nodes.map((f: any) => cleanLine(String(f?.path ?? ""))).filter(Boolean)
+            : [],
         })
       }
       if (reachedBefore || !conn?.pageInfo?.hasNextPage) break
@@ -650,7 +693,12 @@ async function fetchRepoHistories(budget: GhBudget, repos: string[], sinceIso: s
     }
 
     const commits: RepoHistory["commits"] = []
-    const rawCommits = await ghReadJson(budget, repo, ["api", `repos/${repo}/commits?since=${encodeURIComponent(sinceIso)}&per_page=100`], deadline)
+    const rawCommits = await ghReadJson(
+      budget,
+      repo,
+      ["api", `repos/${repo}/commits?since=${encodeURIComponent(sinceIso)}&per_page=100`],
+      deadline,
+    )
     if (Array.isArray(rawCommits)) {
       for (const c of rawCommits) {
         commits.push({
@@ -683,7 +731,12 @@ async function fetchMainCi(
     unique.push({ repo: p.repo, oid: p.mergeCommitOid, key })
   }
   await mapLimit(unique, 6, async ({ repo, oid, key }) => {
-    const cr = (await ghReadJson(budget, repo, ["api", `repos/${repo}/commits/${oid}/check-runs?per_page=100`], deadline)) as {
+    const cr = (await ghReadJson(
+      budget,
+      repo,
+      ["api", `repos/${repo}/commits/${oid}/check-runs?per_page=100`],
+      deadline,
+    )) as {
       check_runs?: Array<{ name?: string; conclusion?: string | null; html_url?: string }>
     } | null
     if (!cr) return
@@ -717,8 +770,14 @@ function evaluateTargetOutcome(
       return { target, outcome: "problem-followed", detail: `deploy run ${conc}${jobs}`, link: d.htmlUrl }
     }
     if (conc === "success") return { target, outcome: "clean", detail: "deploy run succeeded", link: d.htmlUrl }
-    if (target.source === "refuse") return { target, outcome: "n/a", detail: `not deployed (status=${d.status ?? "unknown"})`, link: d.htmlUrl }
-    return { target, outcome: "unknown", detail: `deploy status=${d.status} conclusion=${d.conclusion}`, link: d.htmlUrl }
+    if (target.source === "refuse")
+      return { target, outcome: "n/a", detail: `not deployed (status=${d.status ?? "unknown"})`, link: d.htmlUrl }
+    return {
+      target,
+      outcome: "unknown",
+      detail: `deploy status=${d.status} conclusion=${d.conclusion}`,
+      link: d.htmlUrl,
+    }
   }
 
   const info = prs.get(`${target.repo}#${target.pr}`)
@@ -758,7 +817,12 @@ function evaluateTargetOutcome(
         const mentionsPr = new RegExp(`(?:#|\\b)${info.number}\\b`).test(ml)
         const mentionsTitle = shortTitle.length >= 12 && ml.includes(shortTitle)
         if (mentionsPr || mentionsTitle) {
-          return { target, outcome: "problem-followed", detail: `revert commit: ${c.message.slice(0, 80)}`, link: c.url }
+          return {
+            target,
+            outcome: "problem-followed",
+            detail: `revert commit: ${c.message.slice(0, 80)}`,
+            link: c.url,
+          }
         }
       }
     }
@@ -849,10 +913,11 @@ export function renderGateReport(d: GateReportData): string {
 
   for (const ev of ["ci.gate", "deploy.gate", "review.gate"] as const) {
     const g = d.gates[ev]
-    const breakdown = Object.entries(g.byDecision)
-      .sort((a, b) => b[1] - a[1])
-      .map(([k, v]) => `${k}=${v}`)
-      .join(", ") || "none"
+    const breakdown =
+      Object.entries(g.byDecision)
+        .sort((a, b) => b[1] - a[1])
+        .map(([k, v]) => `${k}=${v}`)
+        .join(", ") || "none"
     lines.push(`| \`${ev}\` | ${g.total} | ${g.refuse} | ${g.unsure} | ${g.pass} | ${breakdown} |`)
   }
 
@@ -893,7 +958,8 @@ export function renderGateReport(d: GateReportData): string {
     if (problems.length) {
       lines.push("", "### Problems followed", "")
       for (const p of problems) {
-        const id = p.target.kind === "deploy" ? `${p.target.repo} run ${p.target.runId}` : `${p.target.repo}#${p.target.pr}`
+        const id =
+          p.target.kind === "deploy" ? `${p.target.repo} run ${p.target.runId}` : `${p.target.repo}#${p.target.pr}`
         const link = p.link ? ` ([link](${p.link}))` : ""
         lines.push(`- [${p.target.source}/${p.target.kind}] ${id}: ${p.detail}${link}`)
       }
@@ -926,7 +992,8 @@ export function renderGateReport(d: GateReportData): string {
 // ---- job entry point ----
 
 export function defaultReportDir(): string {
-  if (!process.env.HARNESS_STATE_DIR && process.env.NODE_ENV === "test") return mkdtempSync(join(tmpdir(), "harness-gate-report-"))
+  if (!process.env.HARNESS_STATE_DIR && process.env.NODE_ENV === "test")
+    return mkdtempSync(join(tmpdir(), "harness-gate-report-"))
   const base = process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness")
   return join(base, "reports")
 }

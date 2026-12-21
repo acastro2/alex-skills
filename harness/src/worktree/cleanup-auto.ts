@@ -12,8 +12,22 @@ const SHA_RE = /^[0-9a-f]{40}$/i
 const PROTECTED_BRANCHES = new Set(["main", "master", "head"])
 // Ignored dirs a build or install recreates. Accepted gap: a hand-made nested git repo inside one of them is not checked.
 const BUILD_OUTPUT_DIRS = new Set([
-  "node_modules", ".venv", "venv", "__pycache__", ".terraform", "dist", "build", ".next", ".turbo", ".cache",
-  "coverage", ".pytest_cache", ".mypy_cache", ".ruff_cache", "target", ".gradle",
+  "node_modules",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".terraform",
+  "dist",
+  "build",
+  ".next",
+  ".turbo",
+  ".cache",
+  "coverage",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  "target",
+  ".gradle",
 ])
 const GIT_PATH = "/usr/local/bin:/usr/bin:/bin:/home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:/usr/local/git/bin"
 const GIT_BIN = Bun.which("git") ?? Bun.which("git", { PATH: GIT_PATH }) ?? "git"
@@ -114,13 +128,28 @@ function mergedPrMatchesViaRun(repo: string, branchName: string, tipOid: string,
     // Only an origin on github.com names the repo to ask; without it gh would guess from its cwd, so no proof.
     const ghRepo = parseOriginGitHubRepo(repo, runGit)
     if (!ghRepo) return false
-    const ghArgs = ["pr", "list", "--head", branchName, "--state", "merged", "--json", "headRefOid", "--limit", "5", "-R", ghRepo]
+    const ghArgs = [
+      "pr",
+      "list",
+      "--head",
+      branchName,
+      "--state",
+      "merged",
+      "--json",
+      "headRefOid",
+      "--limit",
+      "5",
+      "-R",
+      ghRepo,
+    ]
     const res = runGhForRepo(ghRepo, ghArgs, run).r
     if (res.code !== 0) return false
     const prs = JSON.parse(res.stdout)
     if (!Array.isArray(prs)) return false
     const want = tipOid.toLowerCase()
-    return prs.some((p) => p && typeof p === "object" && typeof p.headRefOid === "string" && p.headRefOid.toLowerCase() === want)
+    return prs.some(
+      (p) => p && typeof p === "object" && typeof p.headRefOid === "string" && p.headRefOid.toLowerCase() === want,
+    )
   } catch {
     return false
   }
@@ -158,8 +187,20 @@ function evaluateBranchDelete(
 ): CleanupAutoResult {
   const { repo, branch, run, runGit } = input
   const now = input.now ?? Date.now()
-  const skip = (reason: string): CleanupAutoResult => ({ decision: "skip", kind: "branch_delete", repo, target: branch, reason })
-  const approve = (proof: string): CleanupAutoResult => ({ decision: "approve", kind: "branch_delete", repo, target: branch, proof })
+  const skip = (reason: string): CleanupAutoResult => ({
+    decision: "skip",
+    kind: "branch_delete",
+    repo,
+    target: branch,
+    reason,
+  })
+  const approve = (proof: string): CleanupAutoResult => ({
+    decision: "approve",
+    kind: "branch_delete",
+    repo,
+    target: branch,
+    proof,
+  })
 
   if (countRecentAutoCleanups(db, now) >= CLEANUP_AUTO_HOURLY_CAP) return skip("hourly_cap")
   if (PROTECTED_BRANCHES.has(branch.toLowerCase())) return skip("protected_branch")
@@ -215,13 +256,28 @@ function evaluateWorktreeRemove(
 ): CleanupAutoResult {
   const { repo, path: wtPath, run, runGit } = input
   const now = input.now ?? Date.now()
-  const skip = (reason: string): CleanupAutoResult => ({ decision: "skip", kind: "worktree_remove", repo, target: wtPath, reason })
-  const approve = (proof: string): CleanupAutoResult => ({ decision: "approve", kind: "worktree_remove", repo, target: wtPath, proof })
+  const skip = (reason: string): CleanupAutoResult => ({
+    decision: "skip",
+    kind: "worktree_remove",
+    repo,
+    target: wtPath,
+    reason,
+  })
+  const approve = (proof: string): CleanupAutoResult => ({
+    decision: "approve",
+    kind: "worktree_remove",
+    repo,
+    target: wtPath,
+    proof,
+  })
 
   if (countRecentAutoCleanups(db, now) >= CLEANUP_AUTO_HOURLY_CAP) return skip("hourly_cap")
 
   // -uall: a repo config `status.showUntrackedFiles=no` must not hide untracked files from this check.
-  const st = safeRunGit(["-C", wtPath, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], runGit)
+  const st = safeRunGit(
+    ["-C", wtPath, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
+    runGit,
+  )
   if (st.code !== 0) return skip("worktree_status_failed")
   if (st.stdout.trim().length > 0) return skip("worktree_dirty")
 
@@ -244,7 +300,17 @@ function evaluateWorktreeRemove(
   // Traditional --ignored collapses a fully ignored dir to `dir/`, so `cfg/.env` shows as `cfg/`. Only known
   // build-output dir names count as rebuildable; any other ignored entry asks Alex.
   const ign = safeRunGit(
-    ["-C", wtPath, "-c", "core.quotepath=false", "-c", "status.showUntrackedFiles=normal", "status", "--porcelain", "--ignored"],
+    [
+      "-C",
+      wtPath,
+      "-c",
+      "core.quotepath=false",
+      "-c",
+      "status.showUntrackedFiles=normal",
+      "status",
+      "--porcelain",
+      "--ignored",
+    ],
     runGit,
   )
   if (ign.code !== 0) return skip("worktree_status_failed")
@@ -297,7 +363,15 @@ function evaluateWorktreeRemove(
       if (sha.toLowerCase() === head.toLowerCase()) return approve("head_on_origin")
     }
     const containsRes = safeRunGit(
-      ["-C", repo, "for-each-ref", "--contains", head, "--format=%(refname:strip=3) %(objectname)", "refs/remotes/origin/"],
+      [
+        "-C",
+        repo,
+        "for-each-ref",
+        "--contains",
+        head,
+        "--format=%(refname:strip=3) %(objectname)",
+        "refs/remotes/origin/",
+      ],
       runGit,
     )
     if (containsRes.code === 0) {
@@ -350,18 +424,10 @@ function evaluateRemoteBranchDelete(
   if (!defaultBranch) return skip("default_branch_unavailable")
   if (branch === defaultBranch) return skip("protected_branch")
 
-  const protRes = runGhForRepo(
-    repo,
-    ["api", `repos/${repo}/branches/${branch}`, "--jq", ".protected"],
-    run,
-  ).r
+  const protRes = runGhForRepo(repo, ["api", `repos/${repo}/branches/${branch}`, "--jq", ".protected"], run).r
   if (protRes.code !== 0 || protRes.stdout.trim() !== "false") return skip("protected_branch")
 
-  const tipRes = runGhForRepo(
-    repo,
-    ["api", `repos/${repo}/git/ref/heads/${branch}`, "--jq", ".object.sha"],
-    run,
-  ).r
+  const tipRes = runGhForRepo(repo, ["api", `repos/${repo}/git/ref/heads/${branch}`, "--jq", ".object.sha"], run).r
   const tip = tipRes.code === 0 ? tipRes.stdout.trim() : ""
   if (!SHA_RE.test(tip)) return skip("branch_tip_unavailable")
 
@@ -376,7 +442,9 @@ function evaluateRemoteBranchDelete(
       const want = tip.toLowerCase()
       if (
         Array.isArray(prs) &&
-        prs.some((p) => p && typeof p === "object" && typeof p.headRefOid === "string" && p.headRefOid.toLowerCase() === want)
+        prs.some(
+          (p) => p && typeof p === "object" && typeof p.headRefOid === "string" && p.headRefOid.toLowerCase() === want,
+        )
       ) {
         return approve("merged_pr")
       }

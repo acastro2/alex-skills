@@ -15,8 +15,15 @@ const TEXT_CAP = 600
 const clip = (v: unknown) => (typeof v === "string" ? scrub(v).slice(0, TEXT_CAP) : v)
 // Scrub every string inside a parsed value (the shipped report's arrays of objects).
 const deep = (v: unknown): unknown =>
-  typeof v === "string" ? clip(v) : Array.isArray(v) ? v.map(deep) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : v
-const clean = (rows: Record<string, unknown>[]) => rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, clip(v)])))
+  typeof v === "string"
+    ? clip(v)
+    : Array.isArray(v)
+      ? v.map(deep)
+      : v && typeof v === "object"
+        ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)]))
+        : v
+const clean = (rows: Record<string, unknown>[]) =>
+  rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, clip(v)])))
 
 export interface QueryArgs {
   report: string
@@ -82,7 +89,20 @@ export function query(db: Database, a: QueryArgs, now = Date.now()): Record<stri
       days,
       rows: rows.map((r) => {
         const d = r.data_json ? JSON.parse(r.data_json) : {}
-        return deep({ seq: r.seq, time: r.time, session: r.session_id, tool: r.tool, repo: r.repo, cwd: r.cwd, summary: d.summary, shipped: d.shipped ?? [], proof: d.proof, open: d.open ?? [], later: d.later ?? [], ...(d.cost ? { cost: d.cost } : {}) })
+        return deep({
+          seq: r.seq,
+          time: r.time,
+          session: r.session_id,
+          tool: r.tool,
+          repo: r.repo,
+          cwd: r.cwd,
+          summary: d.summary,
+          shipped: d.shipped ?? [],
+          proof: d.proof,
+          open: d.open ?? [],
+          later: d.later ?? [],
+          ...(d.cost ? { cost: d.cost } : {}),
+        })
       }),
     }
   }
