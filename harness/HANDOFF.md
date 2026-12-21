@@ -1,6 +1,13 @@
 # HANDOFF: harness
 
-Updated: 2026-12-20, `stop-finish-after-wrapup` (drive to wrap_up until the send-back cap)
+Updated: 2026-12-20, cheap lane includes Muse Ember 1.1
+
+## 2026-12-20: Cheap lane includes Muse Ember 1.1 high (`cheap-lane-muse-ember`)
+
+- **Why:** Personal OpenCode Go cheap subagents now use `opencode-go/muse-ember-1.1#high`. `spawn-lane` must allow nested cheap workers on it.
+- **What changed:** `harness/src/policies/spawn.ts`: `CHEAP_LANE` accepts `opencode-go/muse-ember-1.1#high`; `LANE_MSG` and the comment list it. The other cheap models stay allowed.
+- **Check:** `cd harness && bun -e 'import { CHEAP_LANE } from "./src/policies/spawn.ts"; if (!CHEAP_LANE.test("opencode-go/muse-ember-1.1#high")) process.exit(1)'`.
+- **Do not:** remove the Cursor cheap models or the DeepSeek fallback from `CHEAP_LANE`.
 
 ## 2026-12-20: `stop-finish` drives to `wrap_up` until the send-back cap (`stop-finish-after-wrapup`)
 
