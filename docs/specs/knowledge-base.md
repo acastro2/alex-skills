@@ -38,14 +38,14 @@ The state JSON schema is `{"version":1,"bucket":"<bucket>","files":{"<relpath>":
 
 ## Auth
 
-- Token: `CLOUDFLARE_API_TOKEN`, else `oauth_token` from `~/Library/Preferences/.wrangler/config/default.toml` (macOS), else `$XDG_CONFIG_HOME/.wrangler/config/default.toml` when `XDG_CONFIG_HOME` is set or `~/.config/.wrangler/config/default.toml` (Linux).
+- Token: `CLOUDFLARE_API_TOKEN`, else `oauth_token` from `cf` CLI OAuth JSON (`~/Library/Preferences/cloudflare/config/default.json` on macOS, else `$XDG_CONFIG_HOME/cloudflare/config/default.json` when `XDG_CONFIG_HOME` is set or `~/.config/cloudflare/config/default.json` on Linux), else deprecated Wrangler `default.toml` (`~/Library/Preferences/.wrangler/config/default.toml` on macOS, else `$XDG_CONFIG_HOME/.wrangler/config/default.toml` or `~/.config/.wrangler/config/default.toml` on Linux).
 - Account id: `CLOUDFLARE_ACCOUNT_ID`, else `KB_ACCOUNT_ID`, else `account_id` from `~/.config/kb/config.json`.
 - Base URL: `https://api.cloudflare.com/client/v4/accounts/<account>/r2/buckets/<bucket>/objects`.
 - List uses `?per_page=1000` and follows `result_info.cursor` until the response has no cursor or `is_truncated` is false. GET, PUT, and DELETE use the percent-encoded key.
 - Retries: `listObjects`, `getObject`, and `putObject` in `kb/src/r2.ts` retry HTTP 429, 500, 502, 503, and 504 up to 4 times with exponential backoff (`500 * 2 ** attempt` ms). Non-retryable 4xx responses throw immediately.
 - Never commit a token or account id.
 - The Cloudflare REST objects endpoint documents no custom metadata. `kb` does not set custom metadata and does not fake it.
-- A key whose URL path contains `..` cannot be written through the Cloudflare REST API or Wrangler: the API answers HTTP 403 with a Cloudflare challenge page. Three vault files had `..` in the name and were renamed in the working copy before the first push: `Evidence/.../ir-current-process/Runbooks.._.pdf` to `Runbooks.pdf`, the matching `Runbooks.._.md` to `Runbooks.md` (catalog link updated), and `Scribe/Meetings/Transcripts/2026-09-15 1330 Architecture 1 on 1 ..md` to `... 1 on 1.md`. Never import the old names back from the source vault.
+- A key whose URL path contains `..` cannot be written through the Cloudflare REST API or `cf`: the API answers HTTP 403 with a Cloudflare challenge page. Three vault files had `..` in the name and were renamed in the working copy before the first push: `Evidence/.../ir-current-process/Runbooks.._.pdf` to `Runbooks.pdf`, the matching `Runbooks.._.md` to `Runbooks.md` (catalog link updated), and `Scribe/Meetings/Transcripts/2026-09-15 1330 Architecture 1 on 1 ..md` to `... 1 on 1.md`. Never import the old names back from the source vault.
 
 ## Commands
 
@@ -95,7 +95,7 @@ Never open, copy, upload, download, or print content for these paths:
 4. `KB_ROOT=<root> KB_BUCKET=knowledge-scratch bun kb/bin/kb push`
 5. Pull into an empty root with a fresh state file and compare with `diff -r`.
 6. When the plan is clean, repeat with the default bucket `knowledge`.
-7. Delete scratch objects after tests. The installed wrangler uses `npx --no-install wrangler r2 object delete knowledge-scratch/<key> --remote -y`.
+7. Delete scratch objects after tests with `cf r2 objects delete <key> --bucket-name knowledge-scratch --force`.
 
 ## How to check
 

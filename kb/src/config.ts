@@ -27,17 +27,35 @@ export async function loadAuth(): Promise<Auth> {
   let token = process.env.CLOUDFLARE_API_TOKEN?.trim();
   if (!token) {
     const xdg = process.env.XDG_CONFIG_HOME?.trim();
-    const candidates = [
-      join(homedir(), 'Library/Preferences/.wrangler/config/default.toml'),
-      join(xdg ? expandHome(xdg) : join(homedir(), '.config'), '.wrangler/config/default.toml'),
+    const configBase = xdg ? expandHome(xdg) : join(homedir(), '.config');
+    const cfCandidates = [
+      join(homedir(), 'Library/Preferences/cloudflare/config/default.json'),
+      join(configBase, 'cloudflare/config/default.json'),
     ];
-    for (const file of candidates) {
+    for (const file of cfCandidates) {
       try {
-        const text = await readFile(file, 'utf8');
-        token = text.match(/^oauth_token\s*=\s*"([^"]+)"/m)?.[1];
-        if (token) break;
+        const cfg = JSON.parse(await readFile(file, 'utf8'));
+        if (typeof cfg?.oauth_token === 'string' && cfg.oauth_token.trim()) {
+          token = cfg.oauth_token.trim();
+          break;
+        }
       } catch {
         // try next candidate
+      }
+    }
+    if (!token) {
+      const wranglerCandidates = [
+        join(homedir(), 'Library/Preferences/.wrangler/config/default.toml'),
+        join(configBase, '.wrangler/config/default.toml'),
+      ];
+      for (const file of wranglerCandidates) {
+        try {
+          const text = await readFile(file, 'utf8');
+          token = text.match(/^oauth_token\s*=\s*"([^"]+)"/m)?.[1];
+          if (token) break;
+        } catch {
+          // try next candidate
+        }
       }
     }
   }
@@ -51,7 +69,7 @@ export async function loadAuth(): Promise<Auth> {
     }
   }
   if (!token) {
-    throw new Error('missing Cloudflare token: set CLOUDFLARE_API_TOKEN or log in with wrangler');
+    throw new Error('missing Cloudflare token: set CLOUDFLARE_API_TOKEN or log in with cf auth login');
   }
   if (!accountId) {
     throw new Error('missing Cloudflare account id: set CLOUDFLARE_ACCOUNT_ID or KB_ACCOUNT_ID, or write {"account_id":"..."} to ~/.config/kb/config.json');

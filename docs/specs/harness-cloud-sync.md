@@ -27,7 +27,7 @@ flowchart LR
 ```
 
 - Local code: `harness/src/sync/protocol.ts`, `harness/src/sync/config.ts`, `harness/src/sync/client.ts`, `harness/src/sync/history.ts`, `harness/src/sync/export.ts`, migration `harness/src/ledger/migrations/020_sync.sql`, CLI `harness/src/cli.ts`, job in `harness/src/jobs/jobs.ts`.
-- Cloud code: `harness/cloud/src/index.ts`, `harness/cloud/src/ledger-do.ts`, `harness/cloud/src/archive.ts`, `harness/cloud/src/auth.ts`, `harness/cloud/wrangler.jsonc`.
+- Cloud code: `harness/cloud/src/index.ts`, `harness/cloud/src/ledger-do.ts`, `harness/cloud/src/archive.ts`, `harness/cloud/src/auth.ts`, `harness/cloud/cloudflare.config.ts`.
 - Tests and local probe: `harness/tests/sync.test.ts`, `harness/cloud/scripts/probe.ts`.
 
 ## Local outbox
@@ -90,7 +90,7 @@ Journal rows are hot in the DO `journal` table and cold in R2 bucket `harness-sy
 
 ## Operations
 
-Deploy the Worker once from `harness/cloud` with `wrangler deploy`. Set secrets with `wrangler secret put SYNC_TOKENS` and `wrangler secret put READ_TOKENS`. Create the archive bucket with `wrangler r2 bucket create harness-sync-archive`. Machines never need a Cloudflare login.
+Deploy the Worker once from `harness/cloud` with `cf deploy`. Set secrets with `cf workers secrets update SYNC_TOKENS --worker harness-sync` and `cf workers secrets update READ_TOKENS --worker harness-sync`. Create the archive bucket with `cf r2 buckets create --name harness-sync-archive`. Machines never need a Cloudflare login.
 
 Set up one machine:
 
@@ -120,7 +120,7 @@ Sync size limits: Worker ingest body limit 6 MB (`SYNC_MAX_BODY_BYTES`, under th
 ```bash
 cd harness && bun test tests/sync.test.ts
 cd harness && bun cloud/scripts/probe.ts
-cd harness/cloud && npx --no-install wrangler deploy --dry-run
+cd harness/cloud && cf deploy --dry-run
 ```
 
-The probe starts `wrangler dev --local` twice against one temp persist dir. Phase A seeds legacy R2 objects with the `origin/main` Worker. Phase B runs this worktree's Worker and checks rehydrate, history, retry duplicates, gap 409, archive, and export with real HTTP calls.
+The probe starts `cf dev` twice against one temp persist dir. Phase A seeds legacy R2 objects with the `origin/main` Worker. Phase B runs this worktree's Worker and checks rehydrate, history, retry duplicates, gap 409, archive, and export with real HTTP calls.
