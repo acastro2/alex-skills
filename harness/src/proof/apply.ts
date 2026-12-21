@@ -28,6 +28,10 @@ const SHA_RE = /^[0-9a-f]{40}$/
 const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("hex")
 
 const stateDir = () => process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness")
+const bunBin = () => {
+  const stable = join(stateDir(), "bin", "bun")
+  return existsSync(stable) ? stable : process.execPath
+}
 export const appliedDir = (sha: string) => join(stateDir(), "applied", sha)
 
 // Same algorithm as the inline copy in bin/harness-rollback, which must not depend on the code it restores.
@@ -146,7 +150,7 @@ function appliedRules(dir: string): Rule[] | null {
 }
 
 function runInstall(script: string, extra: string[] = []): { code: number; out: string } {
-  const p = Bun.spawnSync([process.execPath, script, ...extra, ...installArgs()], {
+  const p = Bun.spawnSync([bunBin(), script, ...extra, ...installArgs()], {
     env: process.env,
     stdin: "ignore",
     stdout: "pipe",
@@ -384,7 +388,7 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
     return fail((e as Error).message)
   }
   if (existsSync(join(dir, "harness", "bun.lock"))) {
-    const i = Bun.spawnSync([process.execPath, "install", "--frozen-lockfile", "--ignore-scripts"], {
+    const i = Bun.spawnSync([bunBin(), "install", "--frozen-lockfile", "--ignore-scripts"], {
       cwd: join(dir, "harness"),
       env: process.env,
       stdin: "ignore",
@@ -395,7 +399,7 @@ export function apply(db: Database, o: { requestId: string; now?: number; cwd?: 
     if (i.exitCode !== 0) return fail(`bun install failed: ${i.stderr.toString().trim()}`)
     const compiler = join(dir, "harness", "src", "compile.ts")
     if (existsSync(compiler)) {
-      const c = Bun.spawnSync([process.execPath, compiler], {
+      const c = Bun.spawnSync([bunBin(), compiler], {
         cwd: join(dir, "harness"),
         env: process.env,
         stdin: "ignore",
@@ -608,7 +612,7 @@ function viaFresh(fn: "request" | "apply", args: unknown): unknown {
   const ledger = join(import.meta.dir, "..", "ledger", "db.ts")
   const code = `const m = await import(${JSON.stringify(file)}); const { openLedger } = await import(${JSON.stringify(ledger)});
 const db = openLedger(); try { console.log(JSON.stringify(await m[${JSON.stringify(fn)}](db, JSON.parse(process.env.HARNESS_ARGS)))) } finally { db.close() }`
-  const p = Bun.spawnSync([process.execPath, "-e", code], {
+  const p = Bun.spawnSync([bunBin(), "-e", code], {
     env: { ...process.env, HARNESS_ARGS: JSON.stringify(args) },
     stdout: "pipe",
     stderr: "pipe",
