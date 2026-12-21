@@ -1,6 +1,7 @@
 // Compile harness entrypoints ahead-of-time with Bun 1.5.0 (`bun compile --no-compile-runtime --compile-in-place`).
 // Usage: bun src/compile.ts
-import { mkdirSync } from "node:fs"
+import { existsSync, mkdirSync } from "node:fs"
+import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 
 export const ENTRYPOINTS: readonly [entry: string, out: string][] = [
@@ -13,13 +14,20 @@ export const ENTRYPOINTS: readonly [entry: string, out: string][] = [
 
 const ROOT = resolve(dirname(import.meta.path), "..")
 
+export function bunBin(): string {
+  const stateDir = process.env.HARNESS_STATE_DIR ?? join(homedir(), ".local", "state", "harness")
+  const stable = join(stateDir, "bin", "bun")
+  return existsSync(stable) ? stable : process.execPath
+}
+
 export function compileAll(root = ROOT): void {
   mkdirSync(join(root, "dist"), { recursive: true })
+  const bun = bunBin()
   for (const [entry, out] of ENTRYPOINTS) {
     const entryPath = join(root, entry)
     const outPath = join(root, out)
     const res = Bun.spawnSync(
-      [process.execPath, "compile", "--no-compile-runtime", "--compile-in-place", "--outfile", outPath, entryPath],
+      [bun, "compile", "--no-compile-runtime", "--compile-in-place", "--outfile", outPath, entryPath],
       {
         cwd: root,
         env: process.env,

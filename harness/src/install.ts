@@ -568,12 +568,13 @@ function defaultOpencodeConfig(): string {
 }
 
 export function parseArgs(argv: string[]): Options {
+  const stable = join(stateDir(), "bin", "bun")
   const o: Options = {
     dryRun: false,
     uninstall: false,
     claudeSettings: join(homedir(), ".claude/settings.json"),
     opencodePlugins: join(homedir(), ".config/opencode/plugins"),
-    bun: process.execPath,
+    bun: existsSync(stable) ? stable : process.execPath,
     root: ROOT,
     mcp: true,
     mcpProject: null,
