@@ -181,6 +181,8 @@ export async function runPull(opts: SyncOptions): Promise<number> {
         state.files[key] = { etag: remoteObj.etag, md5, size: data.length };
         downloaded.push(key);
         log(opts.json, `pull ${key}`);
+        // Keep progress if a later request fails; a rerun would otherwise re-list and adopt.
+        if (downloaded.length % 25 === 0) await saveState(opts.stateFile, { ...state, bucket: opts.bucket });
       }
     } else if (action === 'adopt') {
       state.files[key] = { etag: remoteObj.etag, md5: localMd5!, size: localBytes!.length };

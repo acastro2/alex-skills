@@ -2,7 +2,7 @@
 
 `kb` syncs the local knowledge vault with a Cloudflare R2 bucket and never overwrites a newer copy.
 
-Updated: 2026-12-18
+Updated: 2026-12-21
 
 ```mermaid
 flowchart LR
@@ -34,7 +34,7 @@ flowchart LR
 | Bucket | `--bucket` | `KB_BUCKET` | `knowledge` |
 | State file | `--state` | `KB_STATE` | `~/.local/state/kb/state.json` |
 
-`kb root` prints the local root. `CLOUDFLARE_API_TOKEN` overrides the token. `CLOUDFLARE_ACCOUNT_ID` or `KB_ACCOUNT_ID` sets the account id. If unset, `kb` reads `oauth_token` from `~/Library/Preferences/.wrangler/config/default.toml`, then `account_id` from `~/.config/kb/config.json`. Never commit a token or account id. The REST API uses `https://api.cloudflare.com/client/v4/accounts/<account>/r2/buckets/<bucket>/objects`. The REST API does not document custom metadata for this endpoint, so `kb` sets none.
+`kb root` prints the local root. `CLOUDFLARE_API_TOKEN` overrides the token. `CLOUDFLARE_ACCOUNT_ID` or `KB_ACCOUNT_ID` sets the account id. If unset, `kb` reads `oauth_token` from `~/Library/Preferences/.wrangler/config/default.toml` on macOS, or from `$XDG_CONFIG_HOME/.wrangler/config/default.toml` (falling back to `~/.config/.wrangler/config/default.toml`) on Linux, then `account_id` from `~/.config/kb/config.json`. Never commit a token or account id. The REST API uses `https://api.cloudflare.com/client/v4/accounts/<account>/r2/buckets/<bucket>/objects`. `listObjects`, `getObject`, and `putObject` in `kb/src/r2.ts` retry HTTP 429, 500, 502, 503, and 504 up to 4 times with exponential backoff (`500 * 2 ** attempt` ms); non-retryable 4xx errors throw immediately. The REST API does not document custom metadata for this endpoint, so `kb` sets none.
 
 ## Commands
 
@@ -65,7 +65,7 @@ The pure function `decide()` in `kb/src/decide.ts` holds every rule. Local md5 i
 | pull | no state, etags differ | `CONFLICT`, leave local |
 | pull | local file has no remote key | Report, leave local |
 
-`CONFLICT` lines show the path, the local md5, and the remote etag. Push saves state after every 25 successful uploads and at the end; pull saves at the end. A failed PUT never records its etag.
+`CONFLICT` lines show the path, the local md5, and the remote etag. Push saves state after every 25 successful uploads and at the end. Pull saves state after every 25 successful downloads and at the end. Neither writes state on `--dry-run`. A failed PUT never records its etag.
 
 ## Secret paths
 
@@ -103,4 +103,4 @@ For a two-root test against the scratch bucket, push a small root, pull into an 
 - R2 custom metadata is not set because the REST objects endpoint does not document it.
 - `import` fails with an `unreadable:` list when a cloud placeholder cannot be read, such as a dataless OneDrive file with no local content.
 - A key containing `..` gets a Cloudflare 403 challenge from the REST API and Wrangler. Rename such files before push; never re-import the old names.
-- A push saves state every 25 uploads and at the end; after a failure, rerun it: remote files that match local content are adopted by etag.
+- Push and pull save state every 25 uploads or downloads and at the end; after a failure, rerun the command and matching files are adopted by etag.
