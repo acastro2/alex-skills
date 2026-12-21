@@ -1,3 +1,13 @@
+> **Archived:** This repository has been consolidated into [acastro2/setup](https://github.com/acastro2/setup) and archived.
+>
+> Migrate an existing host (dry-run first):
+>
+> ```bash
+> curl -fsSL https://raw.githubusercontent.com/acastro2/setup/main/scripts/migrate-host.sh | bash -s -- --dry-run
+> ```
+
+---
+
 # alex-skills
 
 Skills for Claude Code and OpenCode: instruction packs that teach an agent what it cannot know on its own.
