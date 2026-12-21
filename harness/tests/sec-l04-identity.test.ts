@@ -335,7 +335,7 @@ describe("l04-identity: Claude subagent authority (spawn-lane, guardMcp, sendAge
         agent_id: "agent_w1",
         cwd: "/tmp",
         tool_name: "Agent",
-        tool_input: { subagent_type: "general-purpose", model: "cursor/gemini-4-hydrogen#High", prompt: "OBJECTIVE: x\nAC-1: x\nACCEPTANCE:\n- true" },
+        tool_input: { subagent_type: "general-purpose", model: "cursor/gemini-helium#High", prompt: "OBJECTIVE: x\nAC-1: x\nACCEPTANCE:\n- true" },
       }),
       wantOutcome: "modify",
       wantRule: "spawn-acceptance",

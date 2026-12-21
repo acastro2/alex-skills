@@ -33,11 +33,11 @@ export const isReadOnly = (prompt: string) => {
   )
 }
 
-// A worker may start workers only on the cheap lane (Alex 2026-12-04, Haiku #High added 2026-12-07, Muse Ember added 2026-12-20): Haiku #High, Hydrogen, Muse Ember 1.1 high, or the DeepSeek fallback at #high.
+// A worker may start workers only on the cheap lane (Alex 2026-12-04, Haiku #High added 2026-12-07, Muse Ember added 2026-12-20, Helium replaced Hydrogen 2026-12-21): Haiku #High, Helium, Muse Ember 1.1 high, or the DeepSeek fallback at #high.
 export const CHEAP_LANE =
-  /^(?:cursor\/claude-haiku-5-5#High|cursor\/gemini-4-hydrogen(?:#.*)?|opencode-go\/muse-ember-1\.1#high|opencode-go\/deepseek-v4\.1-flash#high)$/
+  /^(?:cursor\/claude-haiku-5-5#High|cursor\/gemini-helium(?:#.*)?|opencode-go\/muse-ember-1\.1#high|opencode-go\/deepseek-v4\.1-flash#high)$/
 export const LANE_MSG =
-  "A worker may start workers only on the cheap lane: `cursor/claude-haiku-5-5#High`, `cursor/gemini-4-hydrogen#High`, `opencode-go/muse-ember-1.1#high` when Cursor is down, or `opencode-go/deepseek-v4.1-flash#high` as the non-cheap fallback. Only for files in your own allowlist. Anything that needs a stronger model goes back to your parent under NEEDS PARENT."
+  "A worker may start workers only on the cheap lane: `cursor/claude-haiku-5-5#High`, `cursor/gemini-helium#High`, `opencode-go/muse-ember-1.1#high` when Cursor is down, or `opencode-go/deepseek-v4.1-flash#high` as the non-cheap fallback. Only for files in your own allowlist. Anything that needs a stronger model goes back to your parent under NEEDS PARENT."
 
 const isWorker = (env: Env): boolean => nonRoot(env.db, env.ev) !== null
 
