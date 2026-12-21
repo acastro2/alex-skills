@@ -682,6 +682,31 @@ function hasHttpFileBody(args: string[]): boolean {
   return false
 }
 
+// A local fast-forward pull of the default branch is not a merge: `git merge --ff-only origin/main`.
+// Only the exact flag set below is allowed; any extra flag or ref stays denied.
+const MERGE_FF_SAFE = set(
+  "--ff-only",
+  "-q",
+  "--quiet",
+  "-v",
+  "--verbose",
+  "--stat",
+  "--no-stat",
+  "--progress",
+  "--no-progress",
+  "--autostash",
+)
+function isFfOnlyDefaultPull(args: string[]): boolean {
+  if (!args.includes("--ff-only")) return false
+  const pos: string[] = []
+  for (const a of args) {
+    if (a.startsWith("-")) {
+      if (!MERGE_FF_SAFE.has(a)) return false
+    } else pos.push(a)
+  }
+  return pos.length === 1 && /^(?:origin|upstream)\/(?:main|master)$/.test(pos[0])
+}
+
 function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
   for (const [n, c] of P.commands.entries()) {
     const args = c.slice(1)
@@ -725,8 +750,9 @@ function mergeInShell(P: Parsed, ctx: ShellCtx): boolean {
           return true
       }
     } else if (c[0] === "git") {
-      const { sub, dirChanged } = gitCmd(c)
+      const { sub, rest, dirChanged } = gitCmd(c)
       if (sub !== "merge") continue
+      if (isFfOnlyDefaultPull(rest)) continue
       const eff = effectiveCwd(P.dirs[n], ctx)
       const moved = dirChanged || eff === null || path.resolve(eff) !== path.resolve(ctx.cwd)
       // The target is the current branch. It is unknown after -C or cd, so deny.
@@ -1555,7 +1581,7 @@ const resolveWrite = (t: Target, ctx: ShellCtx) => resolveTarget(t.path, ctx, ef
 // writes something. A read-only script that loads settings.json is not a write (seen live 2026-11-25).
 // python open(..., 'w'), perl open F,">>",..., awk print > "file", node fs writes, ruby File.write.
 const WRITE_CODE =
-  /open\((?:[^()]|\([^()]*\))*,\s*['"][^'"]*[wax+]|\bopen\s*\(?\s*[A-Za-z_]\w*\s*,\s*['"]\s*\+?[<>]|\bprint(?:f)?\b[^;}\n]*>>?\s*["']|\.write(?:_text|_bytes|File|FileSync)?\(|Bun\.write|json\.dump\(|appendFile|createWriteStream|copyFile|symlink|unlink|rmSync|\brename|shutil\.|os\.(?:remove|replace)|truncate|writelines|File\.open\((?:[^()]|\([^()]*\))*['"][wa]/
+  /open\((?:[^()]|\([^()]*\))*,\s*['"][^'"]*[wax+]|\bopen\s*\(?\s*[A-Za-z_]\w*\s*,\s*['"]\s*\+?[<>]|\bprint(?:f)?\b[^;}\n]*>>?\s*["']|\.write(?:_text|_bytes|File|FileSync)?\(|Bun\.write|json\.dump\(|appendFile|createWriteStream|copyFile|symlink|unlink|rmSync|\brename|shutil\.(?:copy|copy2|copyfile|copytree|move|rmtree|chown|chmod)\(|os\.(?:remove|replace)|truncate|writelines|File\.open\((?:[^()]|\([^()]*\))*['"][wa]/
 
 // Names of the places only the harness may write. Inline code that names one and writes is a write.
 const CONFIG_NAME = /\.claude\/settings|opencode\.jsonc?|\.config\/opencode\/(?:plugins|bin)|\.config\/harness/
@@ -2290,10 +2316,18 @@ function longWait(P: Parsed, line: string, ctx: ShellCtx): boolean {
 // ---- local-iac ----
 
 // Alex 2026-12-04: tofu and terraform (init, plan, validate, test) load the Mac too much. CI runs them.
+// Mechanical subcommands (fmt, version, help) stay allowed.
 const IAC_PROGS = set("tofu", "terraform")
+const IAC_LIGHT = set("fmt", "version", "help")
 
 function localIac(P: Parsed): boolean {
-  return P.programs.some((p) => IAC_PROGS.has(baseProg(p)))
+  for (const c of P.commands) {
+    if (!IAC_PROGS.has(baseProg(c[0]))) continue
+    if (c.slice(1).some((a) => /^(?:--?version|--?help|-h)$/.test(a))) continue
+    if (IAC_LIGHT.has(positionals(c.slice(1), set())[0] ?? "")) continue
+    return true
+  }
+  return false
 }
 
 // ---- entry ----

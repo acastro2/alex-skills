@@ -1,6 +1,14 @@
 # HANDOFF: harness
 
-Updated: 2026-12-21, cheap lane switched from Gemini 4 Hydrogen to Gemini Helium (on top of `bun-1.5-upgrade`)
+Updated: 2026-12-21, cheap lane switched from Gemini 4 Hydrogen to Gemini Helium, and false-positive guard denies narrowed
+
+## 2026-12-21: Narrow false-positive guard denies (`guard-false-denies`)
+
+- **Why:** Three shell guards matched surface names instead of risky behavior. `local-iac` denied `tofu`/`terraform` `fmt`/`version`; `merge-in-shell` denied a local `git merge --ff-only origin/main` pull; `harness-config-write` treated `shutil.which` as a write in inline Python, denying read-only scripts that only mention a protected path.
+- **What changed:**
+  - `harness/src/shell/rules.ts`: `localIac` scans `P.commands` and allows `fmt`, `version`, `help` (and `--version`/`--help`/`-h`) while still denying heavy subcommands; `isFfOnlyDefaultPull` allows only `git merge --ff-only origin/main|master` (safe flags only); `WRITE_CODE` replaces blanket `shutil\.` with explicit write calls (`copy`, `move`, `rmtree`, etc.); `registry.ts` stop-finish comment matches `FINISH_NUDGES = SENDBACK_CAP` (5).
+  - `harness/tests/guard-limits.test.ts`, `harness/tests/sec-l01-shell.test.ts`: regression cases for allowed mechanical subcommands, allowed fast-forward pulls, denied heavy IaC/other merges, and read-only `shutil.which`.
+- **Check:** `cd harness && bun check && bun lint && bun test tests/guard-limits.test.ts tests/sec-l01-shell.test.ts tests/shell.test.ts tests/shell-bypass.test.ts tests/config-path.test.ts tests/false-denies.test.ts`; replay diff recorded in PR.
 
 ## 2026-12-21: Cheap lane replaces Hydrogen with Gemini Helium (`cheap-lane-helium`)
 
