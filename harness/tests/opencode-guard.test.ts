@@ -97,7 +97,8 @@ describe("the OpenCode path denies the same shapes", () => {
     db.query("insert or replace into sessions(id, tool, parent_session_id, cwd, started_at) values(?, 'opencode', null, '/tmp', ?)").run("root-parent", now)
     db.query("insert or replace into sessions(id, tool, parent_session_id, cwd, started_at) values(?, 'opencode', ?, '/tmp', ?)").run("oc-guard", "root-parent", now)
     expect(await raw("subtask", { task: "nested work", model: "cursor/gemini-4-neon#Medium" })).toContain("cheap lane")
-    expect(await raw("subtask", { task: "nested work", model: "cursor/gemini-4-hydrogen#High" })).toBeNull()
+    expect(await raw("subtask", { task: "nested work", model: "cursor/gemini-4-hydrogen#High" })).toContain("cheap lane")
+    expect(await raw("subtask", { task: "nested work", model: "cursor/gemini-helium#High" })).toBeNull()
   })
   test("hot-reloads active core when HARNESS_STATE_DIR/current flips without reloading the plugin", async () => {
     const v1 = join(dir, "applied", "v1")

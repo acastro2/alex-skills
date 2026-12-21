@@ -1,6 +1,13 @@
 # HANDOFF: harness
 
-Updated: 2026-12-21, Bun 1.5.0 built-in tooling (`bun check`, `bun lint`, `bun fmt`) and AOT compilation (`dist/*.aot`)
+Updated: 2026-12-21, cheap lane switched from Gemini 4 Hydrogen to Gemini Helium (on top of `bun-1.5-upgrade`)
+
+## 2026-12-21: Cheap lane replaces Hydrogen with Gemini Helium (`cheap-lane-helium`)
+
+- **Why:** Subagents moved from `cursor/gemini-4-hydrogen#High` to `cursor/gemini-helium#High`. `spawn-lane` must allow nested cheap workers on Helium and reject Hydrogen.
+- **What changed:** `harness/src/policies/spawn.ts`: `CHEAP_LANE` replaces `cursor/gemini-4-hydrogen(?:#.*)?` with `cursor/gemini-helium(?:#.*)?`; `LANE_MSG` and the comment match. Updated `spawn-lane` assertions in `harness/tests/opencode-guard.test.ts` and `harness/tests/sec-l04-identity.test.ts`.
+- **Check:** `cd harness && bun test tests/opencode-guard.test.ts tests/sec-l04-identity.test.ts` and `bun -e 'import { CHEAP_LANE } from "./src/policies/spawn.ts"; if (!CHEAP_LANE.test("cursor/gemini-helium#High") || CHEAP_LANE.test("cursor/gemini-4-hydrogen#High")) process.exit(1)'`.
+- **Do not:** re-add `cursor/gemini-4-hydrogen` to `CHEAP_LANE`.
 
 ## 2026-12-21: Bun 1.5.0 tooling & AOT compilation (`bun-1.5-upgrade`)
 
